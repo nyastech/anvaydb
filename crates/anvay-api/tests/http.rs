@@ -396,3 +396,23 @@ async fn stalled_uploads_hold_back_captures_only_until_they_time_out() {
         assert_eq!(&status, b"HTTP/1.1 408");
     }
 }
+
+#[tokio::test]
+async fn another_actors_key_conflicts_without_naming_its_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let tenant = store.create_tenant().unwrap();
+    for (token, actor) in [(TOKEN, ACTOR), (OTHER_TOKEN, "agent:other")] {
+        let principal = Principal::parse(actor).unwrap();
+        store.add_credential(tenant, &principal, token, None).unwrap();
+        let (scope, action) = (ScopePath::parse(SCOPE).unwrap(), Action::Capture);
+        let grant = Grant { principal, scope, action, expires_at: None, revoked: false };
+        store.put_grant(tenant, &grant).unwrap();
+    }
+    let base = serve(store).await;
+    event_id(capture(&base, TOKEN, &body("k", "a")).await).await;
+    let url = format!("{base}/v1/experience");
+    let same = Client::new().post(url).bearer_auth(OTHER_TOKEN).json(&body("k", "a"));
+    let conflict = assert_error(same.send().await.unwrap(), 409, "IDEMPOTENCY_KEY_TAKEN").await;
+    assert_eq!(conflict["details"], json!({}));
+}

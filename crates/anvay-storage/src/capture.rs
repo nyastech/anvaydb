@@ -31,7 +31,7 @@ impl Store {
     ///
     /// # Errors
     /// Fails without storing anything when the request is invalid, denied or
-    /// reuses a key with a different payload. After a storage failure the
+    /// reuses a key with a different payload or one another actor used. After a storage failure the
     /// outcome is unknown; retry with the same key once the store reopens.
     pub fn capture(
         &self, identity: &Identity, request: &CaptureRequest, clock: impl FnOnce() -> Timestamp,
@@ -42,7 +42,7 @@ impl Store {
         // Read after any wait for the lock, so access that expired meanwhile is denied.
         let now = clock();
         self.check_access(identity, &request.scope, Action::Capture, now)?;
-        if let Some(captured) = self.replay(identity.tenant(), request, fingerprint)? {
+        if let Some(captured) = self.replay(identity, request, fingerprint)? {
             return Ok(captured);
         }
         let mut batch = WriteBatch::default();
@@ -61,11 +61,13 @@ impl Store {
     }
 
     fn replay(
-        &self, tenant: Uuid, request: &CaptureRequest, fingerprint: Fingerprint,
+        &self, identity: &Identity, request: &CaptureRequest, fingerprint: Fingerprint,
     ) -> Result<Option<Captured>, StoreError> {
         let Some(key) = &request.idempotency_key else { return Ok(None) };
-        match self.get::<Receipt>(EVENTS, &receipt_key(tenant, &request.scope, key))? {
+        match self.get::<Receipt>(EVENTS, &receipt_key(identity.tenant(), &request.scope, key))? {
             None => Ok(None),
+            // Replaying would report success for an event this actor never sent.
+            Some(receipt) if receipt.actor != *identity.principal() => Err(StoreError::KeyTaken),
             Some(receipt) if receipt.fingerprint == fingerprint => {
                 Ok(Some(Captured { event_id: receipt.event_id, replayed: true }))
             }
@@ -84,7 +86,7 @@ impl Store {
         let location = EventLocation { scope: scope.clone(), sequence };
         self.put(batch, EVENTS, &location_key(tenant, event_id), &location)?;
         if let Some(key) = &event.request.idempotency_key {
-            let receipt = Receipt { event_id, fingerprint };
+            let receipt = Receipt { event_id, actor: event.actor.clone(), fingerprint };
             self.put(batch, EVENTS, &receipt_key(tenant, scope, key), &receipt)?;
         }
         // A new job is due immediately, so it sorts first at time zero.

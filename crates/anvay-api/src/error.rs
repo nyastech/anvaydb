@@ -65,6 +65,9 @@ impl From<StoreError> for ApiError {
                 details: json!({ "existing_event_id": existing_event_id }),
                 ..Self::new(StatusCode::CONFLICT, "PAYLOAD_MISMATCH", error.to_string())
             },
+            StoreError::KeyTaken => {
+                Self::new(StatusCode::CONFLICT, "IDEMPOTENCY_KEY_TAKEN", error.to_string())
+            }
             other => {
                 tracing::error!(error = ?other, "storage call failed");
                 Self::unavailable()

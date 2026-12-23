@@ -45,7 +45,8 @@ paths:
         "409":
           description: >
             PAYLOAD_MISMATCH. The key was used with a different payload, and
-            details.existing_event_id names the original event.
+            details.existing_event_id names the original event. Or
+            IDEMPOTENCY_KEY_TAKEN: another actor used the key in this scope.
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "408": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
@@ -86,7 +87,7 @@ components:
       required: [error_code, message, details]
       properties:
         error_code:
-          enum: [INVALID_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, PAYLOAD_MISMATCH, PAYLOAD_TOO_LARGE, REQUEST_TIMEOUT, STORAGE_UNAVAILABLE]
+          enum: [INVALID_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, PAYLOAD_MISMATCH, IDEMPOTENCY_KEY_TAKEN, PAYLOAD_TOO_LARGE, REQUEST_TIMEOUT, STORAGE_UNAVAILABLE]
         message: { type: string }
         details: { type: object }
     Content:

@@ -6,18 +6,22 @@ documented commands. Writes JUnit and metrics for the evidence record.
 out for acceptance, where every install builds everything."""
 
 import argparse
+import http.client
 import json
 import os
 import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.request
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 IDLE_SECONDS = 30
+# Far above the acceptance limit, so a slow start is still measured.
+STARTUP_SECONDS = 60
 
 
 def install(clone: Path, cache: str | None) -> Path:
@@ -40,13 +44,19 @@ def start(binary: Path, data: Path) -> tuple[subprocess.Popen, float]:
     command = [binary, "serve", "--data-dir", data, "--profile", "demo", "--listen", "127.0.0.1:0"]
     began = time.monotonic()
     server = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, text=True)
-    base = server.stdout.readline().strip().removeprefix("listening on ")
+    # Killing a hung server ends both the wait for its address and the request.
+    deadline = threading.Timer(STARTUP_SECONDS, server.kill)
+    deadline.start()
     try:
-        with urllib.request.urlopen(f"{base}/v1/admin/ready", timeout=10) as response:
+        base = server.stdout.readline().strip().removeprefix("listening on ")
+        with urllib.request.urlopen(f"{base}/v1/admin/ready") as response:
             response.read()
-    except (OSError, ValueError):
+    except (OSError, ValueError, http.client.HTTPException) as error:
         server.kill()
-        raise
+        server.wait()
+        raise ValueError(f"server did not become ready: {error}") from error
+    finally:
+        deadline.cancel()
     return server, (time.monotonic() - began) * 1000
 
 

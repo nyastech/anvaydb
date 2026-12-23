@@ -103,16 +103,36 @@ run_tests() {
     echo "[OK] Testing completed!"
 }
 
+# Builds a commit's server from a fresh copy of its files.
+build_baseline() {
+    rm -rf target/baseline/source target/baseline/build/release/anvaydb
+    mkdir -p target/baseline/source
+    # New timestamps (-m) make Cargo rebuild the server for every commit.
+    git archive "$1" | tar -x -m -C target/baseline/source
+    (cd target/baseline/source && cargo build --release --locked -p anvay-api --target-dir ../build)
+}
+
 # A short development run by default. Pass --full for the acceptance workload,
-# which counts only on an isolated runner.
+# which counts only on an isolated runner. BASELINE=<commit> also builds that
+# commit and measures it in turn, so the report cannot name the wrong binary.
 bench() {
+    if [ "$#" -gt 1 ] || [ "${1:---full}" != --full ]; then
+        echo "[ERROR] usage: [BASELINE=<commit>] ./bolt bench [--full]" >&2
+        return 2
+    fi
     local digest report=target/v03a-metrics.json
     unstamp "${report}"
     digest="$(provenance)"
     # Never measure an older build, whatever Cargo is configured to do.
     rm -f target/release/{anvaydb,capture-bench}
     cargo build --release --locked -p anvay-api -p capture-bench
-    ./target/release/capture-bench --server ./target/release/anvaydb "$@" >"${report}"
+    local options=(--server target/release/anvaydb "$@") commit
+    if [ -n "${BASELINE:-}" ]; then
+        commit="$(git rev-parse --verify "${BASELINE}^{commit}")"
+        build_baseline "${commit}"
+        options+=(--baseline-server target/baseline/build/release/anvaydb --baseline-commit "${commit}")
+    fi
+    ./target/release/capture-bench "${options[@]}" >"${report}"
     stamp "${digest}" "${report}"
     echo "[OK] Benchmark written to ${report}"
 }

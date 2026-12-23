@@ -71,11 +71,14 @@ def input_digest(ref: str) -> str:
 
 def load_steps(ref: str) -> tuple[int, dict[str, int]]:
     data = tomllib.loads(show(ref, "verification/steps.toml").decode())
-    return data["current_phase"], {step["id"]: step["phase"] for step in data["step"]}
+    current, steps = data["current_phase"], {step["id"]: step["phase"] for step in data["step"]}
+    if len(steps) != len(data["step"]) or not all(map(is_count, [current, *steps.values()])):
+        raise GateError("steps.toml needs unique step ids and positive whole phases")
+    return current, steps
 
 
 def check_history(base: str, head: str) -> list[str]:
-    """Evidence is append-only, and steps cannot be dropped or postponed."""
+    """Evidence is append-only, and steps cannot be dropped or moved."""
     errors = []
     if git("merge-base", base, head).strip() != git("rev-parse", f"{base}^{{commit}}").strip():
         errors.append("head is not up to date with base")
@@ -99,8 +102,12 @@ def check_history(base: str, head: str) -> list[str]:
             open_steps = check_evidence(base, merged=True)
             errors += [f"phase {old_phase} is not closed: {error}" for error in open_steps]
         for step, phase in old_steps.items():
-            if step not in new_steps or new_steps[step] > phase:
-                errors.append(f"step removed or postponed: {step}")
+            if new_steps.get(step) != phase:
+                errors.append(f"step removed or moved to another phase: {step}")
+        for step in new_steps.keys() - old_steps.keys():
+            # Steps of closed phases may use old evidence, so none can be added.
+            if new_steps[step] < new_phase:
+                errors.append(f"new step in a closed phase: {step}")
     return errors
 
 

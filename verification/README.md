@@ -25,8 +25,11 @@ accepted evidence for its own inputs, and only with steps for the new phase.
 from, and `record.py` refuses results from any other inputs or a dirty checkout.
 
 Once a step has accepted evidence on `main`, later evidence for its sweep needs
-paired runs of that commit (`--baseline-server` and `--baseline-commit`), and at
+paired runs of that commit (`BASELINE=<commit> ./bolt bench --full`), and at
 most 10% higher p95, 5% lower throughput and 10% higher peak memory.
+
+Squash merges drop tested commits from `main`. Fetch one from its pull request
+with `git fetch origin pull/<number>/head`.
 
 Timing data must come from a real disk. The benchmark and clean-install tools
 refuse in-memory folders, where a synced write costs nothing.

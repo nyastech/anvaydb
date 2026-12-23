@@ -354,6 +354,24 @@ fn the_last_of_several_provisioned_grants_for_one_key_wins() {
 }
 
 #[test]
+fn a_key_used_by_one_actor_is_refused_for_another_without_side_effects() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let tenant = tenant_with_access(&store, "t1");
+    let other = Principal::parse("agent:other").unwrap();
+    store.add_credential(tenant, &other, "t2", None).unwrap();
+    store.put_grant(tenant, &grant("agent:other", SCOPE, Action::Capture)).unwrap();
+    let first = store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
+    for text in ["a", "b"] {
+        let result = store.capture(&login(&store, "t2"), &request(text), || NOW);
+        assert!(matches!(result, Err(StoreError::KeyTaken)), "{text}");
+    }
+    assert_eq!(store.record_counts(tenant).unwrap(), ONE_OF_EACH);
+    let retry = store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
+    assert_eq!((retry.event_id, retry.replayed), (first.event_id, true));
+}
+
+#[test]
 fn access_that_expires_while_waiting_for_the_lock_is_denied() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());

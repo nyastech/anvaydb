@@ -40,6 +40,7 @@ pub struct EventLocation {
 #[derive(Serialize, Deserialize)]
 pub struct Receipt {
     pub event_id: Uuid,
+    pub actor: Principal,
     pub fingerprint: Fingerprint,
 }
 

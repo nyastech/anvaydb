@@ -358,9 +358,24 @@ class GateTest(unittest.TestCase):
         self.write(f"{folder}/extra.txt", "x")
         self.assertIn("added to published", verify.check_history(published, self.commit())[0])
 
-    def test_steps_cannot_be_removed_or_postponed(self):
-        self.write("verification/steps.toml", STEPS.format(1).replace('"V1"\nphase = 1', '"V1"\nphase = 2'))
-        self.assertIn("postponed", verify.check_history(self.base, self.commit())[0])
+    def test_steps_cannot_be_removed_moved_or_added_to_a_closed_phase(self):
+        def history(steps):
+            self.write("verification/steps.toml", steps)
+            return " ".join(verify.check_history(self.base, self.commit()))
+
+        first = STEPS.format(1)
+        self.assertEqual(history(first + STEP_2), "")
+        self.assertIn("moved", history(first.replace('"V1"\nphase = 1', '"V1"\nphase = 2')))
+        self.assertIn("removed", history(first.replace('"V1"', '"V9"')))
+        for broken in (
+            first.replace('"V1"\nphase = 1', '"V1"\nphase = 0'),
+            first + STEP_2.replace("= 2", "= 1.5"),
+            first + STEP_2.replace("V2", "V1"),
+        ):
+            with self.assertRaises(verify.GateError):
+                history(broken)
+        late = STEPS.format(2) + STEP_2 + STEP_2.replace("V2", "V3").replace("= 2", "= 1")
+        self.assertIn("closed phase: V3", history(late))
 
     def test_branch_must_contain_its_base(self):
         self.git("switch", "-q", "-c", "work")
