@@ -26,6 +26,12 @@ def main() -> int:
     if verify.git("status", "--porcelain").strip():
         print("[ERROR] commit or remove local changes first", file=sys.stderr)
         return 1
+    digest = verify.input_digest("HEAD")
+    for path in [*args.tests, *args.metrics]:
+        stamp = Path(f"{path}.digest")
+        if not stamp.exists() or stamp.read_text().strip() != digest:
+            print(f"[ERROR] {path} was not produced by these inputs; run it again", file=sys.stderr)
+            return 1
     commit = verify.git("rev-parse", "HEAD").decode().strip()
 
     suites = ElementTree.Element("testsuites")
@@ -51,7 +57,7 @@ def main() -> int:
         "step": args.step,
         "decision": args.decision,
         "commit": commit,
-        "input_digest": verify.input_digest("HEAD"),
+        "input_digest": digest,
         "performance": args.performance,
         "machine": platform.platform(),
         "files": {name: hashlib.sha256(data).hexdigest() for name, data in files.items()},

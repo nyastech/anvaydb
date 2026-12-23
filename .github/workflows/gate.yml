@@ -6,7 +6,8 @@ on:
   pull_request_target:
     branches: [main]
     types: [opened, synchronize, reopened, ready_for_review, edited]
-  # Approving, changing or dismissing a review judges the pull request again.
+  # Reviews judge the pull request again. A pull request could remove this signal,
+  # so branch protection also enforces approval: docs/decisions/0003.
   workflow_run:
     workflows: [Review changed]
     types: [completed]

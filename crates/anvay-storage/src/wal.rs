@@ -1,0 +1,66 @@
+//! Checks the write-ahead log before `RocksDB` replays it.
+//!
+//! `RocksDB` treats a record whose length runs past the end of the file as a
+//! torn final write and drops it with everything after it. Damage to a length
+//! field looks the same, so acknowledged events could disappear silently. Each
+//! write is synced before the next begins, so nothing valid can follow a write
+//! that was really torn. If something does, the log is damaged.
+
+use std::fs;
+use std::path::Path;
+
+use crate::StoreError;
+
+const BLOCK: usize = 32 * 1024;
+const HEADER: usize = 7;
+const CRC_MASK_DELTA: u32 = 0xA282_EAD8;
+
+/// The end of the valid record at `at`, if there is one. The layout is a masked
+/// CRC-32C (4 bytes), the payload length (2), the type (1) and the payload. The
+/// CRC covers the type and payload. Records never cross a block boundary.
+fn record_end(log: &[u8], at: usize) -> Option<usize> {
+    let block_end = (at / BLOCK + 1) * BLOCK;
+    let &[c0, c1, c2, c3, low, high, kind] = log.get(at..at + HEADER)?.first_chunk::<HEADER>()?;
+    let end = at + HEADER + usize::from(u16::from_le_bytes([low, high]));
+    // The types this configuration writes. All are control characters, which
+    // JSON escapes, so stored text cannot imitate a record.
+    if !matches!(kind, 1..=4 | 9 | 10) || end > block_end {
+        return None;
+    }
+    let crc = crc32c::crc32c(log.get(at + HEADER - 1..end)?);
+    let masked = crc.rotate_right(15).wrapping_add(CRC_MASK_DELTA);
+    (masked == u32::from_le_bytes([c0, c1, c2, c3])).then_some(end)
+}
+
+/// True unless a valid record follows an invalid one.
+fn is_intact(log: &[u8]) -> bool {
+    let mut at = 0;
+    loop {
+        // A block's last few bytes are padding when no header fits in them.
+        if BLOCK - at % BLOCK < HEADER {
+            at = (at / BLOCK + 1) * BLOCK;
+        }
+        if at >= log.len() {
+            return true;
+        }
+        match record_end(log, at) {
+            Some(end) => at = end,
+            None => return !(at + 1..log.len()).any(|later| record_end(log, later).is_some()),
+        }
+    }
+}
+
+/// Refuses a database whose log was damaged anywhere before its final write.
+pub fn check(database: &Path) -> Result<(), StoreError> {
+    if !database.try_exists()? {
+        return Ok(());
+    }
+    for entry in fs::read_dir(database)? {
+        let path = entry?.path();
+        let is_log = path.extension().is_some_and(|extension| extension == "log");
+        if is_log && !is_intact(&fs::read(path)?) {
+            return Err(StoreError::Inconsistent("the write-ahead log is damaged"));
+        }
+    }
+    Ok(())
+}

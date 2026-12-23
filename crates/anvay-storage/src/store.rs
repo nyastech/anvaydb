@@ -10,10 +10,10 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::StoreError;
 use crate::format::DataDir;
 use crate::keys::{CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, Key, Kind, META, STORE_ID};
 use crate::records::{decode, encode};
+use crate::{StoreError, wal};
 
 /// Where a test can interrupt a commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +63,7 @@ fn family<'a>(db: &'a DB, name: &str) -> Result<&'a ColumnFamily, StoreError> {
 }
 
 fn open_database(path: &Path, create: bool) -> Result<DB, StoreError> {
+    wal::check(path)?;
     let mut options = rocksdb::Options::default();
     // Once initialized, missing files mean lost data, never a new store.
     options.create_if_missing(create);

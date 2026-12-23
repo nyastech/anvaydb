@@ -74,24 +74,47 @@ build() {
     echo "[OK] Build completed!"
 }
 
+# Which inputs a measurement comes from. Taken before it runs.
+provenance() {
+    python3 scripts/verify/verify.py provenance
+}
+
+# Writes FILE.digest beside each result, unless the inputs changed meanwhile.
+stamp() {
+    local digest="$1" file
+    shift
+    if [ "$(provenance)" != "${digest}" ]; then digest="changed-while-running"; fi
+    for file in "$@"; do echo "${digest}" >"${file}.digest"; done
+}
+
 run_tests() {
+    local digest
+    digest="$(provenance)"
     cargo nextest run --workspace --locked --no-fail-fast
     cargo test --workspace --locked --doc
+    stamp "${digest}" target/nextest/default/tests.xml target/tmp/v02a-metrics.json
     echo "[OK] Testing completed!"
 }
 
 # A short development run by default. Pass --full for the acceptance workload,
 # which counts only on an isolated runner.
 bench() {
+    local digest report=target/v03a-metrics.json
+    digest="$(provenance)"
     cargo build --release --locked -p anvay-api -p capture-bench
-    ./target/release/capture-bench --server ./target/release/anvaydb "$@"
+    ./target/release/capture-bench --server ./target/release/anvaydb "$@" >"${report}"
+    stamp "${digest}" "${report}"
+    echo "[OK] Benchmark written to ${report}"
 }
 
 # V01a-01. Reuses compiled dependencies unless CLEAN=1, as acceptance requires.
 clean_install() {
     local cache=(--dependency-cache target)
     if [ "${CLEAN:-0}" = 1 ]; then cache=(); fi
+    local digest
+    digest="$(provenance)"
     python3 scripts/verify/clean_install.py --output target/clean-install "${cache[@]}" "$@"
+    stamp "${digest}" target/clean-install/tests.xml target/clean-install/metrics.json
 }
 
 # Blocks until every step due in this phase has PASS evidence for these inputs.

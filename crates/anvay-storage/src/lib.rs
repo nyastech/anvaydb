@@ -8,6 +8,7 @@ mod format;
 mod keys;
 mod records;
 mod store;
+mod wal;
 
 pub use access::Identity;
 pub use capture::Captured;

@@ -335,3 +335,34 @@ async fn disconnected_readiness_clients_do_not_add_probes() {
     assert_eq!(reqwest::get(&url).await.unwrap().status(), 200);
     assert_eq!(probes.load(Ordering::SeqCst), 1);
 }
+
+#[tokio::test]
+async fn v02a_08_09_other_workspaces_of_the_same_tenant_are_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let tenant = store.create_tenant().unwrap();
+    let other = "agent:other";
+    for (token, actor, scope) in [(TOKEN, ACTOR, SCOPE), (OTHER_TOKEN, other, "org:demo/ws:other")]
+    {
+        let principal = Principal::parse(actor).unwrap();
+        store.add_credential(tenant, &principal, token, None).unwrap();
+        for action in [Action::Capture, Action::Lookup] {
+            let (principal, scope) = (principal.clone(), ScopePath::parse(scope).unwrap());
+            let grant = Grant { principal, scope, action, expires_at: None, revoked: false };
+            store.put_grant(tenant, &grant).unwrap();
+        }
+    }
+    let base = serve(store).await;
+    let id = event_id(capture(&base, TOKEN, &body("k", "secret")).await).await;
+    // No actor header, so only the credential decides.
+    let get = |id: &str| {
+        Client::new().get(format!("{base}/v1/events/{id}")).bearer_auth(OTHER_TOKEN).send()
+    };
+    let foreign = assert_error(get(&id).await.unwrap(), 404, "NOT_FOUND").await;
+    let missing = get("00000000-0000-0000-0000-000000000000").await.unwrap();
+    assert_eq!(foreign, assert_error(missing, 404, "NOT_FOUND").await);
+    let url = format!("{base}/v1/experience");
+    let write = Client::new().post(url).bearer_auth(OTHER_TOKEN).json(&body("k2", "x"));
+    let denied = assert_error(write.send().await.unwrap(), 403, "FORBIDDEN").await;
+    assert_eq!(denied["details"], json!({}));
+}

@@ -114,6 +114,10 @@ def covered_cases(step: str, junit: bytes) -> set[str]:
     return cases
 
 
+def is_count(value: object) -> bool:
+    return type(value) is int and value > 0
+
+
 def check_sweep(workload: dict, results: list, metrics: dict) -> list[str]:
     """Every run of every variant must be there and support the summary."""
     reference, runs = workload["reference"], range(workload["runs"])
@@ -130,6 +134,8 @@ def check_sweep(workload: dict, results: list, metrics: dict) -> list[str]:
         key = (variant["clients"], variant["writes_per_second"], variant["duplicate_percent"])
         found.setdefault((key, result["run"]), []).append(result)
         minimum = reference["minimum_requests"] if key == paced else requests
+        if not is_count(variant["requests"]) or not is_count(variant["warmup"]):
+            return [*errors, f"request counts must be whole numbers for variant {key}"]
         if variant["requests"] < minimum or variant["warmup"] < warmup:
             errors.append(f"too few requests for variant {key}")
         for name in MEASURED:
@@ -142,6 +148,9 @@ def check_sweep(workload: dict, results: list, metrics: dict) -> list[str]:
     median = statistics.median_low([found[paced, run][0]["p95_ms"] for run in runs])
     if not math.isclose(median, metrics["reference_p95_ms"], rel_tol=1e-9):
         errors.append("reference_p95_ms does not match the raw report")
+    fewest = min(found[paced, run][0]["variant"]["requests"] for run in runs)
+    if metrics["reference_requests"] != fewest:
+        errors.append("reference_requests does not match the raw report")
     if metrics["sweep_measurements"] != len(results) or metrics["runs"] != len(runs):
         errors.append("run counts do not match the raw report")
     return errors
@@ -180,6 +189,10 @@ def check_regression(workload: dict, reports: list, results: list, baseline: str
     ]
     summary = {
         "reference_p95_ms": statistics.median_low(medians or [math.nan]),
+        "reference_requests": min(
+            (r["variant"]["requests"] for r in earlier if r["variant"]["writes_per_second"]),
+            default=0,
+        ),
         "sweep_measurements": len(earlier),
         "runs": workload["runs"],
     }
@@ -436,10 +449,16 @@ def check_approval(
     return [f"independent approval of the latest commit is required for: {', '.join(changed)}"]
 
 
+def provenance() -> str:
+    """The input digest of this checkout, or a marker that nothing can match."""
+    return "uncommitted" if git("status", "--porcelain").strip() else input_digest("HEAD")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("digest").add_argument("--ref", default="HEAD")
+    commands.add_parser("provenance", help="digest of a clean checkout, else 'uncommitted'")
     evidence = commands.add_parser("evidence")
     evidence.add_argument("--ref", default="HEAD")
     evidence.add_argument("--base", help="branch whose evidence already passed the gate")
@@ -454,6 +473,9 @@ def main() -> int:
     try:
         if args.command == "digest":
             print(input_digest(args.ref))
+            return 0
+        if args.command == "provenance":
+            print(provenance())
             return 0
         if args.command == "evidence":
             errors = check_evidence(args.ref, args.base, args.merged)

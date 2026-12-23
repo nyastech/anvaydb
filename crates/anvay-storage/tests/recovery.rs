@@ -1,0 +1,102 @@
+//! Startup after damage to the write-ahead log.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+mod support;
+
+use std::fs;
+use std::path::Path;
+
+use anvay_core::{CaptureRequest, Content};
+use anvay_storage::{Options, RecordCounts, Store, StoreError};
+use support::{NOW, login, open, request, tenant_with_access};
+
+/// Stores 20 events, then returns the live WAL's path and content.
+fn store_with_wal(dir: &Path) -> (std::path::PathBuf, Vec<u8>) {
+    let store = open(dir);
+    tenant_with_access(&store, "t1");
+    for index in 0..20 {
+        let key = Some(format!("k{index}"));
+        let request = CaptureRequest { idempotency_key: key, ..request("a") };
+        store.capture(&login(&store, "t1"), &request, || NOW).unwrap();
+    }
+    drop(store);
+    let files = fs::read_dir(dir.join("db")).unwrap().map(|entry| entry.unwrap().path());
+    let logs = files.filter(|path| path.extension().is_some_and(|extension| extension == "log"));
+    let path = logs.max_by_key(|path| fs::metadata(path).unwrap().len()).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    (path, bytes)
+}
+
+#[test]
+fn a_damaged_log_stops_startup_instead_of_dropping_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut bytes) = store_with_wal(dir.path());
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xFF;
+    fs::write(path, bytes).unwrap();
+    assert!(Store::open(dir.path(), Options::default()).is_err());
+}
+
+#[test]
+fn a_torn_final_record_does_not_stop_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, bytes) = store_with_wal(dir.path());
+    fs::write(path, &bytes[..bytes.len() - 5]).unwrap();
+    let store = open(dir.path());
+    let counts = store.record_counts(login(&store, "t1").tenant()).unwrap();
+    // The damaged batch is dropped whole, never in part.
+    assert_eq!(counts, RecordCounts { events: 19, receipts: 19, jobs: 19, changes: 19 });
+}
+
+/// Where each record starts in a log smaller than one 32 KiB block.
+fn record_offsets(log: &[u8]) -> Vec<usize> {
+    let (mut offsets, mut at) = (Vec::new(), 0);
+    while at + 7 <= log.len() {
+        offsets.push(at);
+        at += 7 + usize::from(u16::from_le_bytes([log[at + 4], log[at + 5]]));
+    }
+    offsets
+}
+
+#[test]
+fn a_damaged_record_length_stops_startup_instead_of_dropping_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, bytes) = store_with_wal(dir.path());
+    let offsets = record_offsets(&bytes);
+    // Every record but the last, whose damage looks like a torn write.
+    for offset in &offsets[..offsets.len() - 1] {
+        let mut damaged = bytes.clone();
+        damaged[offset + 5] = 0x7F;
+        fs::write(&path, damaged).unwrap();
+        let result = Store::open(dir.path(), Options::default());
+        assert!(matches!(result, Err(StoreError::Inconsistent(_))), "record at {offset}");
+    }
+    fs::write(path, bytes).unwrap();
+    let store = open(dir.path());
+    assert_eq!(store.record_counts(login(&store, "t1").tenant()).unwrap().events, 20);
+}
+
+#[test]
+fn a_log_spanning_many_blocks_reopens_and_still_detects_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let tenant = tenant_with_access(&store, "t1");
+    for index in 0..40_usize {
+        let content = Content::Text { text: "x".repeat(1 + index * 1_999) };
+        let key = Some(format!("k{index}"));
+        let request = CaptureRequest { content, idempotency_key: key, ..request("a") };
+        store.capture(&login(&store, "t1"), &request, || NOW).unwrap();
+    }
+    drop(store);
+    let logs = fs::read_dir(dir.path().join("db")).unwrap().map(|entry| entry.unwrap().path());
+    let path = logs.filter(|path| path.extension().is_some_and(|e| e == "log")).max().unwrap();
+    let bytes = fs::read(&path).unwrap();
+    // Each block starts with a record header, so this damages a length field.
+    let last_block = (bytes.len() - 1) / 32_768 * 32_768;
+    let mut damaged = bytes.clone();
+    damaged[last_block - 32_768 + 5] ^= 0x40;
+    fs::write(&path, damaged).unwrap();
+    assert!(Store::open(dir.path(), Options::default()).is_err());
+    fs::write(&path, bytes).unwrap();
+    assert_eq!(open(dir.path()).record_counts(tenant).unwrap().events, 40);
+}

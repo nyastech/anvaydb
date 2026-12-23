@@ -1,4 +1,6 @@
-#![allow(clippy::unwrap_used)] // Helpers outside #[test] functions.
+#![allow(clippy::unwrap_used)]
+
+mod support;
 
 use std::path::Path;
 use std::process::Command;
@@ -7,55 +9,13 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 use std::{env, fs, thread};
 
-use anvay_core::{
-    Action, CaptureRequest, Content, Grant, Modality, Principal, ScopePath, Timestamp,
-};
-use anvay_storage::{FaultPoint, Identity, Options, RecordCounts, Store, StoreError};
+use anvay_core::{Action, Grant, Principal, Timestamp};
+use anvay_storage::{FaultPoint, Options, RecordCounts, Store, StoreError};
+use support::{NOW, SCOPE, grant, login, open, request, tenant_with_access};
 use uuid::Uuid;
 
-const NOW: Timestamp = Timestamp::from_micros(1_000);
-const SCOPE: &str = "org:demo/ws:a";
 const ONE_OF_EACH: RecordCounts = RecordCounts { events: 1, receipts: 1, jobs: 1, changes: 1 };
 const NONE: RecordCounts = RecordCounts { events: 0, receipts: 0, jobs: 0, changes: 0 };
-
-fn open(dir: &Path) -> Store {
-    Store::open(dir, Options::default()).unwrap()
-}
-
-fn grant(actor: &str, scope: &str, action: Action) -> Grant {
-    Grant {
-        principal: Principal::parse(actor).unwrap(),
-        scope: ScopePath::parse(scope).unwrap(),
-        action,
-        expires_at: None,
-        revoked: false,
-    }
-}
-
-fn tenant_with_access(store: &Store, token: &str) -> Uuid {
-    let tenant = store.create_tenant().unwrap();
-    let actor = Principal::parse("agent:one").unwrap();
-    store.add_credential(tenant, &actor, token, None).unwrap();
-    for action in [Action::Capture, Action::Lookup] {
-        store.put_grant(tenant, &grant("agent:one", SCOPE, action)).unwrap();
-    }
-    tenant
-}
-
-fn login(store: &Store, token: &str) -> Identity {
-    store.authenticate(token, NOW).unwrap()
-}
-
-fn request(text: &str) -> CaptureRequest {
-    CaptureRequest {
-        scope: ScopePath::parse(SCOPE).unwrap(),
-        modality: Modality::Feedback,
-        content: Content::Text { text: text.into() },
-        observed_at: NOW,
-        labels: vec!["review".into()],
-        idempotency_key: Some("key-1".into()),
-    }
-}
 
 #[test]
 fn v03a_02_12_replay_and_lookup_survive_reopen() {
@@ -407,44 +367,6 @@ fn access_that_expires_while_waiting_for_the_lock_is_denied() {
         release.wait();
         assert!(matches!(waiting.join().unwrap(), Err(StoreError::Denied)));
     });
-}
-
-/// Stores 20 events, then returns the live WAL's path and content.
-fn store_with_wal(dir: &Path) -> (std::path::PathBuf, Vec<u8>) {
-    let store = open(dir);
-    tenant_with_access(&store, "t1");
-    for index in 0..20 {
-        let key = Some(format!("k{index}"));
-        let request = CaptureRequest { idempotency_key: key, ..request("a") };
-        store.capture(&login(&store, "t1"), &request, || NOW).unwrap();
-    }
-    drop(store);
-    let files = fs::read_dir(dir.join("db")).unwrap().map(|entry| entry.unwrap().path());
-    let logs = files.filter(|path| path.extension().is_some_and(|extension| extension == "log"));
-    let path = logs.max_by_key(|path| fs::metadata(path).unwrap().len()).unwrap();
-    let bytes = fs::read(&path).unwrap();
-    (path, bytes)
-}
-
-#[test]
-fn a_damaged_log_stops_startup_instead_of_dropping_events() {
-    let dir = tempfile::tempdir().unwrap();
-    let (path, mut bytes) = store_with_wal(dir.path());
-    let middle = bytes.len() / 2;
-    bytes[middle] ^= 0xFF;
-    fs::write(path, bytes).unwrap();
-    assert!(Store::open(dir.path(), Options::default()).is_err());
-}
-
-#[test]
-fn a_torn_final_record_does_not_stop_startup() {
-    let dir = tempfile::tempdir().unwrap();
-    let (path, bytes) = store_with_wal(dir.path());
-    fs::write(path, &bytes[..bytes.len() - 5]).unwrap();
-    let store = open(dir.path());
-    let counts = store.record_counts(login(&store, "t1").tenant()).unwrap();
-    // The damaged batch is dropped whole, never in part.
-    assert_eq!(counts, RecordCounts { events: 19, receipts: 19, jobs: 19, changes: 19 });
 }
 
 #[test]

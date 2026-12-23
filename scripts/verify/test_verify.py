@@ -132,14 +132,24 @@ class GateTest(unittest.TestCase):
         ]
 
     def test_sweep_reports_must_be_complete_and_support_the_summary(self):
-        metrics = {"reference_p95_ms": 3.0, "sweep_measurements": 15, "runs": 3}
+        metrics = {
+            "reference_p95_ms": 3.0,
+            "reference_requests": 100,
+            "sweep_measurements": 15,
+            "runs": 3,
+        }
         self.assertEqual(verify.check_sweep(SWEEP, self.sweep(), metrics), [])
         self.assertTrue(verify.check_sweep(SWEEP, self.sweep()[1:], metrics))
         self.assertTrue(verify.check_sweep(SWEEP, self.sweep() + self.sweep()[:1], metrics))
         self.assertTrue(verify.check_sweep(SWEEP, self.sweep(), metrics | {"reference_p95_ms": 2}))
-        short = self.sweep()
-        short[0]["variant"]["requests"] = 99
-        self.assertTrue(verify.check_sweep(SWEEP, short, metrics))
+        self.assertTrue(
+            verify.check_sweep(SWEEP, self.sweep(), metrics | {"reference_requests": 999})
+        )
+        for count in (99, 100.5, float("nan"), float("inf"), True):
+            for field in ("requests", "warmup"):
+                short = self.sweep()
+                short[0]["variant"][field] = 9 if (field, count) == ("warmup", 99) else count
+                self.assertTrue(verify.check_sweep(SWEEP, short, metrics), (field, count))
         for name in verify.MEASURED:
             for value in (None, float("nan"), 0):
                 broken = self.sweep()
@@ -197,6 +207,11 @@ class GateTest(unittest.TestCase):
             verify.check_new_results("HEAD", verify.tree("HEAD"), verify.tree(published), published)
         self.assertEqual(seen, [verify.accepted_baseline(published, "V1")])
         self.assertIsNotNone(seen[0])
+
+    def test_provenance_needs_a_clean_checkout(self):
+        self.assertEqual(verify.provenance(), verify.input_digest("HEAD"))
+        self.write("code.rs", "edited")
+        self.assertEqual(verify.provenance(), "uncommitted")
 
     def test_a_metric_reported_twice_blocks(self):
         self.add_evidence({"raw-other.json": '{"metrics": {"p95_ms": 50}}'})

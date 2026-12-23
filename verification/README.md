@@ -18,6 +18,9 @@ A parent stays open until all of its substeps pass.
 - `manifest.json`: tested commit, input digest, decision, whether performance
   was measured on an `isolated` runner, and a SHA-256 for every other file.
 
+`./bolt test`, `bench` and `clean_install` note which inputs each result came
+from, and `record.py` refuses results from any other inputs or a dirty checkout.
+
 Once a step has accepted evidence on `main`, later evidence for its sweep needs
 paired runs of that commit (`--baseline-server` and `--baseline-commit`), and at
 most 10% higher p95, 5% lower throughput and 10% higher peak memory.
