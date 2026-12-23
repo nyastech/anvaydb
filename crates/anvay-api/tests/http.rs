@@ -2,6 +2,8 @@
 
 mod support;
 
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -365,4 +367,32 @@ async fn v02a_08_09_other_workspaces_of_the_same_tenant_are_denied() {
     let write = Client::new().post(url).bearer_auth(OTHER_TOKEN).json(&body("k2", "x"));
     let denied = assert_error(write.send().await.unwrap(), 403, "FORBIDDEN").await;
     assert_eq!(denied["details"], json!({}));
+}
+
+#[tokio::test]
+async fn stalled_uploads_hold_back_captures_only_until_they_time_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let address = server.base.trim_start_matches("http://");
+    let head = format!(
+        "POST /v1/experience HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {TOKEN}\r\n\
+         Content-Length: 100\r\n\r\n"
+    );
+    // One per capture slot, each promising a body that never arrives.
+    let mut stalled: Vec<_> = (0..16).map(|_| TcpStream::connect(address).unwrap()).collect();
+    for stream in &mut stalled {
+        stream.write_all(head.as_bytes()).unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let payload = body("k", "a");
+    let mut waiting = Box::pin(capture(&server.base, TOKEN, &payload));
+    assert!(tokio::time::timeout(Duration::from_secs(1), &mut waiting).await.is_err());
+    // Reads have their own limit, so they are not held back.
+    assert_eq!(lookup(&server.base, TOKEN, "none").await.status(), 404);
+    event_id(waiting.await).await;
+    for mut stream in stalled {
+        let mut status = [0; 12];
+        stream.read_exact(&mut status).unwrap();
+        assert_eq!(&status, b"HTTP/1.1 408");
+    }
 }

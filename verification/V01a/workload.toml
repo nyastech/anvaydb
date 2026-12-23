@@ -24,6 +24,11 @@ min = 5
 metric = "restarts"
 min = 5
 
+# Reported, not limited, so any real size passes.
+[[gate]]
+metric = "binary_bytes"
+min = 1
+
 [[gate]]
 metric = "reused_compiled_dependencies"
 max = 0

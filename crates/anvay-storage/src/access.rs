@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp, authorize};
 use rocksdb::{Snapshot, WriteBatch};
 use sha2::{Digest, Sha256};
@@ -124,8 +126,12 @@ impl Store {
         }
         let mut batch = WriteBatch::default();
         self.revoke_others(&mut batch, tenant, Some(&key))?;
-        for grant in grants {
-            let key = grant_key(tenant, &grant.principal, &grant.scope, grant.action);
+        // The last of several grants for one key wins, as with `put_grant`.
+        let grants: BTreeMap<_, _> = grants
+            .iter()
+            .map(|grant| (grant_key(tenant, &grant.principal, &grant.scope, grant.action), grant))
+            .collect();
+        for (key, grant) in grants {
             if self.get::<Grant>(ACCESS, &key)?.as_ref() != Some(grant) {
                 self.put(&mut batch, ACCESS, &key, grant)?;
             }

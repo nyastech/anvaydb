@@ -119,17 +119,24 @@ fn body(id: usize) -> Value {
     })
 }
 
+/// What one accepted request returned.
+struct Reply {
+    latency: Duration,
+    id: usize,
+    event_id: String,
+}
+
 /// One client. A paced request's latency starts when it was due, so a slow
 /// server cannot hide the wait it causes.
 async fn client(
     http: Client, url: String, variant: Variant, next: Arc<AtomicUsize>, range: (usize, usize),
     start: Instant,
-) -> Result<Vec<Duration>> {
-    let mut latencies = Vec::new();
+) -> Result<Vec<Reply>> {
+    let mut replies = Vec::new();
     loop {
         let index = next.fetch_add(1, Ordering::Relaxed);
         if index >= range.1 {
-            return Ok(latencies);
+            return Ok(replies);
         }
         let mut due = Instant::now();
         if variant.writes_per_second > 0 {
@@ -137,15 +144,34 @@ async fn client(
             due = start + Duration::from_secs(1) * offset / variant.writes_per_second;
             sleep_until(due.into()).await;
         }
-        let body = body(logical_id(index, variant.duplicate_percent));
-        let response = http.post(&url).bearer_auth(TOKEN).json(&body).send().await?;
+        let id = logical_id(index, variant.duplicate_percent);
+        let response = http.post(&url).bearer_auth(TOKEN).json(&body(id)).send().await?;
         let status = response.status();
-        response.bytes().await?;
+        let bytes = response.bytes().await?;
+        let latency = due.elapsed();
         if status != 202 {
             return Err(format!("capture returned {status}").into());
         }
-        latencies.push(due.elapsed());
+        let captured: Value = serde_json::from_slice(&bytes)?;
+        let event_id =
+            captured.get("event_id").and_then(Value::as_str).ok_or("no event_id")?.to_owned();
+        replies.push(Reply { latency, id, event_id });
     }
+}
+
+/// Every logical request must have exactly one event, and every event exactly
+/// one logical request. Otherwise the server lost or duplicated something.
+fn check_events<'a>(replies: impl Iterator<Item = &'a Reply>) -> Result<()> {
+    let (mut events, mut requests) = (BTreeMap::new(), BTreeMap::new());
+    for Reply { id, event_id, .. } in replies {
+        if *events.entry(id).or_insert(event_id) != event_id {
+            return Err(format!("request {id} created more than one event").into());
+        }
+        if *requests.entry(event_id).or_insert(id) != id {
+            return Err(format!("event {event_id} was returned for different requests").into());
+        }
+    }
+    Ok(())
 }
 
 fn percentile(sorted: &[Duration], percent: usize) -> f64 {
@@ -183,10 +209,10 @@ fn wal_growth(before: &BTreeMap<PathBuf, u64>, after: &BTreeMap<PathBuf, u64>) -
     same.then(|| after.values().sum::<u64>().saturating_sub(before.values().sum()))
 }
 
-/// Sends requests `range.0..range.1` and returns sorted latencies and the time taken.
+/// Sends requests `range.0..range.1` and returns the replies and the time taken.
 async fn load(
     http: &Client, url: &str, variant: Variant, range: (usize, usize),
-) -> Result<(Vec<Duration>, f64)> {
+) -> Result<(Vec<Reply>, f64)> {
     let next = Arc::new(AtomicUsize::new(range.0));
     let start = Instant::now();
     let mut clients = JoinSet::new();
@@ -194,13 +220,11 @@ async fn load(
         let next = Arc::clone(&next);
         clients.spawn(client(http.clone(), url.to_owned(), variant, next, range, start));
     }
-    let mut latencies = Vec::new();
+    let mut replies = Vec::new();
     while let Some(finished) = clients.join_next().await {
-        latencies.extend(finished??);
+        replies.extend(finished??);
     }
-    let elapsed = start.elapsed().as_secs_f64();
-    latencies.sort_unstable();
-    Ok((latencies, elapsed))
+    Ok((replies, start.elapsed().as_secs_f64()))
 }
 
 async fn measure(
@@ -211,10 +235,13 @@ async fn measure(
     let http = Client::new();
     let url = format!("{}/v1/experience?wait=captured", server.base);
     // Warm-up finishes first, so latency and throughput cover the same requests.
-    load(&http, &url, variant, (0, variant.warmup)).await?;
+    let (warmup, _) = load(&http, &url, variant, (0, variant.warmup)).await?;
     let end = variant.warmup + variant.requests;
     let wal_before = wal_files(dir.path())?;
-    let (latencies, elapsed) = load(&http, &url, variant, (variant.warmup, end)).await?;
+    let (replies, elapsed) = load(&http, &url, variant, (variant.warmup, end)).await?;
+    check_events(warmup.iter().chain(&replies))?;
+    let mut latencies: Vec<Duration> = replies.iter().map(|reply| reply.latency).collect();
+    latencies.sort_unstable();
     let first = logical_id(variant.warmup, variant.duplicate_percent);
     let logical = logical_id(end - 1, variant.duplicate_percent) + 1 - first;
     Ok(Measurement {
@@ -314,4 +341,28 @@ async fn main() -> Result<()> {
     });
     writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&report)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check(replies: &[(usize, &str)]) -> bool {
+        let replies: Vec<Reply> = replies
+            .iter()
+            .map(|(id, event)| Reply {
+                latency: Duration::ZERO,
+                id: *id,
+                event_id: (*event).to_owned(),
+            })
+            .collect();
+        check_events(replies.iter()).is_ok()
+    }
+
+    #[test]
+    fn replies_must_pair_each_request_with_one_event() {
+        assert!(check(&[(0, "a"), (1, "b"), (0, "a")]));
+        assert!(!check(&[(0, "a"), (0, "b")]), "a duplicate created a second event");
+        assert!(!check(&[(0, "a"), (1, "a")]), "two requests share one event");
+    }
 }

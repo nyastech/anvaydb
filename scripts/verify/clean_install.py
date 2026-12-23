@@ -56,8 +56,10 @@ def stop(server: subprocess.Popen) -> None:
         raise ValueError(f"server exited with {server.returncode}")
 
 
-def install_and_restart(run: int, folder: Path, cache: str | None) -> tuple[subprocess.Popen, float]:
-    """Returns the restarted server and the slower of its two startup times."""
+def install_and_restart(
+    run: int, folder: Path, cache: str | None
+) -> tuple[subprocess.Popen, float, int]:
+    """Returns the restarted server, its slower startup time and its binary's size."""
     binary, data = install(folder / f"clone-{run}", cache), folder / f"data-{run}"
     server, first = start(binary, data)
     try:
@@ -69,7 +71,7 @@ def install_and_restart(run: int, folder: Path, cache: str | None) -> tuple[subp
     if json.loads((data / "FORMAT").read_text())["store_id"] != identity:
         server.kill()
         raise ValueError("store identity changed across a restart")
-    return server, max(first, second)
+    return server, max(first, second), binary.stat().st_size
 
 
 def rss_mib(server: subprocess.Popen) -> float:
@@ -88,19 +90,22 @@ def main() -> int:
     args.output.mkdir(parents=True, exist_ok=True)
     # Absolute, because Cargo runs in another folder.
     args.output = args.output.resolve()
-    startups, memory, failures = [], [], []
+    startups, memory, sizes, failures = [], [], [], []
     kind = subprocess.check_output(["stat", "-f", "-c", "%T", args.output], text=True).strip()
     if kind in {"tmpfs", "ramfs"}:
         parser.error("--output must be on a real disk; clones and stores go there too")
     with tempfile.TemporaryDirectory(dir=args.output) as folder:
         for run in range(args.runs):
             try:
-                server, startup = install_and_restart(run, Path(folder), args.dependency_cache)
+                server, startup, size = install_and_restart(
+                    run, Path(folder), args.dependency_cache
+                )
                 try:
                     # Measured alone, before the next build can disturb it.
                     time.sleep(IDLE_SECONDS)
                     memory.append(rss_mib(server))
                     startups.append(startup)
+                    sizes.append(size)
                     stop(server)
                 finally:
                     server.kill()
@@ -114,7 +119,11 @@ def main() -> int:
         "reused_compiled_dependencies": int(args.dependency_cache is not None),
     }
     if startups and memory:
-        metrics |= {"startup_ms": max(startups), "idle_rss_mib": max(memory)}
+        metrics |= {
+            "startup_ms": max(startups),
+            "idle_rss_mib": max(memory),
+            "binary_bytes": max(sizes),
+        }
     (args.output / "metrics.json").write_text(json.dumps({"metrics": metrics}, indent=2) + "\n")
     detail = f"<failure message={quoteattr('; '.join(failures))}/>" if failures else ""
     case = f'<testcase name="v01a_01_clean_installs">{detail}</testcase>'

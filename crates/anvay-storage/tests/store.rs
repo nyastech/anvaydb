@@ -339,6 +339,21 @@ fn provisioning_restores_missing_grants_and_is_otherwise_a_no_op() {
 }
 
 #[test]
+fn the_last_of_several_provisioned_grants_for_one_key_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let (tenant, actor) = (Uuid::from_u128(1), Principal::parse("agent:one").unwrap());
+    let active = grant("agent:one", SCOPE, Action::Capture);
+    let revoked = Grant { revoked: true, ..active.clone() };
+    let allowed = || store.capture(&login(&store, "t1"), &request("a"), || NOW).is_ok();
+    store.provision(tenant, &actor, "t1", std::slice::from_ref(&revoked)).unwrap();
+    store.provision(tenant, &actor, "t1", &[active.clone(), revoked.clone()]).unwrap();
+    assert!(!allowed());
+    store.provision(tenant, &actor, "t1", &[revoked, active]).unwrap();
+    assert!(allowed());
+}
+
+#[test]
 fn access_that_expires_while_waiting_for_the_lock_is_denied() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());

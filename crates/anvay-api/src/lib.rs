@@ -23,10 +23,15 @@ pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Storage calls block, so only this many run at once. The rest wait.
 const MAX_STORAGE_CALLS: usize = 64;
 
+/// Captures whose bodies may be in memory at once. Writes are serialized, so
+/// more would only use memory. The rest wait before their bodies are read.
+const MAX_CAPTURES: usize = 16;
+
 #[derive(Clone)]
 struct AppState {
     store: Arc<Store>,
     storage_calls: Arc<Semaphore>,
+    captures: Arc<Semaphore>,
     readiness: Readiness,
 }
 
@@ -55,6 +60,7 @@ pub fn router(store: Arc<Store>) -> Router {
     let state = AppState {
         store,
         storage_calls: Arc::new(Semaphore::new(MAX_STORAGE_CALLS)),
+        captures: Arc::new(Semaphore::new(MAX_CAPTURES)),
         readiness: Readiness::default(),
     };
     Router::new()

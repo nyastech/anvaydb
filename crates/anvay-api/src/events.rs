@@ -1,18 +1,25 @@
+use std::sync::Arc;
+use std::time::Duration;
+
 use anvay_core::{CaptureRequest, Content, Modality, ScopePath, Timestamp, not_null};
 use anvay_storage::Event;
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::rejection::QueryRejection;
+use axum::extract::{FromRequest, Path, Query, Request, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::auth::{Caller, now};
 use crate::error::ApiError;
 use crate::object::Object;
 use crate::{AppState, numbers};
+
+/// A stalled upload must not keep its capture slot.
+const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -69,17 +76,31 @@ fn parse(bytes: &[u8]) -> Result<CaptureRequest, ApiError> {
     })
 }
 
-pub async fn capture(
-    State(state): State<AppState>, Caller(identity): Caller,
-    query: Result<Query<CaptureQuery>, QueryRejection>, body: Result<Bytes, BytesRejection>,
-) -> Result<(StatusCode, Json<Value>), ApiError> {
-    query.map_err(|_| ApiError::invalid("wait must be captured"))?;
-    let body = body.map_err(|rejection| match rejection.status() {
+async fn read_body(request: Request) -> Result<Bytes, ApiError> {
+    let body = timeout(BODY_TIMEOUT, Bytes::from_request(request, &()))
+        .await
+        .map_err(|_| ApiError::body_timeout())?;
+    body.map_err(|rejection| match rejection.status() {
         StatusCode::PAYLOAD_TOO_LARGE => ApiError::too_large(),
         _ => ApiError::invalid("body could not be read"),
-    })?;
-    let request = parse(&body)?;
-    let captured = state.storage(move |store| store.capture(&identity, &request, now)).await?;
+    })
+}
+
+pub async fn capture(
+    State(state): State<AppState>, Caller(identity): Caller,
+    query: Result<Query<CaptureQuery>, QueryRejection>, request: Request,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    query.map_err(|_| ApiError::invalid("wait must be captured"))?;
+    let slot =
+        Arc::clone(&state.captures).acquire_owned().await.map_err(|_| ApiError::unavailable())?;
+    let request = parse(&read_body(request).await?)?;
+    let captured = state
+        .storage(move |store| {
+            // Held with the payload, even if the client disconnects.
+            let _slot = slot;
+            store.capture(&identity, &request, now)
+        })
+        .await?;
     let body = json!({
         "event_id": captured.event_id,
         "status": "captured",

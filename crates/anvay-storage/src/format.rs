@@ -2,7 +2,7 @@
 //! opens, so an unsupported store is refused without changing its files.
 
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -38,7 +38,7 @@ impl DataDir {
             // format is read again below, once no other process can change it.
             read(&file)?;
         }
-        create_durably(path)?;
+        fs::create_dir_all(path)?;
         let lock =
             OpenOptions::new().create(true).truncate(false).write(true).open(path.join("LOCK"))?;
         lock.try_lock().map_err(|error| match error {
@@ -55,11 +55,11 @@ impl DataDir {
             write(path, format)?;
             format
         };
-        if !format.initialized
-            && let Some(parent) = path.parent()
-        {
-            // An earlier start may have crashed before syncing the new folder.
-            sync(parent)?;
+        // An earlier start may have crashed after making a change but before
+        // syncing it, so finish that before anything can be acknowledged.
+        sync(path)?;
+        if !format.initialized {
+            sync_ancestors(path)?;
         }
         Ok(Self { path: path.to_owned(), format, _lock: lock })
     }
@@ -106,11 +106,17 @@ fn sync(directory: &Path) -> Result<(), StoreError> {
     Ok(File::open(directory)?.sync_all()?)
 }
 
-/// Creates missing folders and syncs each one's parent. Without that, a power
-/// loss could remove a new folder along with everything synced inside it.
-fn create_durably(path: &Path) -> Result<(), StoreError> {
-    // Counted before they are created, while they can still be told apart.
-    let missing = path.ancestors().take_while(|folder| !folder.exists()).count();
-    fs::create_dir_all(path)?;
-    path.ancestors().take(missing).filter_map(Path::parent).try_for_each(sync)
+/// Syncs every folder above `path`. Without that, a power loss could remove a
+/// new folder along with everything synced inside it. Which ones an interrupted
+/// start created is unknown, so none can be skipped.
+fn sync_ancestors(path: &Path) -> Result<(), StoreError> {
+    for folder in path.ancestors().skip(1) {
+        match sync(folder) {
+            // A folder this user cannot read, such as another user's home, was
+            // set up by someone else.
+            Err(StoreError::Io(error)) if error.kind() == ErrorKind::PermissionDenied => {}
+            result => result?,
+        }
+    }
+    Ok(())
 }
