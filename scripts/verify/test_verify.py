@@ -152,7 +152,7 @@ class GateTest(unittest.TestCase):
                 short[0]["variant"][field] = 9 if (field, count) == ("warmup", 99) else count
                 self.assertTrue(verify.check_sweep(SWEEP, short, metrics), (field, count))
         for name in verify.MEASURED:
-            for value in (None, float("nan"), 0):
+            for value in (None, float("nan"), 0, True, "5"):
                 broken = self.sweep()
                 broken[3][name] = value
                 self.assertTrue(verify.check_sweep(SWEEP, broken, metrics), (name, value))

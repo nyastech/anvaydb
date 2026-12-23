@@ -13,12 +13,15 @@ use crate::StoreError;
 
 const BLOCK: usize = 32 * 1024;
 const HEADER: usize = 7;
+const FIRST: u8 = 2;
+const MIDDLE: u8 = 3;
+const LAST: u8 = 4;
 const CRC_MASK_DELTA: u32 = 0xA282_EAD8;
 
-/// The end of the valid record at `at`, if there is one. The layout is a masked
+/// The type and end of the valid record at `at`, if there is one. The layout is a masked
 /// CRC-32C (4 bytes), the payload length (2), the type (1) and the payload. The
 /// CRC covers the type and payload. Records never cross a block boundary.
-fn record_end(log: &[u8], at: usize) -> Option<usize> {
+fn record(log: &[u8], at: usize) -> Option<(u8, usize)> {
     let block_end = (at / BLOCK + 1) * BLOCK;
     let &[c0, c1, c2, c3, low, high, kind] = log.get(at..at + HEADER)?.first_chunk::<HEADER>()?;
     let end = at + HEADER + usize::from(u16::from_le_bytes([low, high]));
@@ -29,25 +32,31 @@ fn record_end(log: &[u8], at: usize) -> Option<usize> {
     }
     let crc = crc32c::crc32c(log.get(at + HEADER - 1..end)?);
     let masked = crc.rotate_right(15).wrapping_add(CRC_MASK_DELTA);
-    (masked == u32::from_le_bytes([c0, c1, c2, c3])).then_some(end)
+    (masked == u32::from_le_bytes([c0, c1, c2, c3])).then_some((kind, end))
 }
 
-/// Reads one log. Returns whether every record is valid, and the number of
-/// valid ones, or `None` if a valid record follows an invalid one.
+/// Reads one log. Returns whether it ends with a whole write, and the number of
+/// valid records, or `None` if a valid record follows an invalid or missing one.
 fn scan(log: &[u8]) -> Option<(bool, usize)> {
-    let (mut at, mut records) = (0, 0);
+    let (mut at, mut records, mut unfinished) = (0, 0, false);
     loop {
         // A block's last few bytes are padding when no header fits in them.
         if BLOCK - at % BLOCK < HEADER {
             at = (at / BLOCK + 1) * BLOCK;
         }
         if at >= log.len() {
-            return Some((true, records));
+            return Some((!unfinished, records));
         }
-        let Some(end) = record_end(log, at) else {
-            let resumes = (at + 1..log.len()).any(|later| record_end(log, later).is_some());
+        let Some((kind, end)) = record(log, at) else {
+            let resumes = (at + 1..log.len()).any(|later| record(log, later).is_some());
             return (!resumes).then_some((false, records));
         };
+        // A large write is split into a first, any middle and a last piece.
+        let continues = matches!(kind, MIDDLE | LAST);
+        if continues != unfinished {
+            return None;
+        }
+        unfinished = matches!(kind, FIRST | MIDDLE);
         (at, records) = (end, records + 1);
     }
 }

@@ -102,7 +102,14 @@ fn a_log_spanning_many_blocks_reopens_and_still_detects_damage() {
     damaged[last_block - 32_768 + 5] ^= 0x40;
     fs::write(&path, damaged).unwrap();
     assert!(Store::open(dir.path(), Options::default()).is_err());
-    fs::write(&path, bytes).unwrap();
+    fs::write(&path, &bytes).unwrap();
+    // Large events span blocks. An older log cut between two pieces of one ends
+    // in a valid piece, but is still missing part of an event.
+    let older = path.with_file_name("000001.log");
+    fs::write(&older, &bytes[..last_block]).unwrap();
+    let result = Store::open(dir.path(), Options::default());
+    assert!(matches!(result, Err(StoreError::Inconsistent(_))));
+    fs::remove_file(older).unwrap();
     assert_eq!(open(dir.path()).record_counts(tenant).unwrap().events, 40);
 }
 

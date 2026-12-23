@@ -155,7 +155,7 @@ def check_sweep(workload: dict, results: list, metrics: dict) -> list[str]:
         for name in MEASURED:
             value = result[name]
             # WAL bytes are null when the log rotated, which is inconclusive.
-            if value is None or not math.isfinite(value) or value <= 0:
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 errors.append(f"unusable {name} for variant {key}")
     if set(found) != {(key, run) for key in variants for run in runs} or len(found) != len(results):
         return [*errors, "raw report does not hold each variant and run exactly once"]
