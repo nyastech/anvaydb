@@ -38,6 +38,7 @@ impl FromRequestParts<AppState> for Caller {
     ) -> Result<Self, Self::Rejection> {
         let token = single(parts, AUTHORIZATION.as_str())?
             .and_then(|value| value.split_once(' '))
+            .map(|(scheme, token)| (scheme, token.trim_start_matches(' ')))
             // Scheme names ignore case; the token is compared exactly.
             .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && !token.is_empty())
             .map(|(_, token)| token.to_owned())

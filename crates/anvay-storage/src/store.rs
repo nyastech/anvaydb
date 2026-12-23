@@ -179,6 +179,8 @@ impl Store {
     pub(crate) fn commit(&self, batch: WriteBatch) -> Result<(), StoreError> {
         let result = self
             .reach(FaultPoint::BeforeCommit)
+            // Writing to a log that was cut short would hide the loss by growing it.
+            .and_then(|()| self.confirm_log())
             .and_then(|()| self.db.write_opt(batch, &durable()).map_err(StoreError::from))
             .and_then(|()| self.record_write())
             .and_then(|()| self.reach(FaultPoint::AfterCommit));
@@ -188,8 +190,11 @@ impl Store {
     /// Confirms that earlier writes are still durable, before reporting success
     /// for a request that needs no new write.
     pub(crate) fn confirm_durable(&self) -> Result<(), StoreError> {
-        let result = self.files.lock().unwrap_or_else(PoisonError::into_inner).confirm();
-        self.stop_writes_on_failure(result)
+        self.stop_writes_on_failure(self.confirm_log())
+    }
+
+    fn confirm_log(&self) -> Result<(), StoreError> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner).confirm()
     }
 
     fn stop_writes_on_failure(&self, result: Result<(), StoreError>) -> Result<(), StoreError> {

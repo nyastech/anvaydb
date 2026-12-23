@@ -225,11 +225,14 @@ async fn a_busy_address_leaves_the_store_and_its_access_unchanged() {
     event_id(capture(&base, TOKEN, &body("k", "a")).await).await;
 }
 
-#[test]
-fn v01a_06_second_process_exits_while_the_first_keeps_running() {
+#[tokio::test]
+async fn v01a_06_second_process_exits_while_the_first_keeps_running() {
     let dir = tempfile::tempdir().unwrap();
-    let _server = Server::start(dir.path());
+    let server = Server::start(dir.path());
     assert!(!command(dir.path()).status().unwrap().success());
+    let ready = reqwest::get(format!("{}/v1/admin/ready", server.base)).await.unwrap();
+    assert_eq!(ready.status(), 200);
+    event_id(capture(&server.base, TOKEN, &body("k", "a")).await).await;
 }
 
 #[tokio::test]
@@ -305,6 +308,7 @@ async fn the_bearer_scheme_ignores_case_but_the_token_does_not() {
     for (header, status) in [
         (format!("bearer {TOKEN}"), 202),
         (format!("BEARER {TOKEN}"), 202),
+        (format!("Bearer   {TOKEN}"), 202),
         (format!("Bearer {}", TOKEN.to_uppercase()), 401),
         (format!("Basic {TOKEN}"), 401),
     ] {

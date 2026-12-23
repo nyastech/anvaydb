@@ -242,5 +242,7 @@ fn a_log_lost_while_running_stops_acknowledgements_of_writes_and_retries() {
         }
     }
     // A log that is still empty has nothing to lose, so this needs a write first.
-    capture_after_losing_the_log(true, Loss::Truncated, "k1");
+    for key in ["k1", "k3"] {
+        capture_after_losing_the_log(true, Loss::Truncated, key);
+    }
 }
