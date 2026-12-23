@@ -208,6 +208,18 @@ async fn measure(program: &Path, variant: Variant, run: usize) -> Result<Measure
     })
 }
 
+/// The figures acceptance is judged on: the median p95 of the paced runs.
+fn reference_metrics(results: &[Measurement], requests: usize, runs: usize) -> Value {
+    let paced = results.iter().filter(|result| result.variant.writes_per_second > 0);
+    let mut p95: Vec<f64> = paced.map(|result| result.p95_ms).collect();
+    p95.sort_unstable_by(f64::total_cmp);
+    json!({
+        "reference_p95_ms": p95.get(p95.len() / 2),
+        "reference_requests": requests,
+        "runs": runs,
+    })
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
@@ -244,7 +256,9 @@ async fn main() -> Result<()> {
             results.push(measure(&args.server, variant, run).await?);
         }
     }
-    let report = json!({ "step": "V03a", "full": args.full, "results": results });
+    let metrics = reference_metrics(&results, paced, runs);
+    let report =
+        json!({ "step": "V03a", "full": args.full, "metrics": metrics, "results": results });
     writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&report)?)?;
     Ok(())
 }

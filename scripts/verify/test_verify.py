@@ -185,6 +185,12 @@ class GateTest(unittest.TestCase):
         self.git("rm", "-q", "-r", folder)
         self.assertEqual(len(verify.check_history(published, self.commit())), 4)
 
+    def test_files_cannot_be_added_to_published_evidence(self):
+        folder = self.add_evidence()
+        published = self.git("rev-parse", "HEAD")
+        self.write(f"{folder}/extra.txt", "x")
+        self.assertIn("added to published", verify.check_history(published, self.commit())[0])
+
     def test_steps_cannot_be_removed_or_postponed(self):
         self.write("verification/steps.toml", STEPS.format(1).replace('"V1"\nphase = 1', '"V1"\nphase = 2'))
         self.assertIn("postponed", verify.check_history(self.base, self.commit())[0])

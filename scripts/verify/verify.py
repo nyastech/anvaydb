@@ -70,6 +70,9 @@ def check_history(base: str, head: str) -> list[str]:
     for path in old:
         if RESULTS.match(path) and new.get(path) != old[path]:
             errors.append(f"published evidence changed or removed: {path}")
+    for path in new.keys() - old.keys():
+        if RESULTS.match(path) and "/".join(path.split("/")[:4]) + "/manifest.json" in old:
+            errors.append(f"file added to published evidence: {path}")
     if "verification/steps.toml" in old:
         old_phase, old_steps = load_steps(base)
         new_phase, new_steps = load_steps(head)

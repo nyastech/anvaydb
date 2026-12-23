@@ -2,9 +2,10 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp};
 use anvay_storage::{Identity, Options, Store};
@@ -86,6 +87,16 @@ fn login_all(store: &Store, tenants: &[Uuid]) -> Vec<Vec<Identity>> {
     (0..tenants.len()).map(actors).collect()
 }
 
+/// Called only after every decision matched. The file becomes evidence.
+fn write_metrics(p95: Duration) {
+    let metrics = format!(
+        r#"{{"metrics": {{"policy_mismatches": 0, "policy_decisions": {DECISIONS}, "check_p95_ms": {}}}}}"#,
+        p95.as_secs_f64() * 1_000.0
+    );
+    std::fs::write(Path::new(env!("CARGO_TARGET_TMPDIR")).join("v02a-metrics.json"), metrics)
+        .unwrap();
+}
+
 #[test]
 fn v02a_ten_thousand_decisions_match_the_reference_policy() {
     let dir = tempfile::tempdir().unwrap();
@@ -124,7 +135,7 @@ fn v02a_ten_thousand_decisions_match_the_reference_policy() {
         allowed += usize::from(actual);
     }
     times.sort_unstable();
-    println!("allowed={allowed} of {DECISIONS} p95_check={:?}", times[DECISIONS * 95 / 100]);
+    write_metrics(times[DECISIONS * 95 / 100]);
     // Guards against a workload that only tests one answer.
     assert!((1_000..9_000).contains(&allowed), "{allowed}");
 }
@@ -164,5 +175,28 @@ fn credential_and_grant_are_checked_at_the_same_moment() {
             store.put_grant(tenant, &grant).unwrap();
             done.store(true, Ordering::Release);
         });
+    }
+}
+
+#[test]
+fn v02a_03_department_access_does_not_reach_a_restricted_hr_scope() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let (tenant, now) = (store.create_tenant().unwrap(), Timestamp::from_micros(0));
+    let principal = Principal::parse("user:member").unwrap();
+    store.add_credential(tenant, &principal, "member", None).unwrap();
+    let department = ScopePath::parse("org:o/dept:people").unwrap();
+    for action in ACTIONS {
+        let (principal, scope) = (principal.clone(), department.clone());
+        let grant = Grant { principal, scope, action, expires_at: None, revoked: false };
+        store.put_grant(tenant, &grant).unwrap();
+    }
+    let member = store.authenticate("member", now).unwrap();
+    for action in ACTIONS {
+        assert!(store.check_access(&member, &department, action, now).is_ok());
+        for restricted in ["org:o/dept:people/hr:restricted", "org:o/hr:restricted"] {
+            let scope = ScopePath::parse(restricted).unwrap();
+            assert!(store.check_access(&member, &scope, action, now).is_err(), "{restricted}");
+        }
     }
 }

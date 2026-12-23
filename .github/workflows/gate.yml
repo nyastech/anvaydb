@@ -1,21 +1,29 @@
-# Runs from the base branch. The pull request is fetched as Git objects and is
-# never checked out or executed, so it cannot change its own gate.
+# Always runs from main. The pull request is fetched as Git objects and is never
+# checked out or executed, so it cannot change its own gate.
 name: Gate
 
 on:
   pull_request_target:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review]
-  # A review does not re-run pull_request_target. Re-run this job after approval.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  # Approving, changing or dismissing a review judges the pull request again.
+  workflow_run:
+    workflows: [Review changed]
+    types: [completed]
 
 permissions:
   contents: read
   pull-requests: read
   statuses: write
 
+env:
+  GH_TOKEN: ${{ github.token }}
+  REPO: ${{ github.repository }}
+  HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+
 concurrency:
-  group: gate-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: gate-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
 
 jobs:
   gate:
@@ -23,24 +31,28 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
+      # Withdraws any earlier success until this run decides.
+      - name: Mark the commit as pending
+        run: |
+          gh api "repos/${REPO}/statuses/${HEAD_SHA}" -f state=pending \
+            -f context=anvay/verification-gate --silent
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.pull_request.base.ref }}
+          ref: main
           fetch-depth: 0
           persist-credentials: false
       - name: Verify evidence, history and approval
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          git fetch --no-tags origin "refs/pull/${PR}/head:refs/gate/head"
+          # The status belongs to a commit, so exactly one pull request may use it.
+          pr="$(gh api --paginate "repos/${REPO}/pulls?state=open&base=main&per_page=100" \
+            --jq ".[] | select(.head.sha == \"${HEAD_SHA}\") | .number")"
+          [[ "${pr}" =~ ^[0-9]+$ ]]
+          git fetch --no-tags origin "refs/pull/${pr}/head:refs/gate/head"
           # The branch may have moved since this event. Only this commit is judged.
           test "$(git rev-parse refs/gate/head)" = "${HEAD_SHA}"
-          author="$(gh api "repos/${REPO}/pulls/${PR}" --jq .user.login)"
-          gh api --paginate --slurp "repos/${REPO}/pulls/${PR}/reviews" |
+          author="$(gh api "repos/${REPO}/pulls/${pr}" --jq .user.login)"
+          gh api --paginate --slurp "repos/${REPO}/pulls/${pr}/reviews" |
             jq 'add // []' >"${RUNNER_TEMP}/reviews.json"
           # Effective permission, not the reviewer's association with the organization.
           jq -r '.[] | select(.user.type == "User") | .user.login' "${RUNNER_TEMP}/reviews.json" |
@@ -51,14 +63,11 @@ jobs:
           python3 scripts/verify/verify.py gate --base HEAD --head refs/gate/head \
             --author "${author}" --reviews "${RUNNER_TEMP}/reviews.json" \
             --permissions "${RUNNER_TEMP}/permissions.json"
-      # This job belongs to the base commit, so report on the pull request's own
-      # commit. Branch protection requires this status, not the job.
+      # Branch protection requires this status, not the job, because the job
+      # belongs to main rather than to the pull request's commit.
       - name: Report the result on the verified commit
         if: always()
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           OUTCOME: ${{ job.status == 'success' && 'success' || 'failure' }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |

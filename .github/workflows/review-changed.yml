@@ -1,0 +1,18 @@
+# Review events run workflows from the pull request, which is not trusted. This
+# one has no permissions and does nothing; its completion starts the gate, which
+# always runs from main.
+name: Review changed
+
+on:
+  pull_request_review:
+    types: [submitted, edited, dismissed]
+
+permissions: {}
+
+jobs:
+  signal:
+    name: Signal the gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: "true"

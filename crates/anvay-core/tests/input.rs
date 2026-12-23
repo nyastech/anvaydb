@@ -122,3 +122,15 @@ fn malformed_scopes_and_actors_are_rejected() {
     assert!(Principal::parse("robot:x").is_err());
     assert!(serde_json::from_value::<ScopePath>(json!("org")).is_err());
 }
+
+#[test]
+fn repeated_object_keys_are_refused_at_any_depth() {
+    let parse = |data: &str| {
+        serde_json::from_str::<Content>(&format!(r#"{{"kind":"json","data":{data}}}"#))
+    };
+    for data in [r#"{"x":1,"x":2}"#, r#"[{"a":{"x":1,"\u0078":1}}]"#] {
+        assert!(parse(data).is_err(), "{data}");
+    }
+    let data = json!({ "a": [null, true, -1, 2, 0.5, "s", { "a": {} }] });
+    assert_eq!(parse(&data.to_string()).unwrap(), Content::Json { data });
+}

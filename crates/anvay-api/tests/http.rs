@@ -249,3 +249,35 @@ async fn positional_arrays_are_not_accepted_as_objects() {
         assert_error(capture(&server.base, TOKEN, &bad).await, 400, "INVALID_REQUEST").await;
     }
 }
+
+#[tokio::test]
+async fn v01a_02_03_a_new_store_is_ready_and_keeps_its_identity() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut formats = Vec::new();
+    for _ in 0..2 {
+        let server = Server::start(dir.path());
+        let ready = reqwest::get(format!("{}/v1/admin/ready", server.base)).await.unwrap();
+        assert_eq!(ready.status(), 200);
+        let format = std::fs::read_to_string(dir.path().join("FORMAT")).unwrap();
+        formats.push(serde_json::from_str::<Value>(&format).unwrap()["store_id"].clone());
+    }
+    assert!(formats[0].is_string());
+    assert_eq!(formats[0], formats[1]);
+}
+
+#[tokio::test]
+async fn the_bearer_scheme_ignores_case_but_the_token_does_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let url = format!("{}/v1/experience", server.base);
+    for (header, status) in [
+        (format!("bearer {TOKEN}"), 202),
+        (format!("BEARER {TOKEN}"), 202),
+        (format!("Bearer {}", TOKEN.to_uppercase()), 401),
+        (format!("Basic {TOKEN}"), 401),
+    ] {
+        let request = Client::new().post(&url).header("Authorization", &header);
+        let response = request.json(&body("k", "a")).send().await.unwrap();
+        assert_eq!(response.status(), status, "{header}");
+    }
+}

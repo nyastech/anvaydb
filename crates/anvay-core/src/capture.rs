@@ -2,6 +2,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::json::UniqueJson;
 use crate::{InvalidInput, ScopePath, Timestamp};
 
 /// Well under the decoder's limit of 128, which also counts the record around it.
@@ -48,7 +49,7 @@ struct RawContent {
     #[serde(default, deserialize_with = "not_null")]
     text: Option<String>,
     #[serde(default, deserialize_with = "not_null")]
-    data: Option<Value>,
+    data: Option<UniqueJson>,
 }
 
 impl TryFrom<RawContent> for Content {
@@ -57,7 +58,7 @@ impl TryFrom<RawContent> for Content {
     fn try_from(raw: RawContent) -> Result<Self, Self::Error> {
         match (raw.kind.as_str(), raw.text, raw.data) {
             ("text", Some(text), None) => Ok(Self::Text { text }),
-            ("json", None, Some(data)) => Ok(Self::Json { data }),
+            ("json", None, Some(UniqueJson(data))) => Ok(Self::Json { data }),
             _ => Err(InvalidInput::new("content", "must be text with text, or json with data")),
         }
     }

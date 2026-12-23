@@ -1,10 +1,12 @@
 # Changes here need approval from a second person. One fnmatch pattern per line.
+.config/*
 .github/*
 bolt
 bolt.sh
 scripts/*
 verification/steps.toml
 verification/README.md
+verification/*/cases.md
 verification/*/acceptance.md
 verification/*/workload.toml
 crates/anvay-core/src/access.rs

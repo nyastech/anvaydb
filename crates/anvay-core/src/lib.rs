@@ -3,6 +3,7 @@
 mod access;
 mod capture;
 mod error;
+mod json;
 mod scope;
 mod timestamp;
 

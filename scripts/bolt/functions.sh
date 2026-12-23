@@ -87,6 +87,13 @@ bench() {
     ./target/release/capture-bench --server ./target/release/anvaydb "$@"
 }
 
+# V01a-01. Reuses compiled dependencies unless CLEAN=1, as acceptance requires.
+clean_install() {
+    local cache=(--dependency-cache target)
+    if [ "${CLEAN:-0}" = 1 ]; then cache=(); fi
+    python3 scripts/verify/clean_install.py --output target/clean-install "${cache[@]}" "$@"
+}
+
 # Blocks until every step due in this phase has PASS evidence for these inputs.
 verify() {
     python3 scripts/verify/verify.py evidence --base origin/main "$@"
@@ -99,5 +106,5 @@ all() {
 }
 
 help() {
-    echo "Usage: ./bolt <setup|format|check|fix|build|test|bench|verify|all>"
+    echo "Usage: ./bolt <setup|format|check|fix|build|test|bench|clean_install|verify|all>"
 }

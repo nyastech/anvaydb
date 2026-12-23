@@ -30,8 +30,10 @@ impl FromRequestParts<AppState> for Caller {
             .headers
             .get(AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .filter(|token| !token.is_empty())
+            .and_then(|value| value.split_once(' '))
+            // Scheme names ignore case; the token is compared exactly.
+            .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && !token.is_empty())
+            .map(|(_, token)| token)
             .ok_or_else(ApiError::unauthenticated)?
             .to_owned();
         let claimed = parts
