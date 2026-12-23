@@ -266,6 +266,18 @@ def inputs(ref: str) -> dict[str, tuple[str, str]]:
     return {path: entry for path, entry in tree(ref).items() if not RESULTS.match(path)}
 
 
+def check_append_only(tested: str, ref: str) -> list[str]:
+    """No commit after the tested one may edit or delete a result file."""
+    for line in git("rev-list", "--parents", f"{tested}..{ref}").decode().splitlines():
+        commit, *parents = line.split()
+        after = tree(commit)
+        for parent in parents:
+            for path, entry in tree(parent).items():
+                if RESULTS.match(path) and after.get(path) != entry:
+                    return [f"evidence was edited or deleted after testing: {path}"]
+    return []
+
+
 def check_tested_commit(
     ref: str, tested: str, recorded: str, merged: bool, current: bool
 ) -> list[str]:
@@ -286,6 +298,8 @@ def check_tested_commit(
         for commit in git("rev-list", f"{tested}..{ref}").decode().split()
     ):
         return ["a commit after the tested one changed more than evidence"]
+    if current:
+        return check_append_only(tested, ref)
     return []
 
 
@@ -326,7 +340,7 @@ def check_result(
     return errors or check_outcomes(ref, folder.split("/")[1], folder, present, baseline)
 
 
-def check_new_results(ref: str, files: dict, published: dict) -> list[str]:
+def check_new_results(ref: str, files: dict, published: dict, base: str | None) -> list[str]:
     """Everything published later counts as checked, so nothing unchecked may
     get in, even beside a valid result. Recorded failures are welcome."""
     errors = []
@@ -338,7 +352,11 @@ def check_new_results(ref: str, files: dict, published: dict) -> list[str]:
             failed = json.loads(show(ref, f"{folder}/manifest.json"))["decision"] in {"FAIL", "BLOCKED"}
         except (GateError, ValueError, KeyError, TypeError):
             failed = False
-        if not failed and (reasons := check_result(ref, folder, files, None, False)):
+        if failed:
+            continue
+        # It could become the next baseline, so it must meet the current one.
+        baseline = accepted_baseline(base, folder.split("/")[1]) if base else None
+        if reasons := check_result(ref, folder, files, None, False, baseline):
             errors.append(f"invalid new evidence in {folder}: {', '.join(reasons)}")
     return errors
 
@@ -350,7 +368,7 @@ def check_evidence(ref: str, base: str | None = None, merged: bool = False) -> l
         if RESULTS.match(path) and mode != "100644":
             errors.append(f"evidence must be a regular, non-executable file: {path}")
     if not merged:
-        errors += check_new_results(ref, files, published)
+        errors += check_new_results(ref, files, published, base)
     current, steps = load_steps(ref)
     digest = input_digest(ref)
     for step, phase in steps.items():

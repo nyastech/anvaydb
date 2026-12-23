@@ -6,6 +6,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import verify
@@ -173,6 +174,30 @@ class GateTest(unittest.TestCase):
         self.add_evidence(decision="FAIL")
         self.assertEqual(verify.accepted_baseline("HEAD", "V1"), newest)
 
+    def test_evidence_edited_after_testing_blocks_even_on_the_same_branch(self):
+        folder = self.add_evidence(decision="FAIL")
+        good = Path(f"{folder}/manifest.json").read_text().replace("FAIL", "PASS")
+        self.write(f"{folder}/manifest.json", good)
+        self.commit()
+        self.assertIn("edited or deleted", verify.check_evidence("HEAD")[0])
+
+    def test_new_results_are_compared_with_the_accepted_baseline(self):
+        self.add_evidence()
+        published = self.git("rev-parse", "HEAD")
+        self.write("code.rs", "two")
+        self.commit()
+        self.add_evidence()
+        seen = []
+
+        def record(ref, folder, names, workload, metrics, baseline):
+            seen.append(baseline)
+            return []
+
+        with unittest.mock.patch.object(verify, "check_raw", record):
+            verify.check_new_results("HEAD", verify.tree("HEAD"), verify.tree(published), published)
+        self.assertEqual(seen, [verify.accepted_baseline(published, "V1")])
+        self.assertIsNotNone(seen[0])
+
     def test_a_metric_reported_twice_blocks(self):
         self.add_evidence({"raw-other.json": '{"metrics": {"p95_ms": 50}}'})
         self.assertIn("more than once", " ".join(verify.check_evidence("HEAD")))
@@ -238,6 +263,10 @@ class GateTest(unittest.TestCase):
         self.write(f"{fake}/manifest.json", json.dumps(manifest | {"commit": "0" * 40}))
         self.commit()
         self.assertIn("invalid new evidence", verify.check_evidence("HEAD", self.base)[0])
+        # An honestly recorded failure is welcome, as a new result.
+        self.git("reset", "-q", "--hard", "HEAD~1")
+        for name, text in ARTIFACTS.items():
+            self.write(f"{fake}/{name}", text)
         self.write(f"{fake}/manifest.json", json.dumps(manifest | {"decision": "FAIL"}))
         self.commit()
         self.assertEqual(verify.check_evidence("HEAD", self.base), [])

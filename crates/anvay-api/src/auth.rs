@@ -16,6 +16,16 @@ pub fn now() -> Timestamp {
     Timestamp::from_micros(i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX))
 }
 
+/// A header's only value. Repeated values could disagree, so they are refused.
+fn single<'a>(parts: &'a Parts, name: &str) -> Result<Option<&'a str>, ApiError> {
+    let mut values = parts.headers.get_all(name).iter();
+    let first = values.next();
+    if values.next().is_some() {
+        return Err(ApiError::unauthenticated());
+    }
+    first.map(|value| value.to_str().map_err(|_| ApiError::unauthenticated())).transpose()
+}
+
 /// The verified caller. The actor header may repeat the credential's actor but
 /// can never change it.
 pub struct Caller(pub Identity);
@@ -26,23 +36,14 @@ impl FromRequestParts<AppState> for Caller {
     async fn from_request_parts(
         parts: &mut Parts, state: &AppState,
     ) -> Result<Self, Self::Rejection> {
-        let token = parts
-            .headers
-            .get(AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
+        let token = single(parts, AUTHORIZATION.as_str())?
             .and_then(|value| value.split_once(' '))
             // Scheme names ignore case; the token is compared exactly.
             .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("bearer") && !token.is_empty())
-            .map(|(_, token)| token)
-            .ok_or_else(ApiError::unauthenticated)?
-            .to_owned();
-        let claimed = parts
-            .headers
-            .get(ACTOR_HEADER)
-            .map(|value| {
-                let text = value.to_str().map_err(|_| ApiError::unauthenticated())?;
-                Principal::parse(text).map_err(|_| ApiError::unauthenticated())
-            })
+            .map(|(_, token)| token.to_owned())
+            .ok_or_else(ApiError::unauthenticated)?;
+        let claimed = single(parts, ACTOR_HEADER)?
+            .map(|actor| Principal::parse(actor).map_err(|_| ApiError::unauthenticated()))
             .transpose()?;
         let identity = state
             .storage(move |store| match store.authenticate(&token, now()) {

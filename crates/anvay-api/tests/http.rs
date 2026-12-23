@@ -122,6 +122,28 @@ async fn v02a_04_bad_credentials_and_forged_actors_are_refused() {
 }
 
 #[tokio::test]
+async fn v02a_04_repeated_identity_headers_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let url = format!("{}/v1/experience", server.base);
+    let send = |headers: &[(&'static str, String)]| {
+        let mut request = Client::new().post(&url).json(&body("k", "a"));
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+        request.send()
+    };
+    let token = ("Authorization", format!("Bearer {TOKEN}"));
+    let actor = ("X-Cortex-Actor", ACTOR.to_owned());
+    let forged = ("X-Cortex-Actor", "agent:other".to_owned());
+    let other = ("Authorization", format!("Bearer {OTHER_TOKEN}"));
+    for headers in [[token.clone(), actor.clone(), forged], [token.clone(), other, actor.clone()]] {
+        assert_error(send(&headers).await.unwrap(), 401, "UNAUTHENTICATED").await;
+    }
+    event_id(send(&[token, actor]).await.unwrap()).await;
+}
+
+#[tokio::test]
 async fn v02a_08_09_other_workspaces_are_denied_without_details() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path(), Options::default()).unwrap();

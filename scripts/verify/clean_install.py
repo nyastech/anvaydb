@@ -86,6 +86,8 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    # Absolute, because Cargo runs in another folder.
+    args.output = args.output.resolve()
     startups, servers, failures = [], [], []
     kind = subprocess.check_output(["stat", "-f", "-c", "%T", args.output], text=True).strip()
     if kind in {"tmpfs", "ramfs"}:
