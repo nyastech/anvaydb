@@ -228,12 +228,15 @@ dependencies = [
 name = "capture-bench"
 version = "0.0.1"
 dependencies = [
+ "anvay-core",
+ "anvay-storage",
  "clap",
  "reqwest",
  "serde",
  "serde_json",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

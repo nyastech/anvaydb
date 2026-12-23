@@ -3,6 +3,9 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "${SCRIPT_DIR}"
+# The commands read results and binaries from here, so ignore other settings.
+export CARGO_TARGET_DIR="${SCRIPT_DIR}/target"
+unset CARGO_BUILD_TARGET
 # shellcheck source=scripts/bolt/functions.sh
 source "${SCRIPT_DIR}/scripts/bolt/functions.sh"
 

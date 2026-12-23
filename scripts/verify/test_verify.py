@@ -18,6 +18,7 @@ ARTIFACTS = {
     "review.md": "Reviewed.\nDecision: PASS\n",
 }
 STEPS = 'current_phase = {}\n[[step]]\nid = "V1"\nphase = 1\n'
+STEP_2 = '[[step]]\nid = "V2"\nphase = 2\n'
 
 SWEEP = {
     "clients": [1, 8],
@@ -279,10 +280,35 @@ class GateTest(unittest.TestCase):
         self.git("switch", "-q", "main")
         self.git("merge", "-q", "--squash", "work")
         self.commit()
-        self.write("verification/steps.toml", STEPS.format(2))
+        self.write("verification/steps.toml", STEPS.format(2) + STEP_2)
         head = self.commit()
         self.assertIn("not part of this branch", verify.check_evidence(head, self.base)[0])
-        self.assertEqual(verify.check_evidence(head, base=head), [])
+        # V1 is accepted; only the new phase's step is open.
+        self.assertEqual(verify.check_evidence(head, base=head), ["V2: BLOCKED, no evidence"])
+
+    def test_a_phase_advances_only_after_the_base_closed_it(self):
+        def advance(steps):
+            self.write("verification/steps.toml", steps)
+            return verify.check_history(base, self.commit())
+
+        base = self.base
+        self.assertIn("phase 1 is not closed: V1", advance(STEPS.format(2) + STEP_2)[0])
+        self.git("reset", "-q", "--hard", self.base)
+        self.add_evidence()
+        base = self.git("rev-parse", "HEAD")
+        self.write("code.rs", "phase two")
+        self.assertEqual(advance(STEPS.format(2) + STEP_2), [])
+        self.assertIn("only one", advance(STEPS.format(3) + STEP_2)[0])
+        # Inputs that changed on the base without new evidence are not closed.
+        self.git("reset", "-q", "--hard", base)
+        self.write("code.rs", "unmeasured")
+        base = self.commit()
+        self.assertIn("different inputs", advance(STEPS.format(2) + STEP_2)[0])
+
+    def test_a_phase_without_steps_blocks(self):
+        self.add_evidence()
+        self.write("verification/steps.toml", STEPS.format(2))
+        self.assertIn("phase 2 has no steps", verify.check_evidence(self.commit()))
 
     def test_invalid_evidence_cannot_ride_along_with_valid_evidence(self):
         folder = self.add_evidence()

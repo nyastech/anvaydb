@@ -109,6 +109,8 @@ bench() {
     local digest report=target/v03a-metrics.json
     unstamp "${report}"
     digest="$(provenance)"
+    # Never measure an older build, whatever Cargo is configured to do.
+    rm -f target/release/{anvaydb,capture-bench}
     cargo build --release --locked -p anvay-api -p capture-bench
     ./target/release/capture-bench --server ./target/release/anvaydb "$@" >"${report}"
     stamp "${digest}" "${report}"

@@ -11,12 +11,15 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use anvay_core::Timestamp;
+use anvay_storage::{Options, Store};
 use clap::Parser;
 use reqwest::Client;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
 use tokio::time::sleep_until;
+use uuid::Uuid;
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -161,14 +164,35 @@ async fn client(
 
 /// Every logical request must have exactly one event, and every event exactly
 /// one logical request. Otherwise the server lost or duplicated something.
-fn check_events<'a>(replies: impl Iterator<Item = &'a Reply>) -> Result<()> {
+fn check_events<'a>(replies: impl Iterator<Item = &'a Reply>) -> Result<BTreeMap<usize, &'a str>> {
     let (mut events, mut requests) = (BTreeMap::new(), BTreeMap::new());
     for Reply { id, event_id, .. } in replies {
-        if *events.entry(id).or_insert(event_id) != event_id {
+        if *events.entry(*id).or_insert(event_id.as_str()) != event_id {
             return Err(format!("request {id} created more than one event").into());
         }
         if *requests.entry(event_id).or_insert(id) != id {
             return Err(format!("event {event_id} was returned for different requests").into());
+        }
+    }
+    Ok(events)
+}
+
+/// Reopens the store and requires exactly the acknowledged events, each with
+/// the content that was sent.
+fn check_stored(dir: &Path, acknowledged: &BTreeMap<usize, &str>) -> Result<()> {
+    let store = Store::open(dir, Options::default())?;
+    let now = Timestamp::from_micros(0); // Demo access never expires.
+    let identity = store.authenticate(TOKEN, now)?;
+    let counts = store.record_counts(identity.tenant())?;
+    let expected = acknowledged.len();
+    if [counts.events, counts.receipts, counts.jobs, counts.changes] != [expected; 4] {
+        return Err(format!("{expected} events acknowledged, but {counts:?} stored").into());
+    }
+    for (id, event_id) in acknowledged {
+        let event = store.event(&identity, Uuid::parse_str(event_id)?, now)?;
+        let content = event.map(|event| serde_json::to_value(event.request.content)).transpose()?;
+        if content.as_ref() != body(*id).get("content") {
+            return Err(format!("request {id} was lost or changed").into());
         }
     }
     Ok(())
@@ -239,12 +263,12 @@ async fn measure(
     let end = variant.warmup + variant.requests;
     let wal_before = wal_files(dir.path())?;
     let (replies, elapsed) = load(&http, &url, variant, (variant.warmup, end)).await?;
-    check_events(warmup.iter().chain(&replies))?;
+    let acknowledged = check_events(warmup.iter().chain(&replies))?;
     let mut latencies: Vec<Duration> = replies.iter().map(|reply| reply.latency).collect();
     latencies.sort_unstable();
     let first = logical_id(variant.warmup, variant.duplicate_percent);
     let logical = logical_id(end - 1, variant.duplicate_percent) + 1 - first;
-    Ok(Measurement {
+    let measurement = Measurement {
         variant,
         run,
         p50_ms: percentile(&latencies, 50),
@@ -254,7 +278,10 @@ async fn measure(
         logical_events_per_second: f64::from(u32::try_from(logical)?) / elapsed,
         peak_rss_kib: server.peak_rss_kib()?,
         wal_bytes: wal_growth(&wal_before, &wal_files(dir.path())?),
-    })
+    };
+    drop(server); // SIGKILL, so nothing is flushed on the way out.
+    check_stored(dir.path(), &acknowledged)?;
+    Ok(measurement)
 }
 
 /// The figures acceptance is judged on: the median p95 of the paced runs.
@@ -344,6 +371,7 @@ async fn main() -> Result<()> {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -364,5 +392,18 @@ mod tests {
         assert!(check(&[(0, "a"), (1, "b"), (0, "a")]));
         assert!(!check(&[(0, "a"), (0, "b")]), "a duplicate created a second event");
         assert!(!check(&[(0, "a"), (1, "a")]), "two requests share one event");
+    }
+
+    #[test]
+    fn an_acknowledged_event_missing_from_the_store_fails_the_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Options::default()).unwrap();
+        let actor = anvay_core::Principal::parse("agent:one").unwrap();
+        store.provision(Uuid::from_u128(1), &actor, TOKEN, &[]).unwrap();
+        drop(store);
+        assert!(check_stored(dir.path(), &BTreeMap::new()).is_ok());
+        let lost = BTreeMap::from([(0, "00000000-0000-0000-0000-000000000000")]);
+        let error = check_stored(dir.path(), &lost).unwrap_err().to_string();
+        assert!(error.contains("1 events acknowledged"), "{error}");
     }
 }

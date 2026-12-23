@@ -91,6 +91,13 @@ def check_history(base: str, head: str) -> list[str]:
         new_phase, new_steps = load_steps(head)
         if new_phase < old_phase:
             errors.append("current_phase moved backwards")
+        if new_phase > old_phase + 1:
+            errors.append("current_phase may advance by only one")
+        if new_phase > old_phase:
+            # Later work changes the inputs, so the closing phase is judged on
+            # what was accepted: the base branch.
+            open_steps = check_evidence(base, merged=True)
+            errors += [f"phase {old_phase} is not closed: {error}" for error in open_steps]
         for step, phase in old_steps.items():
             if step not in new_steps or new_steps[step] > phase:
                 errors.append(f"step removed or postponed: {step}")
@@ -394,6 +401,8 @@ def check_evidence(ref: str, base: str | None = None, merged: bool = False) -> l
     if not merged:
         errors += check_new_results(ref, files, published, base)
     current, steps = load_steps(ref)
+    if current not in steps.values():
+        errors.append(f"phase {current} has no steps")
     digest = input_digest(ref)
     for step, phase in steps.items():
         if phase > current:

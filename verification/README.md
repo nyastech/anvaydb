@@ -7,6 +7,9 @@ missing or inconclusive evidence is BLOCKED.
 `steps.toml` lists every substep, the phase that must close it and its parent.
 A parent stays open until all of its substeps pass.
 
+`current_phase` advances one phase at a time, only when `main` already holds
+accepted evidence for its own inputs, and only with steps for the new phase.
+
 ## Result files
 
 - `tests.xml`: JUnit output. Every case in `cases.md` needs a passing test whose
