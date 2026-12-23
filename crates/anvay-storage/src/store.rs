@@ -2,7 +2,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use rocksdb::{ColumnFamily, DB, Direction, IteratorMode, Snapshot, WriteBatch, WriteOptions};
+use rocksdb::{
+    ColumnFamily, ColumnFamilyDescriptor, DB, DBCompressionType, DBRecoveryMode, Direction,
+    IteratorMode, Snapshot, WriteBatch, WriteOptions,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
@@ -59,6 +62,24 @@ fn family<'a>(db: &'a DB, name: &str) -> Result<&'a ColumnFamily, StoreError> {
     db.cf_handle(name).ok_or(StoreError::Inconsistent("column family is missing"))
 }
 
+fn open_database(path: &Path, create: bool) -> Result<DB, StoreError> {
+    let mut options = rocksdb::Options::default();
+    // Once initialized, missing files mean lost data, never a new store.
+    options.create_if_missing(create);
+    options.create_missing_column_families(create);
+    // A torn final record was never acknowledged, so it may be dropped. Any
+    // other damage must stop startup, not discard the writes after it.
+    options.set_wal_recovery_mode(DBRecoveryMode::TolerateCorruptedTailRecords);
+    options.set_track_and_verify_wals_in_manifest(true);
+    // Families do not inherit these options, so each gets its own.
+    let families = FAMILIES.map(|name| {
+        let mut options = rocksdb::Options::default();
+        options.set_compression_type(DBCompressionType::Lz4);
+        ColumnFamilyDescriptor::new(name, options)
+    });
+    Ok(DB::open_cf_descriptors(&options, path, families)?)
+}
+
 impl Store {
     /// Opens or creates the store in `data_dir`.
     ///
@@ -68,12 +89,7 @@ impl Store {
     pub fn open(data_dir: &Path, options: Options) -> Result<Self, StoreError> {
         let mut directory = DataDir::open(data_dir)?;
         let format = directory.format();
-        let mut rocks = rocksdb::Options::default();
-        // Once initialized, missing files mean lost data, never a new store.
-        rocks.create_if_missing(!format.initialized);
-        rocks.create_missing_column_families(!format.initialized);
-        rocks.set_compression_type(rocksdb::DBCompressionType::Lz4);
-        let db = DB::open_cf(&rocks, data_dir.join("db"), FAMILIES)?;
+        let db = open_database(&data_dir.join("db"), !format.initialized)?;
         let identity = db.get_cf(family(&db, META)?, STORE_ID)?;
         match identity.map(|bytes| decode::<Uuid>(&bytes)).transpose()? {
             Some(id) if id == format.store_id => {}

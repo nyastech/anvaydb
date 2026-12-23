@@ -399,3 +399,55 @@ fn access_that_expires_while_waiting_for_the_lock_is_denied() {
         assert!(matches!(waiting.join().unwrap(), Err(StoreError::Denied)));
     });
 }
+
+/// Stores 20 events, then returns the live WAL's path and content.
+fn store_with_wal(dir: &Path) -> (std::path::PathBuf, Vec<u8>) {
+    let store = open(dir);
+    tenant_with_access(&store, "t1");
+    for index in 0..20 {
+        let key = Some(format!("k{index}"));
+        let request = CaptureRequest { idempotency_key: key, ..request("a") };
+        store.capture(&login(&store, "t1"), &request, || NOW).unwrap();
+    }
+    drop(store);
+    let files = fs::read_dir(dir.join("db")).unwrap().map(|entry| entry.unwrap().path());
+    let logs = files.filter(|path| path.extension().is_some_and(|extension| extension == "log"));
+    let path = logs.max_by_key(|path| fs::metadata(path).unwrap().len()).unwrap();
+    let bytes = fs::read(&path).unwrap();
+    (path, bytes)
+}
+
+#[test]
+fn a_damaged_log_stops_startup_instead_of_dropping_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, mut bytes) = store_with_wal(dir.path());
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xFF;
+    fs::write(path, bytes).unwrap();
+    assert!(Store::open(dir.path(), Options::default()).is_err());
+}
+
+#[test]
+fn a_torn_final_record_does_not_stop_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, bytes) = store_with_wal(dir.path());
+    fs::write(path, &bytes[..bytes.len() - 5]).unwrap();
+    let store = open(dir.path());
+    let counts = store.record_counts(login(&store, "t1").tenant()).unwrap();
+    // The damaged batch is dropped whole, never in part.
+    assert_eq!(counts, RecordCounts { events: 19, receipts: 19, jobs: 19, changes: 19 });
+}
+
+#[test]
+fn every_column_family_uses_lz4() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    let files = fs::read_dir(dir.path().join("db")).unwrap().map(|entry| entry.unwrap().path());
+    let options = files.filter(|path| path.to_string_lossy().contains("OPTIONS-")).max().unwrap();
+    let text = fs::read_to_string(options).unwrap();
+    for name in ["meta", "access", "events", "jobs", "changes"] {
+        let (_, section) = text.split_once(&format!("[CFOptions \"{name}\"]")).unwrap();
+        let section = section.split_once("[TableOptions").unwrap().0;
+        assert!(section.contains("  compression=kLZ4Compression"), "{name}");
+    }
+}

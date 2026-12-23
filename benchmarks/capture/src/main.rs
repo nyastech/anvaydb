@@ -219,8 +219,7 @@ async fn main() -> Result<()> {
         writes_per_second: 5,
         duplicate_percent: 0,
         requests: paced,
-        // Even, so duplicate pairs never straddle the two phases.
-        warmup: if args.full { 50 } else { 10 },
+        warmup: if args.full { warmup } else { 10 },
     }];
     for clients in [1, 8, 32] {
         for duplicate_percent in [0, 50] {

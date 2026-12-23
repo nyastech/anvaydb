@@ -10,6 +10,11 @@ from pathlib import Path
 
 import verify
 
+ARTIFACTS = {
+    "tests.xml": '<testsuites><testcase name="x::v1_01_02_ok"/></testsuites>',
+    "metrics.json": '{"metrics": {"p95_ms": 5}}',
+    "review.md": "Reviewed.\nDecision: PASS\n",
+}
 STEPS = 'current_phase = {}\n[[step]]\nid = "V1"\nphase = 1\n'
 
 
@@ -22,6 +27,8 @@ class GateTest(unittest.TestCase):
         self.git("init", "-q", "-b", "main")
         self.write("code.rs", "one")
         self.write("verification/steps.toml", STEPS.format(1))
+        self.write("verification/V1/cases.md", "| V1-01 |\n| V1-02 |\n")
+        self.write("verification/V1/workload.toml", '[[gate]]\nmetric = "p95_ms"\nmax = 10\n')
         self.write(".github/sensitive-paths", "# comment\nscripts/*\n")
         self.base = self.commit()
 
@@ -39,18 +46,20 @@ class GateTest(unittest.TestCase):
         self.git("commit", "-q", "-m", "x")
         return self.git("rev-parse", "HEAD")
 
-    def add_evidence(self, **changes):
+    def add_evidence(self, artifacts=None, **changes):
         commit = self.git("rev-parse", "HEAD")
         folder = f"verification/V1/results/{commit}"
-        names = sorted(verify.REQUIRED)
-        for name in names:
-            self.write(f"{folder}/{name}", name)
+        contents = ARTIFACTS | (artifacts or {})
+        for name, text in contents.items():
+            self.write(f"{folder}/{name}", text)
         manifest = {
             "decision": "PASS",
             "commit": commit,
             "input_digest": verify.input_digest("HEAD"),
             "performance": "isolated",
-            "files": {name: hashlib.sha256(name.encode()).hexdigest() for name in names},
+            "files": {
+                name: hashlib.sha256(text.encode()).hexdigest() for name, text in contents.items()
+            },
         }
         self.write(f"{folder}/manifest.json", json.dumps(manifest | changes))
         self.commit()
@@ -66,6 +75,33 @@ class GateTest(unittest.TestCase):
         self.write("code.rs", "two")
         self.commit()
         self.assertIn("different inputs", verify.check_evidence("HEAD")[0])
+
+    def test_artifacts_must_show_passing_cases_and_met_limits(self):
+        failing = '<testsuites><testcase name="v1_01_02"><failure/></testcase></testsuites>'
+        skipped = '<testsuites><testcase name="v1_01_02"><skipped/></testcase></testsuites>'
+        for artifacts, reason in (
+            ({"tests.xml": "tests.xml"}, "unusable artifacts"),
+            ({"tests.xml": failing}, "failed tests"),
+            ({"tests.xml": skipped}, "V1-01, V1-02"),
+            ({"tests.xml": '<testsuites><testcase name="v1_01"/></testsuites>'}, "test: V1-02"),
+            ({"tests.xml": '<!DOCTYPE a><testsuites/>'}, "document type"),
+            ({"metrics.json": '{"metrics": {"p95_ms": 11}}'}, "limit not met"),
+            ({"metrics.json": '{"metrics": {"p95_ms": NaN}}'}, "limit not met"),
+            ({"metrics.json": '{"metrics": {}}'}, "limit not met"),
+            ({"review.md": "Decision: FAIL"}, "no PASS decision"),
+        ):
+            with self.subTest(reason, artifacts=artifacts):
+                self.git("reset", "-q", "--hard", self.base)
+                self.add_evidence(artifacts)
+                self.assertIn(reason, " ".join(verify.check_evidence("HEAD")))
+
+    def test_inputs_changed_and_reverted_after_testing_block(self):
+        self.add_evidence()
+        self.write("code.rs", "two")
+        self.commit()
+        self.write("code.rs", "one")
+        self.commit()
+        self.assertIn("changed more than evidence", verify.check_evidence("HEAD")[0])
 
     def test_mode_change_is_an_input_change(self):
         before = verify.input_digest("HEAD")
@@ -114,8 +150,8 @@ class GateTest(unittest.TestCase):
     def test_invalid_evidence_cannot_ride_along_with_valid_evidence(self):
         folder = self.add_evidence()
         fake = f"verification/V1/results/{'0' * 40}"
-        for name in verify.REQUIRED:
-            self.write(f"{fake}/{name}", name)
+        for name, text in ARTIFACTS.items():
+            self.write(f"{fake}/{name}", text)
         manifest = json.loads(Path(f"{folder}/manifest.json").read_text())
         self.write(f"{fake}/manifest.json", json.dumps(manifest | {"commit": "0" * 40}))
         self.commit()

@@ -10,6 +10,7 @@ import re
 import subprocess
 import sys
 import tomllib
+import xml.etree.ElementTree as ElementTree
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
 RESULTS = re.compile(r"^verification/[^/]+/results/")
@@ -80,7 +81,56 @@ def check_history(base: str, head: str) -> list[str]:
     return errors
 
 
-def check_tested_commit(ref: str, tested: str, recorded: str, merged: bool) -> list[str]:
+def covered_cases(step: str, junit: bytes) -> set[str]:
+    """Case ids of passing tests. Raises GateError if any test failed."""
+    if b"<!" in junit.replace(b"<![CDATA[", b""):
+        raise GateError("tests.xml may not declare a document type or entities")
+    cases, failed = set(), []
+    for case in ElementTree.fromstring(junit).iter("testcase"):
+        name = case.get("name", "")
+        if case.find("failure") is not None or case.find("error") is not None:
+            failed.append(name)
+        elif case.find("skipped") is None:
+            for group in re.findall(rf"{step.lower()}((?:_\d\d)+)(?!\d)", name.lower()):
+                cases.update(f"{step}-{number}" for number in group.strip("_").split("_"))
+    if failed:
+        raise GateError(f"failed tests: {', '.join(failed)}")
+    return cases
+
+
+def check_outcomes(ref: str, step: str, folder: str) -> list[str]:
+    """The artifacts must show every case passing and every limit met."""
+    try:
+        required = set(re.findall(rf"\b{step}-\d\d\b", show(ref, f"verification/{step}/cases.md").decode()))
+        gates = tomllib.loads(show(ref, f"verification/{step}/workload.toml").decode())["gate"]
+        covered = covered_cases(step, show(ref, f"{folder}/tests.xml"))
+        metrics = json.loads(show(ref, f"{folder}/metrics.json"))["metrics"]
+        review = show(ref, f"{folder}/review.md").decode()
+    except (GateError, ElementTree.ParseError, ValueError, KeyError, TypeError) as error:
+        return [f"unusable artifacts: {error}"]
+    errors = []
+    if not required or not gates:
+        errors.append("step defines no cases or no limits")
+    if missing := required - covered:
+        errors.append(f"cases without a passing test: {', '.join(sorted(missing))}")
+    for gate in gates:
+        value = metrics.get(gate["metric"])
+        number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        low, high = gate.get("min", float("-inf")), gate.get("max", float("inf"))
+        if not number or not low <= value <= high:
+            errors.append(f"limit not met: {gate['metric']} is {value}")
+    if "Decision: PASS" not in review.splitlines():
+        errors.append("review.md has no PASS decision")
+    return errors
+
+
+def inputs(ref: str) -> dict[str, tuple[str, str]]:
+    return {path: entry for path, entry in tree(ref).items() if not RESULTS.match(path)}
+
+
+def check_tested_commit(
+    ref: str, tested: str, recorded: str, merged: bool, current: bool
+) -> list[str]:
     """The tested commit must be in this history with the recorded inputs."""
     if not isinstance(tested, str) or not COMMIT.fullmatch(tested):
         return ["tested commit is not a full commit id"]
@@ -92,6 +142,12 @@ def check_tested_commit(ref: str, tested: str, recorded: str, merged: bool) -> l
         return [] if merged else ["tested commit is not part of this branch"]
     if input_digest(tested) != recorded:
         return ["tested commit has different inputs from the evidence"]
+    expected = inputs(tested)
+    if current and any(
+        inputs(commit) != expected
+        for commit in git("rev-list", f"{tested}..{ref}").decode().split()
+    ):
+        return ["a commit after the tested one changed more than evidence"]
     return []
 
 
@@ -109,7 +165,7 @@ def check_result(ref: str, folder: str, files: dict, digest: str | None, merged:
         errors.append(f"decision is {decision}")
     if digest is not None and recorded != digest:
         errors.append("evidence is for different inputs")
-    errors += check_tested_commit(ref, tested, recorded, merged)
+    errors += check_tested_commit(ref, tested, recorded, merged, digest is not None)
     if folder.rsplit("/", 1)[1] != tested:
         errors.append("folder does not match the tested commit")
     if performance != "isolated":
@@ -122,7 +178,7 @@ def check_result(ref: str, folder: str, files: dict, digest: str | None, merged:
     for name in present & set(checksums):
         if hashlib.sha256(show(ref, f"{folder}/{name}")).hexdigest() != checksums[name]:
             errors.append(f"checksum mismatch: {name}")
-    return errors
+    return errors or check_outcomes(ref, folder.split("/")[1], folder)
 
 
 def check_new_results(ref: str, files: dict, published: dict) -> list[str]:

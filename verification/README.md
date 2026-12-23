@@ -7,6 +7,16 @@ missing or inconclusive evidence is BLOCKED.
 `steps.toml` lists every substep, the phase that must close it and its parent.
 A parent stays open until all of its substeps pass.
 
+## Result files
+
+- `tests.xml`: JUnit output. Every case in `cases.md` needs a passing test whose
+  name contains its id, such as `v03a_04` or `v03a_01_04_08`.
+- `metrics.json`: `{"metrics": {name: number}}`, covering every `[[gate]]` in
+  `workload.toml`.
+- `review.md`: the review record, with a `Decision: PASS` line.
+- `manifest.json`: tested commit, input digest, decision, whether performance
+  was measured on an `isolated` runner, and a SHA-256 for every other file.
+
 ## Evidence rules
 
 - Evidence records the tested commit and a digest of the path, mode and content

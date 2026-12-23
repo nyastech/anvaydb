@@ -11,3 +11,16 @@ sync_wal = true
 clients = 16
 writes_per_second = 5
 minimum_requests = 10000
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "reference_p95_ms"
+max = 20
+
+[[gate]]
+metric = "reference_requests"
+min = 10000
+
+[[gate]]
+metric = "runs"
+min = 5

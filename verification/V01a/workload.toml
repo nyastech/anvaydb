@@ -2,3 +2,16 @@ seed = 20261223
 clean_installs = 5
 restarts_per_install = 1
 network_after_dependency_fetch = false
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "startup_ms"
+max = 5000
+
+[[gate]]
+metric = "idle_rss_mib"
+max = 256
+
+[[gate]]
+metric = "clean_install_failures"
+max = 0

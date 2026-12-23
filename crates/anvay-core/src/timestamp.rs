@@ -29,6 +29,10 @@ impl Timestamp {
         if !matches!(raw.as_bytes().get(10), Some(b'T' | b't')) {
             return Err(invalid);
         }
+        // A leap second would be stored as the instant before it.
+        if raw.as_bytes().get(17..19) == Some(b"60") {
+            return Err(InvalidInput::new("observed_at", "leap seconds are not supported"));
+        }
         // Checked on the text, because parsing drops digits after the ninth.
         let fraction = raw.split_once('.').map_or("", |(_, rest)| rest);
         let digits = fraction.bytes().take_while(u8::is_ascii_digit);

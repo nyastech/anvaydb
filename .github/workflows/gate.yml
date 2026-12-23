@@ -11,6 +11,7 @@ on:
 permissions:
   contents: read
   pull-requests: read
+  statuses: write
 
 concurrency:
   group: gate-${{ github.event.pull_request.number }}
@@ -32,9 +33,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           git fetch --no-tags origin "refs/pull/${PR}/head:refs/gate/head"
+          # The branch may have moved since this event. Only this commit is judged.
+          test "$(git rev-parse refs/gate/head)" = "${HEAD_SHA}"
           author="$(gh api "repos/${REPO}/pulls/${PR}" --jq .user.login)"
           gh api --paginate --slurp "repos/${REPO}/pulls/${PR}/reviews" |
             jq 'add // []' >"${RUNNER_TEMP}/reviews.json"
@@ -47,3 +51,16 @@ jobs:
           python3 scripts/verify/verify.py gate --base HEAD --head refs/gate/head \
             --author "${author}" --reviews "${RUNNER_TEMP}/reviews.json" \
             --permissions "${RUNNER_TEMP}/permissions.json"
+      # This job belongs to the base commit, so report on the pull request's own
+      # commit. Branch protection requires this status, not the job.
+      - name: Report the result on the verified commit
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          OUTCOME: ${{ job.status == 'success' && 'success' || 'failure' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api "repos/${REPO}/statuses/${HEAD_SHA}" -f state="${OUTCOME}" \
+            -f context=anvay/verification-gate -f target_url="${RUN_URL}" --silent

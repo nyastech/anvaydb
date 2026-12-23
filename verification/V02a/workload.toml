@@ -3,3 +3,16 @@ decisions = 10000
 tenants = 8
 scopes_per_tenant = 64
 principals_per_tenant = 32
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "policy_mismatches"
+max = 0
+
+[[gate]]
+metric = "policy_decisions"
+min = 10000
+
+[[gate]]
+metric = "check_p95_ms"
+max = 1
