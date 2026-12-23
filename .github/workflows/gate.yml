@@ -1,0 +1,42 @@
+# Runs from the base branch. The pull request is fetched as Git objects and is
+# never checked out or executed, so it cannot change its own gate.
+name: Gate
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  # A review does not re-run pull_request_target. Re-run this job after approval.
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: gate-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: Verification gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.base.ref }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify evidence, history and approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin "refs/pull/${PR}/head:refs/gate/head"
+          author="$(gh api "repos/${REPO}/pulls/${PR}" --jq .user.login)"
+          gh api --paginate --slurp "repos/${REPO}/pulls/${PR}/reviews" |
+            jq 'add // []' >"${RUNNER_TEMP}/reviews.json"
+          python3 scripts/verify/verify.py gate --base HEAD --head refs/gate/head \
+            --author "${author}" --reviews "${RUNNER_TEMP}/reviews.json"

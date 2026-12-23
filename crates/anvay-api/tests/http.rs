@@ -1,0 +1,184 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod support;
+
+use std::sync::Arc;
+
+use anvay_core::{Action, Grant, Principal, ScopePath};
+use anvay_storage::{FaultPoint, Options, Store, StoreError};
+use reqwest::{Client, Response};
+use serde_json::{Value, json};
+use support::{ACTOR, SCOPE, Server, TOKEN, body, capture, command, event_id, lookup};
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+
+const OTHER_TOKEN: &str = "ffffffffffffffffffffffffffffffff";
+
+async fn assert_error(response: Response, status: u16, code: &str) -> Value {
+    assert_eq!(response.status(), status);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error_code"], code);
+    body
+}
+
+async fn serve(store: Store) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = anvay_api::router(Arc::new(store));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}
+
+#[tokio::test]
+async fn v03a_06_12_capture_survives_a_kill_and_replays() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let first = event_id(capture(&server.base, TOKEN, &body("k", "a")).await).await;
+    let before: Value = lookup(&server.base, TOKEN, &first).await.json().await.unwrap();
+    assert_eq!(before["id"], first.as_str());
+    assert_eq!(before["content"], json!({ "kind": "text", "text": "a" }));
+    assert_eq!(before["context"]["observed_at"], "2026-12-23T06:00:00Z");
+    drop(server);
+
+    let server = Server::start(dir.path());
+    assert_eq!(event_id(capture(&server.base, TOKEN, &body("k", "a")).await).await, first);
+    let after: Value = lookup(&server.base, TOKEN, &first).await.json().await.unwrap();
+    assert_eq!(before, after);
+}
+
+#[tokio::test]
+async fn v03a_03_concurrent_http_retries_return_one_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let mut clients = JoinSet::new();
+    for _ in 0..32 {
+        let base = server.base.clone();
+        clients.spawn(async move { event_id(capture(&base, TOKEN, &body("k", "a")).await).await });
+    }
+    let ids = clients.join_all().await;
+    assert!(ids.iter().all(|id| *id == ids[0]));
+}
+
+#[tokio::test]
+async fn v03a_01_04_08_client_contract_for_json_conflicts_and_bad_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let mut structured = body("json", "");
+    structured["content"] = json!({ "kind": "json", "data": { "verdict": "rejected" } });
+    let id = event_id(capture(&server.base, TOKEN, &structured).await).await;
+    let stored: Value = lookup(&server.base, TOKEN, &id).await.json().await.unwrap();
+    assert_eq!(stored["content"], structured["content"]);
+
+    let id = event_id(capture(&server.base, TOKEN, &body("k", "a")).await).await;
+    let conflict = capture(&server.base, TOKEN, &body("k", "b")).await;
+    let conflict = assert_error(conflict, 409, "PAYLOAD_MISMATCH").await;
+    assert_eq!(conflict["details"]["existing_event_id"], id.as_str());
+
+    let edits: [(&str, Value); 5] = [
+        ("/content/text", json!("  ")),
+        ("/context/observed_at", json!("yesterday")),
+        ("/modality", json!("telepathy")),
+        ("/scope", json!("org")),
+        ("/content", json!({ "kind": "text", "text": "a", "data": {} })),
+    ];
+    for (path, value) in edits {
+        let mut bad = body("bad", "a");
+        *bad.pointer_mut(path).unwrap() = value;
+        assert_error(capture(&server.base, TOKEN, &bad).await, 400, "INVALID_REQUEST").await;
+    }
+}
+
+#[tokio::test]
+async fn v03a_09_body_limit_is_exact() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let overhead = body("k", "").to_string().len();
+    let fits = "a".repeat(anvay_api::MAX_BODY_BYTES - overhead);
+    let over = capture(&server.base, TOKEN, &body("k", &format!("{fits}a"))).await;
+    assert_error(over, 413, "PAYLOAD_TOO_LARGE").await;
+    event_id(capture(&server.base, TOKEN, &body("k", &fits)).await).await;
+}
+
+#[tokio::test]
+async fn v02a_04_bad_credentials_and_forged_actors_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let response = capture(&server.base, OTHER_TOKEN, &body("k", "a")).await;
+    assert_error(response, 401, "UNAUTHENTICATED").await;
+    let url = format!("{}/v1/experience", server.base);
+    let bare = Client::new().post(&url).json(&body("k", "a")).send().await.unwrap();
+    assert_error(bare, 401, "UNAUTHENTICATED").await;
+    for (actor, status, code) in
+        [("agent:other", 403, "FORBIDDEN"), ("nonsense", 401, "UNAUTHENTICATED")]
+    {
+        let request = Client::new().post(&url).bearer_auth(TOKEN).header("X-Cortex-Actor", actor);
+        let response = request.json(&body("k", "a")).send().await.unwrap();
+        assert_error(response, status, code).await;
+    }
+}
+
+#[tokio::test]
+async fn v02a_08_09_other_workspaces_are_denied_without_details() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let actor = Principal::parse(ACTOR).unwrap();
+    for (token, scope) in [(TOKEN, SCOPE), (OTHER_TOKEN, "org:demo/ws:other")] {
+        let tenant = store.create_tenant().unwrap();
+        store.add_credential(tenant, &actor, token, None).unwrap();
+        for action in [Action::Capture, Action::Lookup] {
+            let scope = ScopePath::parse(scope).unwrap();
+            let principal = actor.clone();
+            let grant = Grant { principal, scope, action, expires_at: None, revoked: false };
+            store.put_grant(tenant, &grant).unwrap();
+        }
+    }
+    let base = serve(store).await;
+    let id = event_id(capture(&base, TOKEN, &body("k", "secret")).await).await;
+
+    let denied = capture(&base, OTHER_TOKEN, &body("k", "secret")).await;
+    let denied = assert_error(denied, 403, "FORBIDDEN").await;
+    assert_eq!(denied["details"], json!({}));
+    let foreign = assert_error(lookup(&base, OTHER_TOKEN, &id).await, 404, "NOT_FOUND").await;
+    let missing = lookup(&base, OTHER_TOKEN, "00000000-0000-0000-0000-000000000000").await;
+    assert_eq!(foreign, assert_error(missing, 404, "NOT_FOUND").await);
+    for text in [denied.to_string(), foreign.to_string()] {
+        assert!(!text.contains("secret") && !text.contains(&id) && !text.contains("org:"));
+    }
+}
+
+#[tokio::test]
+async fn v01a_07_08_readiness_follows_the_durable_write_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let ready = reqwest::get(format!("{}/v1/admin/ready", server.base)).await.unwrap();
+    assert_eq!(ready.status(), 200);
+    assert_eq!(ready.json::<Value>().await.unwrap(), json!({ "status": "ready" }));
+    drop(server);
+
+    let hook = |point| match point {
+        FaultPoint::BeforeCommit => Err(StoreError::Inconsistent("injected")),
+        FaultPoint::AfterCommit => Ok(()),
+    };
+    let options = Options { fault: Some(Box::new(hook)) };
+    let base = serve(Store::open(dir.path(), options).unwrap()).await;
+    let response = capture(&base, TOKEN, &body("k", "a")).await;
+    assert_error(response, 503, "STORAGE_UNAVAILABLE").await;
+    let ready = reqwest::get(format!("{base}/v1/admin/ready")).await.unwrap();
+    assert_eq!(ready.status(), 503);
+}
+
+#[test]
+fn v01a_04_demo_without_a_token_fails_and_creates_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("data");
+    let status = command(&data).args(["--profile", "demo"]).status().unwrap();
+    assert!(!status.success());
+    assert!(!data.exists());
+}
+
+#[test]
+fn v01a_06_second_process_exits_while_the_first_keeps_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let _server = Server::start(dir.path());
+    assert!(!command(dir.path()).status().unwrap().success());
+}

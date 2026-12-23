@@ -1,0 +1,104 @@
+//! The `anvaydb` server executable.
+
+use std::error::Error;
+use std::io::Write;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use anvay_core::{Action, Grant, Principal, ScopePath};
+use anvay_storage::{Options, Store};
+use clap::{Parser, Subcommand, ValueEnum};
+use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
+use uuid::Uuid;
+
+const DEMO_TENANT: Uuid = Uuid::from_u128(0xde30);
+const DEMO_ACTOR: &str = "agent:prospector";
+const DEMO_SCOPE: &str = "org:demo/dept:sales/agent:prospector";
+const MIN_TOKEN_BYTES: usize = 32;
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the server.
+    Serve {
+        #[arg(long)]
+        data_dir: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:3141")]
+        listen: SocketAddr,
+        /// Enables synthetic demo access. Never use it with real data.
+        #[arg(long)]
+        profile: Option<Profile>,
+        #[arg(long, env = "ANVAY_DEMO_TOKEN", hide_env_values = true)]
+        demo_token: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Profile {
+    Demo,
+}
+
+fn provision_demo(store: &Store, token: &str) -> Result<(), Box<dyn Error>> {
+    let principal = Principal::parse(DEMO_ACTOR)?;
+    let scope = ScopePath::parse(DEMO_SCOPE)?;
+    let grants = [Action::Capture, Action::Lookup, Action::Recall].map(|action| Grant {
+        principal: principal.clone(),
+        scope: scope.clone(),
+        action,
+        expires_at: None,
+        revoked: false,
+    });
+    Ok(store.provision(DEMO_TENANT, &principal, token, &grants)?)
+}
+
+async fn shutdown() {
+    let Ok(mut terminate) = signal(SignalKind::terminate()) else { return };
+    tokio::select! {
+        _ = terminate.recv() => {}
+        _ = tokio::signal::ctrl_c() => {}
+    }
+}
+
+async fn run() -> Result<(), Box<dyn Error>> {
+    let Command::Serve { data_dir, listen, profile, demo_token } = Cli::parse().command;
+    // Checked before the store opens, so a refused start changes no files.
+    let demo_token = match profile {
+        None => None,
+        Some(Profile::Demo) => Some(
+            demo_token
+                .filter(|token| token.len() >= MIN_TOKEN_BYTES)
+                .ok_or("the demo profile needs ANVAY_DEMO_TOKEN with at least 32 characters")?,
+        ),
+    };
+    let store = Store::open(&data_dir, Options::default())?;
+    if let Some(token) = demo_token {
+        provision_demo(&store, &token)?;
+    }
+    let listener = TcpListener::bind(listen).await?;
+    writeln!(std::io::stdout(), "listening on http://{}", listener.local_addr()?)?;
+    axum::serve(listener, anvay_api::router(Arc::new(store)))
+        .with_graceful_shutdown(shutdown())
+        .await?;
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    tracing_subscriber::fmt().with_writer(std::io::stderr).init();
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}

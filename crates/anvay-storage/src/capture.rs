@@ -1,0 +1,116 @@
+use anvay_core::{Action, CaptureRequest, Fingerprint, ScopePath, Timestamp};
+use rocksdb::WriteBatch;
+use uuid::Uuid;
+
+use crate::keys::{CHANGES, EVENTS, JOBS, Key, Kind};
+use crate::records::{Change, Event, EventLocation, Job, JobState, Receipt};
+use crate::{Identity, Store, StoreError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Captured {
+    pub event_id: Uuid,
+    /// True when an earlier identical request already stored this event.
+    pub replayed: bool,
+}
+
+fn event_key(tenant: Uuid, scope: &ScopePath, sequence: u64) -> Vec<u8> {
+    Key::tenant(Kind::Event, tenant).text(scope.as_str()).number(sequence).into_bytes()
+}
+
+fn location_key(tenant: Uuid, event_id: Uuid) -> Vec<u8> {
+    Key::tenant(Kind::EventById, tenant).fixed(event_id.as_bytes()).into_bytes()
+}
+
+fn receipt_key(tenant: Uuid, scope: &ScopePath, key: &str) -> Vec<u8> {
+    Key::tenant(Kind::Receipt, tenant).text(scope.as_str()).text(key).into_bytes()
+}
+
+impl Store {
+    /// Stores the event, receipt, job and index change in one synced batch.
+    /// `Ok` means all of them are durable.
+    ///
+    /// # Errors
+    /// Fails without storing anything when the request is invalid, denied or
+    /// reuses a key with a different payload. After a storage failure the
+    /// outcome is unknown; retry with the same key once the store reopens.
+    pub fn capture(
+        &self, identity: &Identity, request: &CaptureRequest, now: Timestamp,
+    ) -> Result<Captured, StoreError> {
+        request.validate()?;
+        let fingerprint = request.fingerprint()?;
+        let _guard = self.begin()?;
+        self.check_access(identity, &request.scope, Action::Capture, now)?;
+        if let Some(captured) = self.replay(identity.tenant(), request, fingerprint)? {
+            return Ok(captured);
+        }
+        let mut batch = WriteBatch::default();
+        let tenant = identity.tenant();
+        let sequence_key = Key::tenant(Kind::Sequence, tenant).into_bytes();
+        let event = Event {
+            event_id: Uuid::now_v7(),
+            sequence: self.advance(&mut batch, &sequence_key)?,
+            recorded_at: now,
+            actor: identity.principal().clone(),
+            request: request.clone(),
+        };
+        self.add_event(&mut batch, tenant, &event, fingerprint)?;
+        self.commit(batch)?;
+        Ok(Captured { event_id: event.event_id, replayed: false })
+    }
+
+    fn replay(
+        &self, tenant: Uuid, request: &CaptureRequest, fingerprint: Fingerprint,
+    ) -> Result<Option<Captured>, StoreError> {
+        let Some(key) = &request.idempotency_key else { return Ok(None) };
+        match self.get::<Receipt>(EVENTS, &receipt_key(tenant, &request.scope, key))? {
+            None => Ok(None),
+            Some(receipt) if receipt.fingerprint == fingerprint => {
+                Ok(Some(Captured { event_id: receipt.event_id, replayed: true }))
+            }
+            Some(receipt) => {
+                Err(StoreError::PayloadMismatch { existing_event_id: receipt.event_id })
+            }
+        }
+    }
+
+    fn add_event(
+        &self, batch: &mut WriteBatch, tenant: Uuid, event: &Event, fingerprint: Fingerprint,
+    ) -> Result<(), StoreError> {
+        let Event { event_id, sequence, .. } = *event;
+        let scope = &event.request.scope;
+        self.put(batch, EVENTS, &event_key(tenant, scope, sequence), event)?;
+        let location = EventLocation { scope: scope.clone(), sequence };
+        self.put(batch, EVENTS, &location_key(tenant, event_id), &location)?;
+        if let Some(key) = &event.request.idempotency_key {
+            let receipt = Receipt { event_id, fingerprint };
+            self.put(batch, EVENTS, &receipt_key(tenant, scope, key), &receipt)?;
+        }
+        // A new job is due immediately, so it sorts first at time zero.
+        let job_key =
+            Key::tenant(Kind::Job, tenant).number(0).fixed(event_id.as_bytes()).into_bytes();
+        let job = Job { event_id, state: JobState::Pending, generation: 0, attempts: 0 };
+        self.put(batch, JOBS, &job_key, &job)?;
+        let change_key = Key::tenant(Kind::Change, tenant).number(sequence).number(0).into_bytes();
+        self.put(batch, CHANGES, &change_key, &Change::Insert { event_id })
+    }
+
+    /// Returns `None` both when the event does not exist and when the caller
+    /// may not see it, so the two cannot be told apart.
+    ///
+    /// # Errors
+    /// Fails only when a record cannot be read.
+    pub fn event(
+        &self, identity: &Identity, event_id: Uuid, now: Timestamp,
+    ) -> Result<Option<Event>, StoreError> {
+        let tenant = identity.tenant();
+        let Some(location) = self.get::<EventLocation>(EVENTS, &location_key(tenant, event_id))?
+        else {
+            return Ok(None);
+        };
+        match self.check_access(identity, &location.scope, Action::Lookup, now) {
+            Ok(()) => self.get(EVENTS, &event_key(tenant, &location.scope, location.sequence)),
+            Err(StoreError::Denied) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}

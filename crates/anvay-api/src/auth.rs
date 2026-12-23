@@ -1,0 +1,57 @@
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anvay_core::{Principal, Timestamp};
+use anvay_storage::Identity;
+use axum::extract::FromRequestParts;
+use axum::http::header::AUTHORIZATION;
+use axum::http::request::Parts;
+
+use crate::AppState;
+use crate::error::ApiError;
+
+const ACTOR_HEADER: &str = "x-cortex-actor";
+
+pub fn now() -> Timestamp {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    Timestamp::from_micros(i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX))
+}
+
+/// The verified caller. The actor header may repeat the credential's actor but
+/// can never change it.
+pub struct Caller(pub Identity);
+
+impl FromRequestParts<AppState> for Caller {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts, state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let token = parts
+            .headers
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .filter(|token| !token.is_empty())
+            .ok_or_else(ApiError::unauthenticated)?
+            .to_owned();
+        let claimed = parts
+            .headers
+            .get(ACTOR_HEADER)
+            .map(|value| {
+                let text = value.to_str().map_err(|_| ApiError::unauthenticated())?;
+                Principal::parse(text).map_err(|_| ApiError::unauthenticated())
+            })
+            .transpose()?;
+        let identity = state
+            .storage(move |store| match store.authenticate(&token, now()) {
+                Err(anvay_storage::StoreError::Denied) => Ok(None),
+                other => other.map(Some),
+            })
+            .await?
+            .ok_or_else(ApiError::unauthenticated)?;
+        if claimed.is_some_and(|actor| actor != *identity.principal()) {
+            return Err(ApiError::forbidden());
+        }
+        Ok(Self(identity))
+    }
+}

@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+cd "${SCRIPT_DIR}"
+# shellcheck source=scripts/bolt/functions.sh
+source "${SCRIPT_DIR}/scripts/bolt/functions.sh"
+
+case "${1:-help}" in
+    setup) setup ;;
+    format) format ;;
+    check) check ;;
+    fix) fix ;;
+    build) build ;;
+    test) run_tests ;;
+    bench) bench "${@:2}" ;;
+    verify) verify ;;
+    all) all ;;
+    help) help ;;
+    *)
+        help >&2
+        exit 2
+        ;;
+esac

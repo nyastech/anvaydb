@@ -1,0 +1,149 @@
+"""Tests for the merge gate, using throwaway Git repositories."""
+
+import hashlib
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import verify
+
+STEPS = 'current_phase = {}\n[[step]]\nid = "V1"\nphase = 1\n'
+
+
+class GateTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(folder.name)
+        self.git("init", "-q", "-b", "main")
+        self.write("code.rs", "one")
+        self.write("verification/steps.toml", STEPS.format(1))
+        self.write(".github/sensitive-paths", "# comment\nscripts/*\n")
+        self.base = self.commit()
+
+    def git(self, *args):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        run = subprocess.run(["git", *identity, *args], check=True, capture_output=True)
+        return run.stdout.decode().strip()
+
+    def write(self, path, text):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(text)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "x")
+        return self.git("rev-parse", "HEAD")
+
+    def add_evidence(self, **changes):
+        commit = self.git("rev-parse", "HEAD")
+        folder = f"verification/V1/results/{commit}"
+        names = sorted(verify.REQUIRED)
+        for name in names:
+            self.write(f"{folder}/{name}", name)
+        manifest = {
+            "decision": "PASS",
+            "commit": commit,
+            "input_digest": verify.input_digest("HEAD"),
+            "performance": "isolated",
+            "files": {name: hashlib.sha256(name.encode()).hexdigest() for name in names},
+        }
+        self.write(f"{folder}/manifest.json", json.dumps(manifest | changes))
+        self.commit()
+        return folder
+
+    def test_missing_evidence_blocks_and_complete_evidence_passes(self):
+        self.assertIn("no evidence", verify.check_evidence("HEAD")[0])
+        self.add_evidence()
+        self.assertEqual(verify.check_evidence("HEAD"), [])
+
+    def test_any_input_change_makes_evidence_stale(self):
+        self.add_evidence()
+        self.write("code.rs", "two")
+        self.commit()
+        self.assertIn("different inputs", verify.check_evidence("HEAD")[0])
+
+    def test_mode_change_is_an_input_change(self):
+        before = verify.input_digest("HEAD")
+        os.chmod("code.rs", 0o755)
+        self.commit()
+        self.assertNotEqual(before, verify.input_digest("HEAD"))
+
+    def test_squash_commit_with_the_same_tree_still_passes(self):
+        self.git("switch", "-q", "-c", "work")
+        self.write("code.rs", "two")
+        self.commit()
+        self.add_evidence()
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--squash", "work")
+        self.commit()
+        self.assertEqual(verify.check_evidence("HEAD"), [])
+
+    def test_failed_shared_or_incomplete_evidence_blocks(self):
+        for changes in ({"decision": "FAIL"}, {"performance": "shared"}, {"files": {}}):
+            with self.subTest(changes):
+                self.git("reset", "-q", "--hard", self.base)
+                self.add_evidence(**changes)
+                self.assertNotEqual(verify.check_evidence("HEAD"), [])
+
+    def test_tampered_or_executable_evidence_blocks(self):
+        folder = self.add_evidence()
+        os.chmod(f"{folder}/review.md", 0o755)
+        self.commit()
+        self.assertIn("non-executable", verify.check_evidence("HEAD")[0])
+        os.chmod(f"{folder}/review.md", 0o644)
+        self.write(f"{folder}/review.md", "edited")
+        self.commit()
+        self.assertIn("checksum mismatch", verify.check_evidence("HEAD")[0])
+
+    def test_published_evidence_cannot_be_edited_or_deleted(self):
+        folder = self.add_evidence()
+        published = self.git("rev-parse", "HEAD")
+        self.write(f"{folder}/review.md", "edited")
+        self.assertIn("changed or removed", verify.check_history(published, self.commit())[0])
+        self.git("rm", "-q", "-r", folder)
+        self.assertEqual(len(verify.check_history(published, self.commit())), 4)
+
+    def test_steps_cannot_be_removed_or_postponed(self):
+        self.write("verification/steps.toml", STEPS.format(1).replace('"V1"\nphase = 1', '"V1"\nphase = 2'))
+        self.assertIn("postponed", verify.check_history(self.base, self.commit())[0])
+
+    def test_branch_must_contain_its_base(self):
+        self.git("switch", "-q", "-c", "work")
+        self.write("a", "a")
+        head = self.commit()
+        self.git("switch", "-q", "main")
+        self.write("b", "b")
+        self.assertIn("not up to date", verify.check_history(self.commit(), head)[0])
+
+    def test_sensitive_changes_use_the_base_list(self):
+        self.write("scripts/verify/verify.py", "pass")
+        self.write(".github/sensitive-paths", "")
+        self.assertEqual(
+            verify.sensitive_changes(self.base, self.commit()), ["scripts/verify/verify.py"]
+        )
+
+    def test_only_a_second_person_approving_the_head_counts(self):
+        def review(login="b", state="APPROVED", commit="h", kind="User", role="MEMBER"):
+            user = {"login": login, "type": kind}
+            return {"user": user, "state": state, "commit_id": commit, "author_association": role}
+
+        def blocked(*reviews):
+            return bool(verify.check_approval(["x"], list(reviews), "a", "h"))
+
+        self.assertFalse(blocked(review()))
+        self.assertTrue(blocked())
+        self.assertTrue(blocked(review(login="a")))
+        self.assertTrue(blocked(review(commit="old")))
+        self.assertTrue(blocked(review(kind="Bot")))
+        self.assertTrue(blocked(review(role="NONE")))
+        self.assertTrue(blocked(review(), review(state="CHANGES_REQUESTED")))
+        self.assertEqual(verify.check_approval([], [], "a", "h"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

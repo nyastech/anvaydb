@@ -1,0 +1,72 @@
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+
+use reqwest::{Client, RequestBuilder, Response};
+use serde_json::{Value, json};
+
+pub const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+pub const ACTOR: &str = "agent:prospector";
+pub const SCOPE: &str = "org:demo/dept:sales/agent:prospector";
+
+pub fn command(dir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_anvaydb"));
+    command.args(["serve", "--listen", "127.0.0.1:0", "--data-dir"]).arg(dir);
+    command.env_remove("ANVAY_DEMO_TOKEN").stdout(Stdio::piped()).stderr(Stdio::null());
+    command
+}
+
+/// A real server process. Dropping it sends SIGKILL.
+pub struct Server {
+    child: Child,
+    pub base: String,
+}
+
+impl Server {
+    pub fn start(dir: &Path) -> Self {
+        let mut command = command(dir);
+        command.args(["--profile", "demo"]).env("ANVAY_DEMO_TOKEN", TOKEN);
+        let mut child = command.spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let base = line.trim().strip_prefix("listening on ").expect("server started").to_owned();
+        Self { child, base }
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub fn body(key: &str, text: &str) -> Value {
+    json!({
+        "scope": SCOPE,
+        "modality": "feedback",
+        "content": { "kind": "text", "text": text },
+        "context": { "observed_at": "2026-12-23T06:00:00Z", "labels": ["review"] },
+        "idempotency_key": key,
+    })
+}
+
+fn signed(request: RequestBuilder, token: &str) -> RequestBuilder {
+    request.bearer_auth(token).header("X-Cortex-Actor", ACTOR)
+}
+
+pub async fn capture(base: &str, token: &str, body: &Value) -> Response {
+    let request = Client::new().post(format!("{base}/v1/experience?wait=captured"));
+    signed(request, token).json(body).send().await.unwrap()
+}
+
+pub async fn lookup(base: &str, token: &str, event_id: &str) -> Response {
+    let request = Client::new().get(format!("{base}/v1/events/{event_id}"));
+    signed(request, token).send().await.unwrap()
+}
+
+pub async fn event_id(response: Response) -> String {
+    assert_eq!(response.status(), 202);
+    let body: Value = response.json().await.unwrap();
+    body["event_id"].as_str().unwrap().to_owned()
+}

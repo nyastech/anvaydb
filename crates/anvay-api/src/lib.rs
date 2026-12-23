@@ -1,0 +1,64 @@
+//! HTTP routes for `AnvayDB`.
+
+mod auth;
+mod error;
+mod events;
+mod ready;
+
+use std::sync::Arc;
+
+use anvay_storage::{Store, StoreError};
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::routing::{get, post};
+use tokio::sync::Semaphore;
+
+use crate::error::ApiError;
+use crate::ready::Readiness;
+
+/// Largest accepted request body.
+pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+/// Storage calls block, so only this many run at once. The rest wait.
+const MAX_STORAGE_CALLS: usize = 64;
+
+#[derive(Clone)]
+struct AppState {
+    store: Arc<Store>,
+    storage_calls: Arc<Semaphore>,
+    readiness: Arc<Readiness>,
+}
+
+impl AppState {
+    /// Runs a blocking storage call off the async threads.
+    async fn storage<T: Send + 'static>(
+        &self, call: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let permit = Arc::clone(&self.storage_calls)
+            .acquire_owned()
+            .await
+            .map_err(|_| ApiError::unavailable())?;
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || {
+            // Held by the call itself: a disconnected client must not free it early.
+            let _permit = permit;
+            call(&store)
+        })
+        .await
+        .map_err(|_| ApiError::unavailable())?
+        .map_err(ApiError::from)
+    }
+}
+
+pub fn router(store: Arc<Store>) -> Router {
+    let state = AppState {
+        store,
+        storage_calls: Arc::new(Semaphore::new(MAX_STORAGE_CALLS)),
+        readiness: Arc::default(),
+    };
+    Router::new()
+        .route("/v1/admin/ready", get(ready::ready))
+        .route("/v1/experience", post(events::capture))
+        .route("/v1/events/{event_id}", get(events::lookup))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .with_state(state)
+}

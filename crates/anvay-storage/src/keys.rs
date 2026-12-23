@@ -1,0 +1,64 @@
+//! Typed keys. Every variable-length part carries its length, so one tenant's
+//! or scope's keys can never be a prefix of another's.
+
+use uuid::Uuid;
+
+pub const META: &str = "meta";
+pub const ACCESS: &str = "access";
+pub const EVENTS: &str = "events";
+pub const JOBS: &str = "jobs";
+pub const CHANGES: &str = "changes";
+pub const FAMILIES: [&str; 5] = [META, ACCESS, EVENTS, JOBS, CHANGES];
+
+pub const STORE_ID: &[u8] = b"store_id";
+pub const CONTROL_SEQUENCE: &[u8] = b"control_sequence";
+
+#[derive(Clone, Copy)]
+#[repr(u8)]
+pub enum Kind {
+    Sequence = 1,
+    Tenant = 2,
+    Credential = 3,
+    Grant = 4,
+    Event = 5,
+    EventById = 6,
+    Receipt = 7,
+    Job = 8,
+    Change = 9,
+}
+
+pub struct Key(Vec<u8>);
+
+impl Key {
+    /// The record kind followed by the fixed-width tenant.
+    pub fn tenant(kind: Kind, tenant: Uuid) -> Self {
+        let mut bytes = vec![kind as u8];
+        bytes.extend_from_slice(tenant.as_bytes());
+        Self(bytes)
+    }
+
+    pub fn global(kind: Kind) -> Self {
+        Self(vec![kind as u8])
+    }
+
+    pub fn text(mut self, part: &str) -> Self {
+        // Inputs are validated to at most a few hundred bytes.
+        let length = u32::try_from(part.len()).unwrap_or(u32::MAX);
+        self.0.extend_from_slice(&length.to_be_bytes());
+        self.0.extend_from_slice(part.as_bytes());
+        self
+    }
+
+    pub fn fixed(mut self, part: &[u8]) -> Self {
+        self.0.extend_from_slice(part);
+        self
+    }
+
+    pub fn number(self, value: u64) -> Self {
+        self.fixed(&value.to_be_bytes())
+    }
+
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}

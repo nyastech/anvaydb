@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Merge gate for verification evidence. Reads Git objects only and never runs
+code from the revision it checks. See verification/README.md."""
+
+import argparse
+import fnmatch
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tomllib
+
+RESULTS = re.compile(r"^verification/[^/]+/results/")
+REQUIRED = {"tests.xml", "metrics.json", "review.md"}
+
+
+class GateError(Exception):
+    pass
+
+
+def git(*args: str, data: bytes | None = None) -> bytes:
+    done = subprocess.run(["git", *args], input=data, capture_output=True, check=False)
+    if done.returncode != 0:
+        raise GateError(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()}")
+    return done.stdout
+
+
+def tree(ref: str) -> dict[str, tuple[str, str]]:
+    """Maps each tracked path to its mode and object id."""
+    files = {}
+    for entry in git("ls-tree", "-r", "-z", "--full-tree", ref).split(b"\0"):
+        if entry:
+            meta, path = entry.split(b"\t", 1)
+            mode, _kind, oid = meta.decode().split()
+            files[path.decode("utf-8", "surrogateescape")] = (mode, oid)
+    return files
+
+
+def show(ref: str, path: str) -> bytes:
+    return git("cat-file", "blob", f"{ref}:{path}")
+
+
+def input_digest(ref: str) -> str:
+    """SHA-256 over the path, mode and content of every non-result file."""
+    digest = hashlib.sha256()
+    for path, (mode, oid) in sorted(tree(ref).items()):
+        if RESULTS.match(path):
+            continue
+        content = oid.encode() if mode == "160000" else git("cat-file", "blob", oid)
+        name = path.encode("utf-8", "surrogateescape")
+        for part in (name, mode.encode(), hashlib.sha256(content).digest()):
+            digest.update(len(part).to_bytes(8, "big") + part)
+    return digest.hexdigest()
+
+
+def load_steps(ref: str) -> tuple[int, dict[str, int]]:
+    data = tomllib.loads(show(ref, "verification/steps.toml").decode())
+    return data["current_phase"], {step["id"]: step["phase"] for step in data["step"]}
+
+
+def check_history(base: str, head: str) -> list[str]:
+    """Evidence is append-only, and steps cannot be dropped or postponed."""
+    errors = []
+    if git("merge-base", base, head).strip() != git("rev-parse", f"{base}^{{commit}}").strip():
+        errors.append("head is not up to date with base")
+    old, new = tree(base), tree(head)
+    for path in old:
+        if RESULTS.match(path) and new.get(path) != old[path]:
+            errors.append(f"published evidence changed or removed: {path}")
+    if "verification/steps.toml" in old:
+        old_phase, old_steps = load_steps(base)
+        new_phase, new_steps = load_steps(head)
+        if new_phase < old_phase:
+            errors.append("current_phase moved backwards")
+        for step, phase in old_steps.items():
+            if step not in new_steps or new_steps[step] > phase:
+                errors.append(f"step removed or postponed: {step}")
+    return errors
+
+
+def check_result(ref: str, folder: str, files: dict, digest: str | None) -> list[str]:
+    """Returns the reasons one result folder is not valid PASS evidence."""
+    try:
+        manifest = json.loads(show(ref, f"{folder}/manifest.json"))
+        decision, tested = manifest["decision"], manifest["commit"]
+        checksums, recorded = manifest["files"], manifest["input_digest"]
+        performance = manifest["performance"]
+    except (GateError, ValueError, KeyError, TypeError):
+        return ["manifest is missing or malformed"]
+    errors = []
+    if decision != "PASS":
+        errors.append(f"decision is {decision}")
+    if digest is not None and recorded != digest:
+        errors.append("evidence is for different inputs")
+    if folder.rsplit("/", 1)[1] != tested:
+        errors.append("folder does not match the tested commit")
+    if performance != "isolated":
+        errors.append("performance was not measured on an isolated runner")
+    if missing := REQUIRED - set(checksums):
+        errors.append(f"missing artifacts: {', '.join(sorted(missing))}")
+    present = {path[len(folder) + 1 :] for path in files if path.startswith(f"{folder}/")}
+    if present != set(checksums) | {"manifest.json"}:
+        errors.append("files do not match the manifest")
+    for name in present & set(checksums):
+        if hashlib.sha256(show(ref, f"{folder}/{name}")).hexdigest() != checksums[name]:
+            errors.append(f"checksum mismatch: {name}")
+    return errors
+
+
+def check_evidence(ref: str) -> list[str]:
+    files, errors = tree(ref), []
+    for path, (mode, _oid) in files.items():
+        if RESULTS.match(path) and mode != "100644":
+            errors.append(f"evidence must be a regular, non-executable file: {path}")
+    current, steps = load_steps(ref)
+    digest = input_digest(ref)
+    for step, phase in steps.items():
+        if phase > current:
+            continue
+        prefix = f"verification/{step}/results/"
+        folders = sorted({
+            prefix + path[len(prefix) :].split("/", 1)[0]
+            for path in files
+            if path.startswith(prefix)
+        })
+        wanted = digest if phase == current else None
+        reasons = {folder: check_result(ref, folder, files, wanted) for folder in folders}
+        if not folders:
+            errors.append(f"{step}: BLOCKED, no evidence")
+        elif all(reasons.values()):
+            detail = "; ".join(f"{f.rsplit('/', 1)[1][:12]}: {', '.join(r)}" for f, r in reasons.items())
+            errors.append(f"{step}: BLOCKED, {detail}")
+    return errors
+
+
+def sensitive_changes(base: str, head: str) -> list[str]:
+    """Changed paths matching the base branch's own list."""
+    old, new = tree(base), tree(head)
+    changed = {path for path in old.keys() | new.keys() if old.get(path) != new.get(path)}
+    if ".github/sensitive-paths" not in old:
+        return sorted(changed)
+    lines = show(base, ".github/sensitive-paths").decode().splitlines()
+    patterns = [line for line in lines if line and not line.startswith("#")]
+    return sorted(p for p in changed if any(fnmatch.fnmatchcase(p, pat) for pat in patterns))
+
+
+def check_approval(changed: list[str], reviews: list, author: str, head: str) -> list[str]:
+    """A writer other than the author must have approved exactly this head."""
+    latest = {}
+    for review in reviews:
+        if review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
+            latest[review["user"]["login"]] = review
+    approved = any(
+        review["state"] == "APPROVED"
+        and review["commit_id"] == head
+        and login != author
+        and review["user"]["type"] == "User"
+        and review["author_association"] in {"OWNER", "MEMBER", "COLLABORATOR"}
+        for login, review in latest.items()
+    )
+    if not changed or approved:
+        return []
+    return [f"independent approval of the latest commit is required for: {', '.join(changed)}"]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("digest").add_argument("--ref", default="HEAD")
+    commands.add_parser("evidence").add_argument("--ref", default="HEAD")
+    gate = commands.add_parser("gate")
+    gate.add_argument("--base", required=True)
+    gate.add_argument("--head", required=True)
+    gate.add_argument("--author", required=True)
+    gate.add_argument("--reviews", required=True, help="JSON file from the reviews API")
+    args = parser.parse_args()
+    try:
+        if args.command == "digest":
+            print(input_digest(args.ref))
+            return 0
+        if args.command == "evidence":
+            errors = check_evidence(args.ref)
+        else:
+            head = git("rev-parse", f"{args.head}^{{commit}}").decode().strip()
+            with open(args.reviews, encoding="utf-8") as handle:
+                reviews = json.load(handle)
+            changed = sensitive_changes(args.base, head)
+            errors = check_history(args.base, head) + check_evidence(head)
+            errors += check_approval(changed, reviews, args.author, head)
+    except (GateError, KeyError, ValueError) as error:
+        errors = [f"cannot verify: {error}"]
+    for error in errors:
+        print(f"[ERROR] {error}", file=sys.stderr)
+    print("[OK] Verification gate passed" if not errors else "[BLOCKED] Verification gate")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

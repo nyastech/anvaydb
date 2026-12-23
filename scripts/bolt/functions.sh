@@ -1,0 +1,103 @@
+# shellcheck shell=bash
+
+CARGO_DENY_VERSION="0.22.3"
+CARGO_NEXTEST_VERSION="0.9.152"
+
+setup() {
+    echo "[INFO] Installing build dependencies..."
+    if [ "$(uname -s)" = "Linux" ]; then
+        sudo apt-get update -y
+        sudo apt-get install -y build-essential clang curl libclang-dev pkg-config shellcheck
+    fi
+    rustup toolchain install nightly --profile minimal --component rustfmt
+    cargo nextest --version >/dev/null 2>&1 ||
+        cargo install --locked cargo-nextest --version "${CARGO_NEXTEST_VERSION}"
+    cargo deny --version >/dev/null 2>&1 ||
+        cargo install --locked cargo-deny --version "${CARGO_DENY_VERSION}"
+    echo "[OK] Setup completed!"
+}
+
+format() {
+    cargo +nightly fmt --all
+    echo "[OK] Format applied!"
+}
+
+fix() {
+    cargo clippy --fix --workspace --all-targets --allow-dirty --allow-staged -- -D warnings
+    format
+}
+
+check_rust_file_line_counts() {
+    local max_lines=500 failed=0 file lines
+    while IFS= read -r file; do
+        [ -f "${file}" ] || continue
+        lines="$(wc -l <"${file}")"
+        if [ "${lines}" -gt "${max_lines}" ]; then
+            echo "[ERROR] ${file} has ${lines} lines (limit ${max_lines})"
+            failed=1
+        fi
+    done < <(git ls-files --cached --others --exclude-standard '*.rs')
+    return "${failed}"
+}
+
+# Checks that need no build share no lock, so they run side by side. Every one
+# is waited for, and any failure fails the command.
+check_static() {
+    local failed=0 pid
+    local pids=()
+    check_rust_file_line_counts &
+    pids+=("$!")
+    cargo +nightly fmt --all -- --check &
+    pids+=("$!")
+    shellcheck -x bolt bolt.sh scripts/bolt/*.sh &
+    pids+=("$!")
+    cargo deny --log-level error check &
+    pids+=("$!")
+    (cd scripts/verify && python3 -m unittest -q test_verify) &
+    pids+=("$!")
+    for pid in "${pids[@]}"; do
+        wait "${pid}" || failed=1
+    done
+    return "${failed}"
+}
+
+check() {
+    echo "[INFO] Checking file sizes, formatting, scripts and dependencies..."
+    check_static
+    echo "[INFO] Running clippy lints..."
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+    echo "[OK] Checks passed!"
+}
+
+build() {
+    cargo build --workspace --release --locked
+    echo "[OK] Build completed!"
+}
+
+run_tests() {
+    cargo nextest run --workspace --locked --no-fail-fast
+    cargo test --workspace --locked --doc
+    echo "[OK] Testing completed!"
+}
+
+# A short development run by default. Pass --full for the acceptance workload,
+# which counts only on an isolated runner.
+bench() {
+    cargo build --release --locked -p anvay-api -p capture-bench
+    ./target/release/capture-bench --server ./target/release/anvaydb "$@"
+}
+
+# Blocks until every step due in this phase has PASS evidence for these inputs.
+verify() {
+    python3 scripts/verify/verify.py evidence
+}
+
+all() {
+    check
+    run_tests
+    bench
+}
+
+help() {
+    echo "Usage: ./bolt <setup|format|check|fix|build|test|bench|verify|all>"
+}

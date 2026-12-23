@@ -1,0 +1,125 @@
+//! Compares stored access decisions with an independent reference policy.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::collections::HashMap;
+use std::time::Instant;
+
+use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp};
+use anvay_storage::{Identity, Options, Store};
+use uuid::Uuid;
+
+// These match verification/V02a/workload.toml.
+const SEED: u64 = 20_261_223;
+const DECISIONS: usize = 10_000;
+const TENANTS: usize = 8;
+const SCOPES: usize = 64;
+const PRINCIPALS: usize = 32;
+const GRANTS_PER_TENANT: usize = 400;
+const ACTIONS: [Action; 3] = [Action::Capture, Action::Lookup, Action::Recall];
+
+/// `SplitMix64`: small, seeded and stable across platforms.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        usize::try_from((z ^ (z >> 31)) % u64::try_from(limit).unwrap()).unwrap()
+    }
+}
+
+/// The reference: exact table lookup on plain values. It uses no product code.
+/// Maps (tenant, actor, scope, action) to the first instant without access.
+type Reference = HashMap<(usize, usize, usize, usize), i64>;
+
+/// Names chosen so many are string prefixes or descendants of others.
+fn scope(index: usize) -> ScopePath {
+    let base = format!("org:o/ws:{}", "a".repeat(index / 4 + 1));
+    let path = match index % 4 {
+        0 => base,
+        1 => format!("{base}/hr:private"),
+        2 => format!("{base}/hr:private/user:x"),
+        _ => format!("{base}/hr:privat"),
+    };
+    ScopePath::parse(&path).unwrap()
+}
+
+fn token(tenant: usize, actor: usize) -> String {
+    format!("token-{tenant}-{actor}")
+}
+
+fn grant_all(store: &Store, tenants: &[Uuid], random: &mut Random) -> Reference {
+    let mut reference = Reference::new();
+    for (tenant, id) in tenants.iter().enumerate() {
+        for _ in 0..GRANTS_PER_TENANT {
+            let (actor, place) = (random.below(PRINCIPALS), random.below(SCOPES));
+            let action = random.below(ACTIONS.len());
+            let expiry = [None, Some(50), Some(100)][random.below(3)];
+            let revoked = random.below(5) == 0;
+            let grant = Grant {
+                principal: Principal::parse(&format!("agent:{actor}")).unwrap(),
+                scope: scope(place),
+                action: ACTIONS[action],
+                expires_at: expiry.map(Timestamp::from_micros),
+                revoked,
+            };
+            store.put_grant(*id, &grant).unwrap();
+            let until = if revoked { i64::MIN } else { expiry.unwrap_or(i64::MAX) };
+            reference.insert((tenant, actor, place, action), until);
+        }
+    }
+    reference
+}
+
+#[test]
+fn v02a_ten_thousand_decisions_match_the_reference_policy() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let mut random = Random(SEED);
+    let tenants: Vec<Uuid> = (0..TENANTS).map(|_| store.create_tenant().unwrap()).collect();
+    let mut identities: Vec<Vec<Identity>> = Vec::new();
+    for (tenant, id) in tenants.iter().enumerate() {
+        let login = |actor| {
+            let principal = Principal::parse(&format!("agent:{actor}")).unwrap();
+            store.add_credential(*id, &principal, &token(tenant, actor), None).unwrap();
+            store.authenticate(&token(tenant, actor), Timestamp::from_micros(0)).unwrap()
+        };
+        identities.push((0..PRINCIPALS).map(login).collect());
+    }
+    let reference = grant_all(&store, &tenants, &mut random);
+    let granted: Vec<_> = {
+        let mut keys: Vec<_> = reference.keys().copied().collect();
+        keys.sort_unstable();
+        keys
+    };
+
+    let (mut allowed, mut times) = (0, Vec::with_capacity(DECISIONS));
+    for _ in 0..DECISIONS {
+        // Half start from a real grant, then half of those change one part.
+        let mut key = granted[random.below(granted.len())];
+        match random.below(8) {
+            0..=3 => {
+                key = (random.below(TENANTS), random.below(PRINCIPALS), random.below(SCOPES), 0);
+            }
+            4 => key.0 = random.below(TENANTS),
+            5 => key.2 = random.below(SCOPES),
+            _ => {}
+        }
+        let now = [0, 49, 50, 99, 100][random.below(5)];
+        let expected = reference.get(&key).is_some_and(|until| now < *until);
+        let (identity, place) = (&identities[key.0][key.1], scope(key.2));
+        let started = Instant::now();
+        let actual = store
+            .check_access(identity, &place, ACTIONS[key.3], Timestamp::from_micros(now))
+            .is_ok();
+        times.push(started.elapsed());
+        assert_eq!(actual, expected, "{key:?} at {now}");
+        allowed += usize::from(actual);
+    }
+    times.sort_unstable();
+    println!("allowed={allowed} of {DECISIONS} p95_check={:?}", times[DECISIONS * 95 / 100]);
+    // Guards against a workload that only tests one answer.
+    assert!((1_000..9_000).contains(&allowed), "{allowed}");
+}

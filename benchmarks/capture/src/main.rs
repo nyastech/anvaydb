@@ -1,0 +1,230 @@
+//! Drives a real server process through the V03a capture workload and prints
+//! JSON. See `verification/V03a`.
+
+use std::error::Error;
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use clap::Parser;
+use reqwest::Client;
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::task::JoinSet;
+use tokio::time::sleep_until;
+
+type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+const SCOPE: &str = "org:demo/dept:sales/agent:prospector";
+
+#[derive(Parser)]
+struct Args {
+    #[arg(long)]
+    server: PathBuf,
+    /// Run the acceptance workload instead of a short development run.
+    #[arg(long)]
+    full: bool,
+}
+
+#[derive(Clone, Copy, Serialize)]
+struct Variant {
+    clients: usize,
+    /// Zero sends as fast as the clients can.
+    writes_per_second: u32,
+    /// Percentage of requests that repeat the previous one.
+    duplicate_percent: usize,
+    requests: usize,
+    warmup: usize,
+}
+
+#[derive(Serialize)]
+struct Measurement {
+    variant: Variant,
+    run: usize,
+    p50_ms: f64,
+    p95_ms: f64,
+    p99_ms: f64,
+    attempts_per_second: f64,
+    logical_events_per_second: f64,
+    peak_rss_kib: u64,
+    wal_bytes: u64,
+}
+
+struct Server {
+    child: Child,
+    base: String,
+}
+
+impl Server {
+    fn start(program: &Path, dir: &Path) -> Result<Self> {
+        let mut child = Command::new(program)
+            .args(["serve", "--listen", "127.0.0.1:0", "--profile", "demo", "--data-dir"])
+            .arg(dir)
+            .env("ANVAY_DEMO_TOKEN", TOKEN)
+            .stdout(Stdio::piped())
+            .spawn()?;
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().ok_or("no stdout")?).read_line(&mut line)?;
+        let base = line.trim().strip_prefix("listening on ").ok_or("server did not start")?;
+        Ok(Self { child, base: base.to_owned() })
+    }
+
+    fn peak_rss_kib(&self) -> Result<u64> {
+        let status = fs::read_to_string(format!("/proc/{}/status", self.child.id()))?;
+        let line = status.lines().find(|line| line.starts_with("VmHWM:")).ok_or("no VmHWM")?;
+        Ok(line.split_whitespace().nth(1).ok_or("no VmHWM value")?.parse()?)
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// With 50% duplicates, requests 2n and 2n+1 share a key and a body.
+const fn logical_id(index: usize, duplicate_percent: usize) -> usize {
+    if duplicate_percent == 0 { index } else { index / 2 }
+}
+
+fn body(id: usize) -> Value {
+    let content = if id.is_multiple_of(2) {
+        json!({ "kind": "text", "text": format!("Rejected lead {id}: directory listing.") })
+    } else {
+        json!({ "kind": "json", "data": { "lead": id, "verdict": "rejected" } })
+    };
+    json!({
+        "scope": SCOPE,
+        "modality": "feedback",
+        "content": content,
+        "context": { "observed_at": "2026-12-23T06:00:00Z", "labels": ["review"] },
+        "idempotency_key": format!("key-{id}"),
+    })
+}
+
+/// One client. A paced request's latency starts when it was due, so a slow
+/// server cannot hide the wait it causes.
+async fn client(
+    http: Client, url: String, variant: Variant, next: Arc<AtomicUsize>, start: Instant,
+) -> Result<Vec<Duration>> {
+    let mut latencies = Vec::new();
+    loop {
+        let index = next.fetch_add(1, Ordering::Relaxed);
+        if index >= variant.warmup + variant.requests {
+            return Ok(latencies);
+        }
+        let mut due = Instant::now();
+        if variant.writes_per_second > 0 {
+            let offset = u32::try_from(index)?;
+            due = start + Duration::from_secs(1) * offset / variant.writes_per_second;
+            sleep_until(due.into()).await;
+        }
+        let body = body(logical_id(index, variant.duplicate_percent));
+        let response = http.post(&url).bearer_auth(TOKEN).json(&body).send().await?;
+        let status = response.status();
+        response.bytes().await?;
+        if status != 202 {
+            return Err(format!("capture returned {status}").into());
+        }
+        if index >= variant.warmup {
+            latencies.push(due.elapsed());
+        }
+    }
+}
+
+fn percentile(sorted: &[Duration], percent: usize) -> f64 {
+    let rank = (sorted.len() * percent).div_ceil(100).max(1) - 1;
+    sorted.get(rank).map_or(f64::NAN, |value| value.as_secs_f64() * 1_000.0)
+}
+
+fn wal_bytes(dir: &Path) -> Result<u64> {
+    let mut total = 0;
+    for entry in fs::read_dir(dir.join("db"))? {
+        let entry = entry?;
+        if entry.path().extension().is_some_and(|extension| extension == "log") {
+            total += entry.metadata()?.len();
+        }
+    }
+    Ok(total)
+}
+
+async fn measure(program: &Path, variant: Variant, run: usize) -> Result<Measurement> {
+    let dir = tempfile::tempdir()?;
+    let server = Server::start(program, dir.path())?;
+    let http = Client::new();
+    let url = format!("{}/v1/experience?wait=captured", server.base);
+    let next = Arc::new(AtomicUsize::new(0));
+    let start = Instant::now();
+    let mut clients = JoinSet::new();
+    for _ in 0..variant.clients {
+        clients.spawn(client(http.clone(), url.clone(), variant, Arc::clone(&next), start));
+    }
+    let mut latencies = Vec::new();
+    while let Some(finished) = clients.join_next().await {
+        latencies.extend(finished??);
+    }
+    let elapsed = start.elapsed().as_secs_f64();
+    latencies.sort_unstable();
+    let attempts = u32::try_from(variant.warmup + variant.requests)?;
+    let logical = u32::try_from(
+        logical_id(variant.warmup + variant.requests - 1, variant.duplicate_percent) + 1,
+    )?;
+    Ok(Measurement {
+        variant,
+        run,
+        p50_ms: percentile(&latencies, 50),
+        p95_ms: percentile(&latencies, 95),
+        p99_ms: percentile(&latencies, 99),
+        attempts_per_second: f64::from(attempts) / elapsed,
+        logical_events_per_second: f64::from(logical) / elapsed,
+        peak_rss_kib: server.peak_rss_kib()?,
+        wal_bytes: wal_bytes(dir.path())?,
+    })
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    // These match verification/V03a/workload.toml when --full is set.
+    let (runs, requests, warmup, paced) =
+        if args.full { (5, 10_000, 1_000, 10_000) } else { (1, 1_000, 100, 50) };
+    let mut variants = vec![Variant {
+        clients: 16,
+        writes_per_second: 5,
+        duplicate_percent: 0,
+        requests: paced,
+        warmup: warmup / 20,
+    }];
+    for clients in [1, 8, 32] {
+        for duplicate_percent in [0, 50] {
+            let writes_per_second = 0;
+            variants.push(Variant {
+                clients,
+                writes_per_second,
+                duplicate_percent,
+                requests,
+                warmup,
+            });
+        }
+    }
+    let mut results = Vec::new();
+    for run in 0..runs {
+        // Reversing every other run keeps drift from favouring one variant.
+        let mut order = variants.clone();
+        if run % 2 == 1 {
+            order.reverse();
+        }
+        for variant in order {
+            results.push(measure(&args.server, variant, run).await?);
+        }
+    }
+    let report = json!({ "step": "V03a", "full": args.full, "results": results });
+    writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&report)?)?;
+    Ok(())
+}

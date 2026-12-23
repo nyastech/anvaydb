@@ -1,0 +1,105 @@
+use anvay_core::{CaptureRequest, Content, Modality, ScopePath, Timestamp};
+use anvay_storage::Event;
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::rejection::{BytesRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::auth::{Caller, now};
+use crate::error::ApiError;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Wait {
+    Captured,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureQuery {
+    /// Capture always waits for durability, so this only validates the value.
+    #[serde(rename = "wait")]
+    _wait: Option<Wait>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Context {
+    observed_at: String,
+    #[serde(default)]
+    labels: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureBody {
+    scope: ScopePath,
+    modality: Modality,
+    content: Content,
+    context: Context,
+    idempotency_key: Option<String>,
+}
+
+fn parse(body: &[u8]) -> Result<CaptureRequest, ApiError> {
+    // serde's message can quote the input, so only the position is returned.
+    let body: CaptureBody = serde_json::from_slice(body).map_err(|error| {
+        let (line, column) = (error.line(), error.column());
+        ApiError::invalid(format!("body does not match the schema at line {line} column {column}"))
+    })?;
+    let observed_at = Timestamp::parse_rfc3339(&body.context.observed_at)
+        .map_err(|error| ApiError::invalid(error.to_string()))?;
+    Ok(CaptureRequest {
+        scope: body.scope,
+        modality: body.modality,
+        content: body.content,
+        observed_at,
+        labels: body.context.labels,
+        idempotency_key: body.idempotency_key,
+    })
+}
+
+pub async fn capture(
+    State(state): State<AppState>, Caller(identity): Caller,
+    query: Result<Query<CaptureQuery>, QueryRejection>, body: Result<Bytes, BytesRejection>,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    query.map_err(|_| ApiError::invalid("wait must be captured"))?;
+    let body = body.map_err(|rejection| match rejection.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => ApiError::too_large(),
+        _ => ApiError::invalid("body could not be read"),
+    })?;
+    let request = parse(&body)?;
+    let captured = state.storage(move |store| store.capture(&identity, &request, now())).await?;
+    let body = json!({
+        "event_id": captured.event_id,
+        "status": "captured",
+        "replayed": captured.replayed,
+    });
+    Ok((StatusCode::ACCEPTED, Json(body)))
+}
+
+fn render(event: Event) -> Result<Value, ApiError> {
+    let time = |value: Timestamp| value.to_rfc3339().map_err(|_| ApiError::unavailable());
+    let request = event.request;
+    Ok(json!({
+        "id": event.event_id,
+        "scope": request.scope,
+        "actor": event.actor,
+        "modality": request.modality,
+        "content": request.content,
+        "context": { "observed_at": time(request.observed_at)?, "labels": request.labels },
+        "recorded_at": time(event.recorded_at)?,
+    }))
+}
+
+pub async fn lookup(
+    State(state): State<AppState>, Caller(identity): Caller, Path(event_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let event_id = Uuid::parse_str(&event_id).map_err(|_| ApiError::not_found())?;
+    let event = state.storage(move |store| store.event(&identity, event_id, now())).await?;
+    event.map_or_else(|| Err(ApiError::not_found()), |event| render(event).map(Json))
+}
