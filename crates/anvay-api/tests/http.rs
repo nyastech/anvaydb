@@ -416,3 +416,41 @@ async fn another_actors_key_conflicts_without_naming_its_event() {
     let conflict = assert_error(same.send().await.unwrap(), 409, "IDEMPOTENCY_KEY_TAKEN").await;
     assert_eq!(conflict["details"], json!({}));
 }
+
+/// The operating system refuses to grow any file past 4 MB, so a real log write
+/// fails partway through.
+#[tokio::test]
+async fn v03a_11_a_real_write_failure_is_not_acknowledged_and_stops_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Server::start(dir.path()));
+    let mut limited = std::process::Command::new("bash");
+    limited.args(["-c", "trap '' XFSZ; ulimit -f 4096; exec \"$@\"", "limited"]);
+    let server = command(dir.path());
+    limited.arg(server.get_program()).args(server.get_args()).args(["--profile", "demo"]);
+    limited.env("ANVAY_DEMO_TOKEN", TOKEN).stdout(std::process::Stdio::piped());
+    let server = Server::spawn(limited);
+    let text = "x".repeat(900_000);
+    let mut stored = Vec::new();
+    for index in 0..10 {
+        let response = capture(&server.base, TOKEN, &body(&format!("k{index}"), &text)).await;
+        if response.status() != 202 {
+            assert_error(response, 503, "STORAGE_UNAVAILABLE").await;
+            break;
+        }
+        stored.push(event_id(response).await);
+    }
+    assert!((1..10).contains(&stored.len()), "{}", stored.len());
+    // Even a small write that would fit is refused now.
+    let small = capture(&server.base, TOKEN, &body("small", "a")).await;
+    assert_error(small, 503, "STORAGE_UNAVAILABLE").await;
+    drop(server);
+
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let identity = store.authenticate(TOKEN, anvay_core::Timestamp::from_micros(0)).unwrap();
+    assert_eq!(store.record_counts(identity.tenant()).unwrap().events, stored.len());
+    drop(store);
+    let server = Server::start(dir.path());
+    for id in stored {
+        assert_eq!(lookup(&server.base, TOKEN, &id).await.status(), 200);
+    }
+}

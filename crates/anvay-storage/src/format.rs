@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::StoreError;
+use crate::{StoreError, wal};
 
 pub const FORMAT_VERSION: u32 = 1;
 
@@ -19,6 +19,9 @@ pub struct Format {
     /// False until the database first opens completely. No write can have been
     /// acknowledged before then, so only then may the database be created.
     pub initialized: bool,
+    /// The newest write-ahead log that holds an acknowledged write. `RocksDB`
+    /// does not notice when the log it was writing to disappears.
+    pub newest_log: u64,
 }
 
 /// A data directory that this process owns until the value is dropped.
@@ -50,8 +53,12 @@ impl DataDir {
         } else if path.join("db").try_exists()? {
             return Err(StoreError::Inconsistent("database exists without a FORMAT file"));
         } else {
-            let format =
-                Format { version: FORMAT_VERSION, store_id: Uuid::now_v7(), initialized: false };
+            let format = Format {
+                version: FORMAT_VERSION,
+                store_id: Uuid::now_v7(),
+                initialized: false,
+                newest_log: 0,
+            };
             write(path, format)?;
             format
         };
@@ -68,10 +75,17 @@ impl DataDir {
         self.format
     }
 
-    /// Records that the database exists and must never be created again.
-    pub fn mark_initialized(&mut self) -> Result<(), StoreError> {
-        if !self.format.initialized {
-            let format = Format { initialized: true, ..self.format };
+    pub fn database(&self) -> PathBuf {
+        self.path.join("db")
+    }
+
+    /// Records that the database exists, so it is never created again, and which
+    /// log holds its newest write. Call it before acknowledging a write. It only
+    /// writes when `RocksDB` has started a new log.
+    pub fn record_write(&mut self) -> Result<(), StoreError> {
+        let newest_log = wal::newest(&self.database())?;
+        if !self.format.initialized || self.format.newest_log != newest_log {
+            let format = Format { initialized: true, newest_log, ..self.format };
             write(&self.path, format)?;
             self.format = format;
         }

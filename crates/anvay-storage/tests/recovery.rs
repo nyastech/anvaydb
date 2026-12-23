@@ -27,6 +27,23 @@ fn store_with_wal(dir: &Path) -> (std::path::PathBuf, Vec<u8>) {
     (path, bytes)
 }
 
+/// Reopens the store and adds events, then returns the live WAL's path and content.
+fn store_with_more(dir: &Path, count: usize, size: usize) -> (std::path::PathBuf, Vec<u8>) {
+    let store = open(dir);
+    for index in 0..count {
+        let content = Content::Text { text: "x".repeat(size) };
+        let key = Some(format!("more{index}"));
+        let request = CaptureRequest { content, idempotency_key: key, ..request("a") };
+        store.capture(&login(&store, "t1"), &request, || NOW).unwrap();
+    }
+    drop(store);
+    let files = fs::read_dir(dir.join("db")).unwrap().map(|entry| entry.unwrap().path());
+    let logs = files.filter(|path| path.extension().is_some_and(|extension| extension == "log"));
+    let path = logs.max().unwrap();
+    let bytes = fs::read(&path).unwrap();
+    (path, bytes)
+}
+
 #[test]
 fn a_damaged_log_stops_startup_instead_of_dropping_events() {
     let dir = tempfile::tempdir().unwrap();
@@ -126,4 +143,39 @@ fn a_torn_log_followed_by_a_newer_log_with_events_is_damage() {
     fs::write(&path, &bytes[..bytes.len() - 5]).unwrap();
     fs::write(path.with_file_name("999999.log"), []).unwrap();
     assert!(Store::open(dir.path(), Options::default()).is_ok());
+}
+
+#[test]
+fn a_missing_live_log_stops_startup_even_if_an_older_one_remains() {
+    let dir = tempfile::tempdir().unwrap();
+    store_with_wal(dir.path());
+    // The second session moves everything so far out of the log and starts a new one.
+    let (live, bytes) = store_with_more(dir.path(), 1, 1);
+    fs::remove_file(&live).unwrap();
+    let older = live.with_file_name("000001.log");
+    for remaining in [false, true] {
+        if remaining {
+            fs::write(&older, []).unwrap();
+        }
+        let result = Store::open(dir.path(), Options::default());
+        assert!(matches!(result, Err(StoreError::Inconsistent(_))), "older log: {remaining}");
+    }
+    fs::remove_file(older).unwrap();
+    fs::write(live, bytes).unwrap();
+    let store = open(dir.path());
+    assert_eq!(store.record_counts(login(&store, "t1").tenant()).unwrap().events, 21);
+}
+
+#[test]
+fn the_required_log_moves_on_when_the_database_starts_a_new_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (first, _) = store_with_wal(dir.path());
+    // More than RocksDB keeps in memory before it switches logs.
+    let (live, bytes) = store_with_more(dir.path(), 80, 1_000_000);
+    assert!(live.file_name() > first.file_name());
+    fs::remove_file(&live).unwrap();
+    assert!(Store::open(dir.path(), Options::default()).is_err());
+    fs::write(live, bytes).unwrap();
+    let store = open(dir.path());
+    assert_eq!(store.record_counts(login(&store, "t1").tenant()).unwrap().events, 100);
 }

@@ -19,6 +19,11 @@ valid record follows an invalid one, in the same log file or a later one.
 RocksDB alone would treat a damaged length field as a torn final write and drop
 every later event.
 
+RocksDB also does not notice if the log it was writing to disappears. `FORMAT`
+therefore names the newest log that holds an acknowledged write, updated before
+the first acknowledgement from each new log. Startup fails if that log is gone
+and no newer one has replaced it.
+
 Two cases still look like an ordinary crash: a WAL cut cleanly between records,
 and damage to only the last record. Verified backups in phase 7 cover them.
 

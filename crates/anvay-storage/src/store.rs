@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::format::DataDir;
+use crate::format::{DataDir, Format};
 use crate::keys::{CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, Key, Kind, META, STORE_ID};
 use crate::records::{decode, encode};
 use crate::{StoreError, wal};
@@ -44,7 +44,7 @@ pub struct RecordCounts {
 pub struct Store {
     // Dropped in this order: the database closes before the lock is released.
     db: DB,
-    _data_dir: DataDir,
+    data_dir: Mutex<DataDir>,
     id: Uuid,
     coordinator: Mutex<()>,
     writable: AtomicBool,
@@ -63,12 +63,12 @@ fn family<'a>(db: &'a DB, name: &str) -> Result<&'a ColumnFamily, StoreError> {
     db.cf_handle(name).ok_or(StoreError::Inconsistent("column family is missing"))
 }
 
-fn open_database(path: &Path, create: bool) -> Result<DB, StoreError> {
-    wal::check(path)?;
+fn open_database(path: &Path, format: Format) -> Result<DB, StoreError> {
+    wal::check(path, format.newest_log)?;
     let mut options = rocksdb::Options::default();
     // Once initialized, missing files mean lost data, never a new store.
-    options.create_if_missing(create);
-    options.create_missing_column_families(create);
+    options.create_if_missing(!format.initialized);
+    options.create_missing_column_families(!format.initialized);
     // A torn final record was never acknowledged, so it may be dropped. Any
     // other damage must stop startup, not discard the writes after it.
     options.set_wal_recovery_mode(DBRecoveryMode::TolerateCorruptedTailRecords);
@@ -95,7 +95,7 @@ impl Store {
     pub fn open(data_dir: &Path, options: Options) -> Result<Self, StoreError> {
         let mut directory = DataDir::open(data_dir)?;
         let format = directory.format();
-        let db = open_database(&data_dir.join("db"), !format.initialized)?;
+        let db = open_database(&directory.database(), format)?;
         let identity = db.get_cf(family(&db, META)?, STORE_ID)?;
         match identity.map(|bytes| decode::<Uuid>(&bytes)).transpose()? {
             Some(id) if id == format.store_id => {}
@@ -110,10 +110,12 @@ impl Store {
                 db.put_cf_opt(family(&db, META)?, STORE_ID, record, &durable())?;
             }
         }
-        directory.mark_initialized()?;
+        if !format.initialized {
+            directory.record_write()?;
+        }
         Ok(Self {
             db,
-            _data_dir: directory,
+            data_dir: Mutex::new(directory),
             id: format.store_id,
             coordinator: Mutex::new(()),
             writable: AtomicBool::new(true),
@@ -161,11 +163,17 @@ impl Store {
         let result = self
             .reach(FaultPoint::BeforeCommit)
             .and_then(|()| self.db.write_opt(batch, &durable()).map_err(StoreError::from))
+            .and_then(|()| self.data_dir().record_write())
             .and_then(|()| self.reach(FaultPoint::AfterCommit));
         if result.is_err() {
             self.writable.store(false, Ordering::Release);
         }
         result
+    }
+
+    fn data_dir(&self) -> MutexGuard<'_, DataDir> {
+        // Only changed after its file is, so a panic leaves nothing torn.
+        self.data_dir.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn reach(&self, point: FaultPoint) -> Result<(), StoreError> {

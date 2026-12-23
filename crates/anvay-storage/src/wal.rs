@@ -7,7 +7,7 @@
 //! that was really torn. If something does, the log is damaged.
 
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::StoreError;
 
@@ -61,24 +61,39 @@ fn scan(log: &[u8]) -> Option<(bool, usize)> {
     }
 }
 
-/// Refuses a database whose log was damaged anywhere before its final write,
-/// which may be in an earlier file than the newest one.
-pub fn check(database: &Path) -> Result<(), StoreError> {
-    const DAMAGED: StoreError = StoreError::Inconsistent("the write-ahead log is damaged");
-    if !database.try_exists()? {
-        return Ok(());
-    }
+/// Every log file with its number, oldest first. Numbers only ever increase.
+fn logs(database: &Path) -> Result<Vec<(u64, PathBuf)>, StoreError> {
     let mut logs = Vec::new();
     for entry in fs::read_dir(database)? {
         let path = entry?.path();
         if path.extension().is_some_and(|extension| extension == "log") {
             let stem = path.file_stem().and_then(|stem| stem.to_str());
-            logs.push((stem.and_then(|stem| stem.parse::<u64>().ok()).ok_or(DAMAGED)?, path));
+            let number = stem.and_then(|stem| stem.parse().ok());
+            logs.push((number.ok_or(StoreError::Inconsistent("unknown log file name"))?, path));
         }
     }
     logs.sort_unstable();
+    Ok(logs)
+}
+
+/// The number of the log that receives writes, or zero without one.
+pub fn newest(database: &Path) -> Result<u64, StoreError> {
+    Ok(logs(database)?.last().map_or(0, |(number, _)| *number))
+}
+
+/// Refuses a database whose log was damaged anywhere before its final write,
+/// which may be in an earlier file than the newest one. `acknowledged` is the
+/// newest log known to hold an acknowledged write. Only a newer one replaces it.
+pub fn check(database: &Path, acknowledged: u64) -> Result<(), StoreError> {
+    const DAMAGED: StoreError = StoreError::Inconsistent("the write-ahead log is damaged");
+    if !database.try_exists()? {
+        return Ok(());
+    }
+    if newest(database)? < acknowledged {
+        return Err(StoreError::Inconsistent("the write-ahead log is missing"));
+    }
     let mut ended = false;
-    for (_, path) in logs {
+    for (_, path) in logs(database)? {
         let (complete, records) = scan(&fs::read(path)?).ok_or(DAMAGED)?;
         if ended && records > 0 {
             return Err(DAMAGED);

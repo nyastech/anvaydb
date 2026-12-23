@@ -85,12 +85,15 @@ unstamp() {
     for file in "$@"; do rm -f "${file}" "${file}.digest"; done
 }
 
-# Writes FILE.digest beside each result, unless the inputs changed meanwhile.
+# Writes FILE.digest beside each result: the inputs it came from and its own
+# checksum. A change of inputs meanwhile leaves a stamp that matches nothing.
 stamp() {
     local digest="$1" file
     shift
     if [ "$(provenance)" != "${digest}" ]; then digest="changed-while-running"; fi
-    for file in "$@"; do echo "${digest}" >"${file}.digest"; done
+    for file in "$@"; do
+        echo "${digest} $(sha256sum <"${file}" | cut -d" " -f1)" >"${file}.digest"
+    done
 }
 
 run_tests() {

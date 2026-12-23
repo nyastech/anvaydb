@@ -29,7 +29,8 @@ def main() -> int:
     digest = verify.input_digest("HEAD")
     for path in [*args.tests, *args.metrics]:
         stamp = Path(f"{path}.digest")
-        if not stamp.exists() or stamp.read_text().strip() != digest:
+        expected = f"{digest} {hashlib.sha256(path.read_bytes()).hexdigest()}"
+        if not stamp.exists() or stamp.read_text().strip() != expected:
             print(f"[ERROR] {path} was not produced by these inputs; run it again", file=sys.stderr)
             return 1
     commit = verify.git("rev-parse", "HEAD").decode().strip()
