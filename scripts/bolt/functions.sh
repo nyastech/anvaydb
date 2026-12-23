@@ -79,6 +79,12 @@ provenance() {
     python3 scripts/verify/verify.py provenance
 }
 
+# Drops old stamps and results first, so a failed run leaves neither behind.
+unstamp() {
+    local file
+    for file in "$@"; do rm -f "${file}" "${file}.digest"; done
+}
+
 # Writes FILE.digest beside each result, unless the inputs changed meanwhile.
 stamp() {
     local digest="$1" file
@@ -88,11 +94,12 @@ stamp() {
 }
 
 run_tests() {
-    local digest
+    local digest results=(target/nextest/default/tests.xml target/tmp/v02a-metrics.json)
+    unstamp "${results[@]}"
     digest="$(provenance)"
     cargo nextest run --workspace --locked --no-fail-fast
     cargo test --workspace --locked --doc
-    stamp "${digest}" target/nextest/default/tests.xml target/tmp/v02a-metrics.json
+    stamp "${digest}" "${results[@]}"
     echo "[OK] Testing completed!"
 }
 
@@ -100,6 +107,7 @@ run_tests() {
 # which counts only on an isolated runner.
 bench() {
     local digest report=target/v03a-metrics.json
+    unstamp "${report}"
     digest="$(provenance)"
     cargo build --release --locked -p anvay-api -p capture-bench
     ./target/release/capture-bench --server ./target/release/anvaydb "$@" >"${report}"
@@ -111,10 +119,11 @@ bench() {
 clean_install() {
     local cache=(--dependency-cache target)
     if [ "${CLEAN:-0}" = 1 ]; then cache=(); fi
-    local digest
+    local digest results=(target/clean-install/tests.xml target/clean-install/metrics.json)
+    unstamp "${results[@]}"
     digest="$(provenance)"
     python3 scripts/verify/clean_install.py --output target/clean-install "${cache[@]}" "$@"
-    stamp "${digest}" target/clean-install/tests.xml target/clean-install/metrics.json
+    stamp "${digest}" "${results[@]}"
 }
 
 # Blocks until every step due in this phase has PASS evidence for these inputs.

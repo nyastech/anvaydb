@@ -214,13 +214,24 @@ def check_regression(workload: dict, reports: list, results: list, baseline: str
 
 
 def accepted_baseline(base: str, step: str) -> str | None:
-    """The tested commit of the PASS evidence most recently added to base."""
+    """The tested commit of the evidence for the newest inputs accepted on base.
+
+    One merge can add results for several revisions. Only the one matching the
+    merged inputs was accepted."""
     pattern = f":(glob)verification/{step}/results/*/manifest.json"
-    log = git("log", "--diff-filter=A", "--format=", "--name-only", base, "--", pattern)
-    for path in log.decode().split():
-        manifest = json.loads(show(base, path))
+    log = git("log", "--diff-filter=A", "--format=commit %H", "--name-only", base, "--", pattern)
+    merge, passed = "", False
+    for line in filter(None, log.decode().splitlines()):
+        if line.startswith("commit "):
+            merge = line.removeprefix("commit ")
+            continue
+        manifest = json.loads(show(base, line))
         if manifest["decision"] == "PASS":
-            return manifest["commit"]
+            passed = True
+            if manifest["input_digest"] == input_digest(merge):
+                return manifest["commit"]
+    if passed:
+        raise GateError(f"{step} has published results, but none match the inputs merged with them")
     return None
 
 

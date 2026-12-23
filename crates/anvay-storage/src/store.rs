@@ -1,3 +1,4 @@
+use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -78,7 +79,11 @@ fn open_database(path: &Path, create: bool) -> Result<DB, StoreError> {
         options.set_compression_type(DBCompressionType::Lz4);
         ColumnFamilyDescriptor::new(name, options)
     });
-    Ok(DB::open_cf_descriptors(&options, path, families)?)
+    let db = DB::open_cf_descriptors(&options, path, families)?;
+    // Opening replaces a torn log. Its removal must be durable before new writes,
+    // or a later start would see records after a torn one and refuse to run.
+    File::open(path)?.sync_all()?;
+    Ok(db)
 }
 
 impl Store {

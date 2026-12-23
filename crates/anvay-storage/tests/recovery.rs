@@ -46,6 +46,11 @@ fn a_torn_final_record_does_not_stop_startup() {
     let counts = store.record_counts(login(&store, "t1").tenant()).unwrap();
     // The damaged batch is dropped whole, never in part.
     assert_eq!(counts, RecordCounts { events: 19, receipts: 19, jobs: 19, changes: 19 });
+    // Writing after that recovery must not make the next start look damaged.
+    store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
+    drop(store);
+    let store = open(dir.path());
+    assert_eq!(store.record_counts(login(&store, "t1").tenant()).unwrap().events, 20);
 }
 
 /// Where each record starts in a log smaller than one 32 KiB block.
@@ -99,4 +104,19 @@ fn a_log_spanning_many_blocks_reopens_and_still_detects_damage() {
     assert!(Store::open(dir.path(), Options::default()).is_err());
     fs::write(&path, bytes).unwrap();
     assert_eq!(open(dir.path()).record_counts(tenant).unwrap().events, 40);
+}
+
+#[test]
+fn a_torn_log_followed_by_a_newer_log_with_events_is_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, bytes) = store_with_wal(dir.path());
+    let older = path.with_file_name("000001.log");
+    fs::write(&older, &bytes[..bytes.len() - 5]).unwrap();
+    let result = Store::open(dir.path(), Options::default());
+    assert!(matches!(result, Err(StoreError::Inconsistent(_))));
+    fs::remove_file(older).unwrap();
+    // An empty newer log holds nothing that could have been acknowledged.
+    fs::write(&path, &bytes[..bytes.len() - 5]).unwrap();
+    fs::write(path.with_file_name("999999.log"), []).unwrap();
+    assert!(Store::open(dir.path(), Options::default()).is_ok());
 }

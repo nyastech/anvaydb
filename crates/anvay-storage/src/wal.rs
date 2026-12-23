@@ -32,35 +32,49 @@ fn record_end(log: &[u8], at: usize) -> Option<usize> {
     (masked == u32::from_le_bytes([c0, c1, c2, c3])).then_some(end)
 }
 
-/// True unless a valid record follows an invalid one.
-fn is_intact(log: &[u8]) -> bool {
-    let mut at = 0;
+/// Reads one log. Returns whether every record is valid, and the number of
+/// valid ones, or `None` if a valid record follows an invalid one.
+fn scan(log: &[u8]) -> Option<(bool, usize)> {
+    let (mut at, mut records) = (0, 0);
     loop {
         // A block's last few bytes are padding when no header fits in them.
         if BLOCK - at % BLOCK < HEADER {
             at = (at / BLOCK + 1) * BLOCK;
         }
         if at >= log.len() {
-            return true;
+            return Some((true, records));
         }
-        match record_end(log, at) {
-            Some(end) => at = end,
-            None => return !(at + 1..log.len()).any(|later| record_end(log, later).is_some()),
-        }
+        let Some(end) = record_end(log, at) else {
+            let resumes = (at + 1..log.len()).any(|later| record_end(log, later).is_some());
+            return (!resumes).then_some((false, records));
+        };
+        (at, records) = (end, records + 1);
     }
 }
 
-/// Refuses a database whose log was damaged anywhere before its final write.
+/// Refuses a database whose log was damaged anywhere before its final write,
+/// which may be in an earlier file than the newest one.
 pub fn check(database: &Path) -> Result<(), StoreError> {
+    const DAMAGED: StoreError = StoreError::Inconsistent("the write-ahead log is damaged");
     if !database.try_exists()? {
         return Ok(());
     }
+    let mut logs = Vec::new();
     for entry in fs::read_dir(database)? {
         let path = entry?.path();
-        let is_log = path.extension().is_some_and(|extension| extension == "log");
-        if is_log && !is_intact(&fs::read(path)?) {
-            return Err(StoreError::Inconsistent("the write-ahead log is damaged"));
+        if path.extension().is_some_and(|extension| extension == "log") {
+            let stem = path.file_stem().and_then(|stem| stem.to_str());
+            logs.push((stem.and_then(|stem| stem.parse::<u64>().ok()).ok_or(DAMAGED)?, path));
         }
+    }
+    logs.sort_unstable();
+    let mut ended = false;
+    for (_, path) in logs {
+        let (complete, records) = scan(&fs::read(path)?).ok_or(DAMAGED)?;
+        if ended && records > 0 {
+            return Err(DAMAGED);
+        }
+        ended |= !complete;
     }
     Ok(())
 }

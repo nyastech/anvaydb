@@ -208,6 +208,20 @@ class GateTest(unittest.TestCase):
         self.assertEqual(seen, [verify.accepted_baseline(published, "V1")])
         self.assertIsNotNone(seen[0])
 
+    def test_a_result_for_an_intermediate_revision_is_not_the_baseline(self):
+        self.git("switch", "-q", "-c", "work")
+        self.write("code.rs", "intermediate")
+        first = self.commit()
+        self.add_evidence()
+        self.write("code.rs", "final")
+        final = self.commit()
+        self.add_evidence()
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--squash", "work")
+        self.commit()
+        self.assertNotEqual(first, final)
+        self.assertEqual(verify.accepted_baseline("HEAD", "V1"), final)
+
     def test_provenance_needs_a_clean_checkout(self):
         self.assertEqual(verify.provenance(), verify.input_digest("HEAD"))
         self.write("code.rs", "edited")
@@ -264,6 +278,7 @@ class GateTest(unittest.TestCase):
         self.add_evidence()
         self.git("switch", "-q", "main")
         self.git("merge", "-q", "--squash", "work")
+        self.commit()
         self.write("verification/steps.toml", STEPS.format(2))
         head = self.commit()
         self.assertIn("not part of this branch", verify.check_evidence(head, self.base)[0])

@@ -9,7 +9,7 @@ in one batch with the WAL enabled and synced. The API acknowledges only after
 that batch commits. Search indexes are derived and can be rebuilt.
 
 Before RocksDB replays the WAL, startup reads it and refuses to continue if any
-valid record follows an invalid one. RocksDB alone would treat a damaged length
+valid record follows an invalid one, in the same log file or a later one. RocksDB alone would treat a damaged length
 field as a torn final write and drop every later event.
 
 Two cases still look like an ordinary crash: a WAL cut cleanly between records,

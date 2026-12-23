@@ -88,31 +88,29 @@ def main() -> int:
     args.output.mkdir(parents=True, exist_ok=True)
     # Absolute, because Cargo runs in another folder.
     args.output = args.output.resolve()
-    startups, servers, failures = [], [], []
+    startups, memory, failures = [], [], []
     kind = subprocess.check_output(["stat", "-f", "-c", "%T", args.output], text=True).strip()
     if kind in {"tmpfs", "ramfs"}:
         parser.error("--output must be on a real disk; clones and stores go there too")
     with tempfile.TemporaryDirectory(dir=args.output) as folder:
-        try:
-            for run in range(args.runs):
+        for run in range(args.runs):
+            try:
+                server, startup = install_and_restart(run, Path(folder), args.dependency_cache)
                 try:
-                    server, startup = install_and_restart(run, Path(folder), args.dependency_cache)
-                    servers.append(server)
+                    # Measured alone, before the next build can disturb it.
+                    time.sleep(IDLE_SECONDS)
+                    memory.append(rss_mib(server))
                     startups.append(startup)
-                except (subprocess.SubprocessError, OSError, ValueError, KeyError) as error:
-                    failures.append(f"run {run}: {error}")
-            time.sleep(IDLE_SECONDS)
-            memory = [rss_mib(server) for server in servers if server.poll() is None]
-        finally:
-            for server in servers:
-                server.kill()
-                server.wait()
-    if len(memory) != args.runs:
-        failures.append(f"{len(memory)} of {args.runs} servers were still running")
+                    stop(server)
+                finally:
+                    server.kill()
+                    server.wait()
+            except (subprocess.SubprocessError, OSError, ValueError, KeyError) as error:
+                failures.append(f"run {run}: {error}")
     metrics = {
         "clean_install_failures": len(failures),
         "clean_install_runs": args.runs,
-        "restarts": len(servers),
+        "restarts": len(startups),
         "reused_compiled_dependencies": int(args.dependency_cache is not None),
     }
     if startups and memory:
