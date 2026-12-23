@@ -27,6 +27,12 @@ const SCOPE: &str = "org:demo/dept:sales/agent:prospector";
 struct Args {
     #[arg(long)]
     server: PathBuf,
+    /// Also measure this earlier server, alternating with the candidate.
+    #[arg(long, requires = "baseline_commit")]
+    baseline_server: Option<PathBuf>,
+    /// The commit the baseline server was built from.
+    #[arg(long, requires = "baseline_server")]
+    baseline_commit: Option<String>,
     /// Folder for the stores under test. It must be on a real disk.
     #[arg(long, default_value = "target/bench")]
     work_dir: PathBuf,
@@ -197,9 +203,11 @@ async fn load(
     Ok((latencies, elapsed))
 }
 
-async fn measure(args: &Args, variant: Variant, run: usize) -> Result<Measurement> {
-    let dir = tempfile::tempdir_in(&args.work_dir)?;
-    let server = Server::start(&args.server, dir.path())?;
+async fn measure(
+    server: &Path, work_dir: &Path, variant: Variant, run: usize,
+) -> Result<Measurement> {
+    let dir = tempfile::tempdir_in(work_dir)?;
+    let server = Server::start(server, dir.path())?;
     let http = Client::new();
     let url = format!("{}/v1/experience?wait=captured", server.base);
     // Warm-up finishes first, so latency and throughput cover the same requests.
@@ -235,19 +243,14 @@ fn reference_metrics(results: &[Measurement], requests: usize, runs: usize) -> V
     })
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let args = Args::parse();
-    require_real_disk(&args.work_dir)?;
-    // These match verification/V03a/workload.toml when --full is set.
-    let (runs, requests, warmup, paced) =
-        if args.full { (5, 10_000, 1_000, 10_000) } else { (1, 1_000, 100, 50) };
+/// The paced reference load, then every client count and duplicate rate.
+fn sweep(full: bool, requests: usize, warmup: usize, paced: usize) -> Vec<Variant> {
     let mut variants = vec![Variant {
         clients: 16,
         writes_per_second: 5,
         duplicate_percent: 0,
         requests: paced,
-        warmup: if args.full { warmup } else { 10 },
+        warmup: if full { warmup } else { 10 },
     }];
     for clients in [1, 8, 32] {
         for duplicate_percent in [0, 50] {
@@ -261,20 +264,54 @@ async fn main() -> Result<()> {
             });
         }
     }
-    let mut results = Vec::new();
+    variants
+}
+
+/// Measures the candidate, and the baseline if there is one.
+async fn measure_all(
+    args: &Args, variants: &[Variant], runs: usize,
+) -> Result<(Vec<Measurement>, Vec<Measurement>)> {
+    let (mut results, mut baseline_results) = (Vec::new(), Vec::new());
     for run in 0..runs {
         // Reversing every other run keeps drift from favouring one variant.
-        let mut order = variants.clone();
+        let mut order = variants.to_vec();
         if run % 2 == 1 {
             order.reverse();
         }
         for variant in order {
-            results.push(measure(&args, variant, run).await?);
+            // The two servers also take turns going first.
+            if run % 2 == 1 {
+                results.push(measure(&args.server, &args.work_dir, variant, run).await?);
+            }
+            if let Some(baseline) = &args.baseline_server {
+                baseline_results.push(measure(baseline, &args.work_dir, variant, run).await?);
+            }
+            if run % 2 == 0 {
+                results.push(measure(&args.server, &args.work_dir, variant, run).await?);
+            }
         }
     }
+    Ok((results, baseline_results))
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args = Args::parse();
+    require_real_disk(&args.work_dir)?;
+    // These match verification/V03a/workload.toml when --full is set.
+    let (runs, requests, warmup, paced) =
+        if args.full { (5, 10_000, 1_000, 10_000) } else { (1, 1_000, 100, 50) };
+    let variants = sweep(args.full, requests, warmup, paced);
+    let (results, baseline_results) = measure_all(&args, &variants, runs).await?;
     let metrics = reference_metrics(&results, paced, runs);
-    let report =
-        json!({ "step": "V03a", "full": args.full, "metrics": metrics, "results": results });
+    let report = json!({
+        "step": "V03a",
+        "full": args.full,
+        "metrics": metrics,
+        "results": results,
+        "baseline_commit": args.baseline_commit,
+        "baseline_results": baseline_results,
+    });
     writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&report)?)?;
     Ok(())
 }

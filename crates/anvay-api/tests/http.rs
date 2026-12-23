@@ -177,6 +177,12 @@ fn v01a_04_demo_without_a_token_fails_and_creates_nothing() {
     let data = dir.path().join("data");
     let status = command(&data).args(["--profile", "demo"]).status().unwrap();
     assert!(!status.success());
+    for token in ["short", "0123456789abcdef 0123456789abcdef", "0123456789abcdef0123456789abcdé"]
+    {
+        let mut refused = command(&data);
+        refused.args(["--profile", "demo"]).env("ANVAY_DEMO_TOKEN", token);
+        assert!(!refused.status().unwrap().success(), "{token}");
+    }
     assert!(!data.exists());
 }
 

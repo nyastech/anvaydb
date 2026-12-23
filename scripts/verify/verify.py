@@ -19,6 +19,17 @@ RESULTS = re.compile(r"^verification/[^/]+/results/")
 REQUIRED = {"tests.xml", "metrics.json", "review.md"}
 
 
+MEASURED = (
+    "p50_ms",
+    "p95_ms",
+    "p99_ms",
+    "attempts_per_second",
+    "logical_events_per_second",
+    "wal_bytes",
+    "peak_rss_kib",
+)
+
+
 class GateError(Exception):
     pass
 
@@ -121,8 +132,10 @@ def check_sweep(workload: dict, results: list, metrics: dict) -> list[str]:
         minimum = reference["minimum_requests"] if key == paced else requests
         if variant["requests"] < minimum or variant["warmup"] < warmup:
             errors.append(f"too few requests for variant {key}")
-        for name in ("p50_ms", "p95_ms", "p99_ms", "attempts_per_second", "peak_rss_kib"):
-            if not math.isfinite(result[name]) or result[name] <= 0:
+        for name in MEASURED:
+            value = result[name]
+            # WAL bytes are null when the log rotated, which is inconclusive.
+            if value is None or not math.isfinite(value) or value <= 0:
                 errors.append(f"unusable {name} for variant {key}")
     if set(found) != {(key, run) for key in variants for run in runs} or len(found) != len(results):
         return [*errors, "raw report does not hold each variant and run exactly once"]
@@ -134,19 +147,94 @@ def check_sweep(workload: dict, results: list, metrics: dict) -> list[str]:
     return errors
 
 
-def check_raw(ref: str, folder: str, names: list[str], workload: dict, metrics: dict) -> list[str]:
+def variant_median(results: list, variant: tuple, name: str) -> float:
+    return statistics.median(
+        result[name]
+        for result in results
+        if (
+            result["variant"]["clients"],
+            result["variant"]["writes_per_second"],
+            result["variant"]["duplicate_percent"],
+        )
+        == variant
+    )
+
+
+def check_regression(workload: dict, reports: list, results: list, baseline: str) -> list[str]:
+    """Compares with paired runs of the last accepted commit. The limits are the
+    project's defaults: 10% for p95 and memory, and 5% for throughput."""
+    earlier = [
+        result
+        for report in reports
+        if report.get("baseline_commit") == baseline
+        for result in report["baseline_results"]
+    ]
+    if not earlier:
+        return [f"no paired measurements of the accepted baseline {baseline}"]
+    reference = workload["reference"]
+    paced = (reference["clients"], reference["writes_per_second"], 0)
+    medians = [
+        result["p95_ms"]
+        for result in earlier
+        if result["variant"]["writes_per_second"] == reference["writes_per_second"]
+    ]
+    summary = {
+        "reference_p95_ms": statistics.median_low(medians or [math.nan]),
+        "sweep_measurements": len(earlier),
+        "runs": workload["runs"],
+    }
+    if errors := check_sweep(workload, earlier, summary):
+        return [f"baseline: {error}" for error in errors]
+    variants = {paced} | {
+        (clients, 0, round(ratio * 100))
+        for clients in workload["clients"]
+        for ratio in workload["duplicate_ratios"]
+    }
+    for variant in sorted(variants):
+        for name, limit in (("p95_ms", 1.10), ("peak_rss_kib", 1.10)):
+            if variant_median(results, variant, name) > limit * variant_median(earlier, variant, name):
+                errors.append(f"{name} regressed for variant {variant}")
+        for name in ("attempts_per_second", "logical_events_per_second"):
+            if variant_median(results, variant, name) < 0.95 * variant_median(earlier, variant, name):
+                errors.append(f"{name} regressed for variant {variant}")
+    return errors
+
+
+def accepted_baseline(base: str, step: str) -> str | None:
+    """The tested commit of the PASS evidence most recently added to base."""
+    pattern = f":(glob)verification/{step}/results/*/manifest.json"
+    log = git("log", "--diff-filter=A", "--format=", "--name-only", base, "--", pattern)
+    for path in log.decode().split():
+        manifest = json.loads(show(base, path))
+        if manifest["decision"] == "PASS":
+            return manifest["commit"]
+    return None
+
+
+def check_raw(
+    ref: str, folder: str, names: list[str], workload: dict, metrics: dict, baseline: str | None
+) -> list[str]:
     """metrics.json must be exactly what the raw reports say."""
     combined, results = {}, []
-    for name in names:
-        report = json.loads(show(ref, f"{folder}/{name}"))
+    reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
+    for report in reports:
+        if repeated := combined.keys() & report["metrics"].keys():
+            return [f"metrics reported more than once: {', '.join(sorted(repeated))}"]
         combined |= report["metrics"]
         results += report.get("results", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
-    return check_sweep(workload, results, metrics) if "reference" in workload else []
+    if "reference" not in workload:
+        return []
+    errors = check_sweep(workload, results, metrics)
+    if baseline and not errors:
+        errors = check_regression(workload, reports, results, baseline)
+    return errors
 
 
-def check_outcomes(ref: str, step: str, folder: str, names: set[str]) -> list[str]:
+def check_outcomes(
+    ref: str, step: str, folder: str, names: set[str], baseline: str | None
+) -> list[str]:
     """The artifacts must show every case passing and every limit met."""
     try:
         required = set(re.findall(rf"\b{step}-\d\d\b", show(ref, f"verification/{step}/cases.md").decode()))
@@ -156,7 +244,7 @@ def check_outcomes(ref: str, step: str, folder: str, names: set[str]) -> list[st
         metrics = json.loads(show(ref, f"{folder}/metrics.json"))["metrics"]
         review = show(ref, f"{folder}/review.md").decode()
         raw = sorted(name for name in names if re.fullmatch(r"raw-.+\.json", name))
-        errors = check_raw(ref, folder, raw, workload, metrics)
+        errors = check_raw(ref, folder, raw, workload, metrics, baseline)
     except (GateError, ElementTree.ParseError, ValueError, KeyError, TypeError) as error:
         return [f"unusable artifacts: {error}"]
     if not required or not gates:
@@ -201,7 +289,14 @@ def check_tested_commit(
     return []
 
 
-def check_result(ref: str, folder: str, files: dict, digest: str | None, merged: bool) -> list[str]:
+def check_result(
+    ref: str,
+    folder: str,
+    files: dict,
+    digest: str | None,
+    merged: bool,
+    baseline: str | None = None,
+) -> list[str]:
     """Returns the reasons one result folder is not valid PASS evidence."""
     try:
         manifest = json.loads(show(ref, f"{folder}/manifest.json"))
@@ -228,7 +323,7 @@ def check_result(ref: str, folder: str, files: dict, digest: str | None, merged:
     for name in present & set(checksums):
         if hashlib.sha256(show(ref, f"{folder}/{name}")).hexdigest() != checksums[name]:
             errors.append(f"checksum mismatch: {name}")
-    return errors or check_outcomes(ref, folder.split("/")[1], folder, present)
+    return errors or check_outcomes(ref, folder.split("/")[1], folder, present, baseline)
 
 
 def check_new_results(ref: str, files: dict, published: dict) -> list[str]:
@@ -270,9 +365,16 @@ def check_evidence(ref: str, base: str | None = None, merged: bool = False) -> l
         wanted = digest if phase == current else None
         # Squash merges drop tested commits, so only evidence that already passed
         # the gate on the base branch may name a commit that is gone.
+        baseline = accepted_baseline(base, step) if base else None
         reasons = {
             folder: check_result(
-                ref, folder, files, wanted, merged or f"{folder}/manifest.json" in published
+                ref,
+                folder,
+                files,
+                wanted,
+                merged or f"{folder}/manifest.json" in published,
+                # Published evidence was compared when it was new.
+                None if f"{folder}/manifest.json" in published else baseline,
             )
             for folder in folders
         }

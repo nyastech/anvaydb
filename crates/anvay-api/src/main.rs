@@ -47,6 +47,12 @@ enum Profile {
     Demo,
 }
 
+/// The characters a bearer token may contain (RFC 6750). Any other token could
+/// be stored but never sent.
+const fn is_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/' | b'=')
+}
+
 fn provision_demo(store: &Store, token: &str) -> Result<(), Box<dyn Error>> {
     let principal = Principal::parse(DEMO_ACTOR)?;
     let scope = ScopePath::parse(DEMO_SCOPE)?;
@@ -75,8 +81,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         None => None,
         Some(Profile::Demo) => Some(
             demo_token
-                .filter(|token| token.len() >= MIN_TOKEN_BYTES)
-                .ok_or("the demo profile needs ANVAY_DEMO_TOKEN with at least 32 characters")?,
+                .filter(|token| token.len() >= MIN_TOKEN_BYTES && token.bytes().all(is_token_byte))
+                .ok_or("the demo profile needs ANVAY_DEMO_TOKEN with at least 32 letters, digits or -._~+/=")?,
         ),
     };
     // Bound first, so a busy address changes neither the store nor its access.

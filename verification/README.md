@@ -18,6 +18,10 @@ A parent stays open until all of its substeps pass.
 - `manifest.json`: tested commit, input digest, decision, whether performance
   was measured on an `isolated` runner, and a SHA-256 for every other file.
 
+Once a step has accepted evidence on `main`, later evidence for its sweep needs
+paired runs of that commit (`--baseline-server` and `--baseline-commit`), and at
+most 10% higher p95, 5% lower throughput and 10% higher peak memory.
+
 Timing data must come from a real disk. The benchmark and clean-install tools
 refuse in-memory folders, where a synced write costs nothing.
 

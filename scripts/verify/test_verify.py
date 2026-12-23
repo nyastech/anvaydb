@@ -18,6 +18,15 @@ ARTIFACTS = {
 }
 STEPS = 'current_phase = {}\n[[step]]\nid = "V1"\nphase = 1\n'
 
+SWEEP = {
+    "clients": [1, 8],
+    "duplicate_ratios": [0.0, 0.5],
+    "runs": 3,
+    "requests_per_variant": 100,
+    "warmup_requests": 10,
+    "reference": {"clients": 16, "writes_per_second": 5, "minimum_requests": 100},
+}
+
 
 class GateTest(unittest.TestCase):
     def setUp(self):
@@ -102,39 +111,71 @@ class GateTest(unittest.TestCase):
                 self.add_evidence(artifacts)
                 self.assertIn(reason, " ".join(verify.check_evidence("HEAD")))
 
+    def sweep(self):
+        keys = [(16, 5, 0), (1, 0, 0), (1, 0, 50), (8, 0, 0), (8, 0, 50)]
+        return [
+            {
+                "variant": {
+                    "clients": clients,
+                    "writes_per_second": rate,
+                    "duplicate_percent": duplicates,
+                    "requests": 100,
+                    "warmup": 10,
+                },
+                "run": run,
+                "p95_ms": 2.0 + run,
+            }
+            | {name: 100.0 for name in verify.MEASURED if name != "p95_ms"}
+            for run in range(3)
+            for clients, rate, duplicates in keys
+        ]
+
     def test_sweep_reports_must_be_complete_and_support_the_summary(self):
-        workload = {
-            "clients": [1, 8], "duplicate_ratios": [0.0, 0.5], "runs": 3,
-            "requests_per_variant": 100, "warmup_requests": 10,
-            "reference": {"clients": 16, "writes_per_second": 5, "minimum_requests": 100},
-        }
-
-        def results():
-            keys = [(16, 5, 0), (1, 0, 0), (1, 0, 50), (8, 0, 0), (8, 0, 50)]
-            return [
-                {
-                    "variant": {
-                        "clients": clients, "writes_per_second": rate,
-                        "duplicate_percent": duplicates, "requests": 100, "warmup": 10,
-                    },
-                    "run": run, "p50_ms": 1.0, "p95_ms": 2.0 + run, "p99_ms": 9.0,
-                    "attempts_per_second": 5.0, "peak_rss_kib": 1,
-                }
-                for run in range(3)
-                for clients, rate, duplicates in keys
-            ]
-
         metrics = {"reference_p95_ms": 3.0, "sweep_measurements": 15, "runs": 3}
-        self.assertEqual(verify.check_sweep(workload, results(), metrics), [])
-        self.assertTrue(verify.check_sweep(workload, results()[1:], metrics))
-        self.assertTrue(verify.check_sweep(workload, results() + results()[:1], metrics))
-        self.assertTrue(verify.check_sweep(workload, results(), metrics | {"reference_p95_ms": 2}))
-        short = results()
+        self.assertEqual(verify.check_sweep(SWEEP, self.sweep(), metrics), [])
+        self.assertTrue(verify.check_sweep(SWEEP, self.sweep()[1:], metrics))
+        self.assertTrue(verify.check_sweep(SWEEP, self.sweep() + self.sweep()[:1], metrics))
+        self.assertTrue(verify.check_sweep(SWEEP, self.sweep(), metrics | {"reference_p95_ms": 2}))
+        short = self.sweep()
         short[0]["variant"]["requests"] = 99
-        self.assertTrue(verify.check_sweep(workload, short, metrics))
-        broken = results()
-        broken[3]["p99_ms"] = float("nan")
-        self.assertTrue(verify.check_sweep(workload, broken, metrics))
+        self.assertTrue(verify.check_sweep(SWEEP, short, metrics))
+        for name in verify.MEASURED:
+            for value in (None, float("nan"), 0):
+                broken = self.sweep()
+                broken[3][name] = value
+                self.assertTrue(verify.check_sweep(SWEEP, broken, metrics), (name, value))
+
+    def test_regressions_against_the_accepted_baseline_block(self):
+        def check(changes=None, commit="old"):
+            reports = [{"baseline_commit": commit, "baseline_results": self.sweep()}]
+            results = [result | {n: result[n] * f for n, f in (changes or {}).items()} for result in self.sweep()]
+            return verify.check_regression(SWEEP, reports, results, "old")
+
+        self.assertEqual(check(), [])
+        self.assertEqual(check({"p95_ms": 1.09, "attempts_per_second": 0.96}), [])
+        self.assertIn("no paired", check(commit="other")[0])
+        for name, factor in (
+            ("p95_ms", 1.11),
+            ("peak_rss_kib", 1.11),
+            ("attempts_per_second", 0.94),
+            ("logical_events_per_second", 0.94),
+        ):
+            self.assertIn(f"{name} regressed", check({name: factor})[0])
+
+    def test_the_newest_accepted_evidence_is_the_baseline(self):
+        self.assertIsNone(verify.accepted_baseline("HEAD", "V1"))
+        self.add_evidence()
+        self.write("code.rs", "two")
+        newest = self.commit()
+        self.add_evidence()
+        self.write("code.rs", "three")
+        self.commit()
+        self.add_evidence(decision="FAIL")
+        self.assertEqual(verify.accepted_baseline("HEAD", "V1"), newest)
+
+    def test_a_metric_reported_twice_blocks(self):
+        self.add_evidence({"raw-other.json": '{"metrics": {"p95_ms": 50}}'})
+        self.assertIn("more than once", " ".join(verify.check_evidence("HEAD")))
 
     def test_inputs_changed_and_reverted_after_testing_block(self):
         self.add_evidence()

@@ -32,6 +32,12 @@ impl DataDir {
     /// Locks the directory, then reads its format or creates a new one.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
         let path = &std::path::absolute(path)?;
+        let file = path.join("FORMAT");
+        if file.try_exists()? {
+            // Refuses an unsupported store before the lock file is created. The
+            // format is read again below, once no other process can change it.
+            read(&file)?;
+        }
         create_durably(path)?;
         let lock =
             OpenOptions::new().create(true).truncate(false).write(true).open(path.join("LOCK"))?;
@@ -39,7 +45,6 @@ impl DataDir {
             TryLockError::WouldBlock => StoreError::Locked,
             TryLockError::Error(error) => StoreError::Io(error),
         })?;
-        let file = path.join("FORMAT");
         let format = if file.try_exists()? {
             read(&file)?
         } else if path.join("db").try_exists()? {
