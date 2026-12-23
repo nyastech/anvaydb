@@ -3,6 +3,8 @@
 mod support;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use anvay_core::{Action, Grant, Principal, ScopePath};
 use anvay_storage::{FaultPoint, Options, Store, StoreError};
@@ -280,4 +282,28 @@ async fn the_bearer_scheme_ignores_case_but_the_token_does_not() {
         let response = request.json(&body("k", "a")).send().await.unwrap();
         assert_eq!(response.status(), status, "{header}");
     }
+}
+
+#[tokio::test]
+async fn disconnected_readiness_clients_do_not_add_probes() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Store::open(dir.path(), Options::default()).unwrap());
+    let probes = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&probes);
+    let hook = move |point| {
+        if point == FaultPoint::BeforeCommit {
+            counter.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        Ok(())
+    };
+    let options = Options { fault: Some(Box::new(hook)) };
+    let base = serve(Store::open(dir.path(), options).unwrap()).await;
+    let url = format!("{base}/v1/admin/ready");
+    let impatient = Client::builder().timeout(Duration::from_millis(40)).build().unwrap();
+    for _ in 0..5 {
+        assert!(impatient.get(&url).send().await.is_err());
+    }
+    assert_eq!(reqwest::get(&url).await.unwrap().status(), 200);
+    assert_eq!(probes.load(Ordering::SeqCst), 1);
 }

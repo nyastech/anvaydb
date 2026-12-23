@@ -13,6 +13,7 @@ import verify
 ARTIFACTS = {
     "tests.xml": '<testsuites><testcase name="x::v1_01_02_ok"/></testsuites>',
     "metrics.json": '{"metrics": {"p95_ms": 5}}',
+    "raw-metrics.json": '{"metrics": {"p95_ms": 5}}',
     "review.md": "Reviewed.\nDecision: PASS\n",
 }
 STEPS = 'current_phase = {}\n[[step]]\nid = "V1"\nphase = 1\n'
@@ -50,6 +51,9 @@ class GateTest(unittest.TestCase):
         commit = self.git("rev-parse", "HEAD")
         folder = f"verification/V1/results/{commit}"
         contents = ARTIFACTS | (artifacts or {})
+        # Raw reports agree with the summary unless a test says otherwise.
+        if "metrics.json" in contents and "raw-metrics.json" not in (artifacts or {}):
+            contents["raw-metrics.json"] = contents["metrics.json"]
         for name, text in contents.items():
             self.write(f"{folder}/{name}", text)
         manifest = {
@@ -90,12 +94,47 @@ class GateTest(unittest.TestCase):
             ({"metrics.json": '{"metrics": {}}'}, "limit not met"),
             ({"metrics.json": '{"metrics": {"p95_ms": -Infinity}}'}, "limit not met"),
             ({"metrics.json": '{"metrics": {"p95_ms": -1e999}}'}, "limit not met"),
+            ({"raw-metrics.json": '{"metrics": {"p95_ms": 9}}'}, "match the raw reports"),
             ({"review.md": "Decision: FAIL"}, "no PASS decision"),
         ):
             with self.subTest(reason, artifacts=artifacts):
                 self.git("reset", "-q", "--hard", self.base)
                 self.add_evidence(artifacts)
                 self.assertIn(reason, " ".join(verify.check_evidence("HEAD")))
+
+    def test_sweep_reports_must_be_complete_and_support_the_summary(self):
+        workload = {
+            "clients": [1, 8], "duplicate_ratios": [0.0, 0.5], "runs": 3,
+            "requests_per_variant": 100, "warmup_requests": 10,
+            "reference": {"clients": 16, "writes_per_second": 5, "minimum_requests": 100},
+        }
+
+        def results():
+            keys = [(16, 5, 0), (1, 0, 0), (1, 0, 50), (8, 0, 0), (8, 0, 50)]
+            return [
+                {
+                    "variant": {
+                        "clients": clients, "writes_per_second": rate,
+                        "duplicate_percent": duplicates, "requests": 100, "warmup": 10,
+                    },
+                    "run": run, "p50_ms": 1.0, "p95_ms": 2.0 + run, "p99_ms": 9.0,
+                    "attempts_per_second": 5.0, "peak_rss_kib": 1,
+                }
+                for run in range(3)
+                for clients, rate, duplicates in keys
+            ]
+
+        metrics = {"reference_p95_ms": 3.0, "sweep_measurements": 15, "runs": 3}
+        self.assertEqual(verify.check_sweep(workload, results(), metrics), [])
+        self.assertTrue(verify.check_sweep(workload, results()[1:], metrics))
+        self.assertTrue(verify.check_sweep(workload, results() + results()[:1], metrics))
+        self.assertTrue(verify.check_sweep(workload, results(), metrics | {"reference_p95_ms": 2}))
+        short = results()
+        short[0]["variant"]["requests"] = 99
+        self.assertTrue(verify.check_sweep(workload, short, metrics))
+        broken = results()
+        broken[3]["p99_ms"] = float("nan")
+        self.assertTrue(verify.check_sweep(workload, broken, metrics))
 
     def test_inputs_changed_and_reverted_after_testing_block(self):
         self.add_evidence()
@@ -185,7 +224,7 @@ class GateTest(unittest.TestCase):
         self.write(f"{folder}/review.md", "edited")
         self.assertIn("changed or removed", verify.check_history(published, self.commit())[0])
         self.git("rm", "-q", "-r", folder)
-        self.assertEqual(len(verify.check_history(published, self.commit())), 4)
+        self.assertEqual(len(verify.check_history(published, self.commit())), len(ARTIFACTS) + 1)
 
     def test_files_cannot_be_added_to_published_evidence(self):
         folder = self.add_evidence()

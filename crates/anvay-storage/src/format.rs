@@ -31,7 +31,8 @@ pub struct DataDir {
 impl DataDir {
     /// Locks the directory, then reads its format or creates a new one.
     pub fn open(path: &Path) -> Result<Self, StoreError> {
-        fs::create_dir_all(path)?;
+        let path = &std::path::absolute(path)?;
+        create_durably(path)?;
         let lock =
             OpenOptions::new().create(true).truncate(false).write(true).open(path.join("LOCK"))?;
         lock.try_lock().map_err(|error| match error {
@@ -49,6 +50,12 @@ impl DataDir {
             write(path, format)?;
             format
         };
+        if !format.initialized
+            && let Some(parent) = path.parent()
+        {
+            // An earlier start may have crashed before syncing the new folder.
+            sync(parent)?;
+        }
         Ok(Self { path: path.to_owned(), format, _lock: lock })
     }
 
@@ -87,6 +94,18 @@ fn write(directory: &Path, format: Format) -> Result<(), StoreError> {
     file.write_all(&serde_json::to_vec(&format).map_err(|_| StoreError::Corrupt)?)?;
     file.sync_all()?;
     fs::rename(temporary, directory.join("FORMAT"))?;
-    File::open(directory)?.sync_all()?;
-    Ok(())
+    sync(directory)
+}
+
+fn sync(directory: &Path) -> Result<(), StoreError> {
+    Ok(File::open(directory)?.sync_all()?)
+}
+
+/// Creates missing folders and syncs each one's parent. Without that, a power
+/// loss could remove a new folder along with everything synced inside it.
+fn create_durably(path: &Path) -> Result<(), StoreError> {
+    // Counted before they are created, while they can still be told apart.
+    let missing = path.ancestors().take_while(|folder| !folder.exists()).count();
+    fs::create_dir_all(path)?;
+    path.ancestors().take(missing).filter_map(Path::parent).try_for_each(sync)
 }

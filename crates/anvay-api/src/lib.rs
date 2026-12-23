@@ -27,7 +27,7 @@ const MAX_STORAGE_CALLS: usize = 64;
 struct AppState {
     store: Arc<Store>,
     storage_calls: Arc<Semaphore>,
-    readiness: Arc<Readiness>,
+    readiness: Readiness,
 }
 
 impl AppState {
@@ -55,7 +55,7 @@ pub fn router(store: Arc<Store>) -> Router {
     let state = AppState {
         store,
         storage_calls: Arc::new(Semaphore::new(MAX_STORAGE_CALLS)),
-        readiness: Arc::default(),
+        readiness: Readiness::default(),
     };
     Router::new()
         .route("/v1/admin/ready", get(ready::ready))

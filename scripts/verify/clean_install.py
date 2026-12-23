@@ -23,13 +23,15 @@ IDLE_SECONDS = 30
 def install(clone: Path, cache: str | None) -> Path:
     root = subprocess.check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
     subprocess.run(["git", "clone", "-q", "--no-local", root, str(clone)], check=True)
-    env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
-    if cache:
-        env["CARGO_TARGET_DIR"] = str(Path(cache).resolve())
+    # Wrappers such as sccache would reuse compiled code without saying so.
+    ignored = ("_API_KEY", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")
+    env = {k: v for k, v in os.environ.items() if not k.endswith(ignored)}
+    # Explicit, so a shared target folder on this machine is never picked up.
+    target = Path(cache).resolve() if cache else clone / "target"
     subprocess.run(["cargo", "fetch", "-q", "--locked"], cwd=clone, env=env, check=True)
-    build = ["cargo", "build", "-q", "--release", "--locked", "--offline"]
+    build = ["cargo", "build", "-q", "--release", "--locked", "--offline", "--target-dir", target]
     subprocess.run(build, cwd=clone, env=env, check=True)
-    return Path(env.get("CARGO_TARGET_DIR", clone / "target")) / "release/anvaydb"
+    return target / "release/anvaydb"
 
 
 def start(binary: Path, data: Path) -> tuple[subprocess.Popen, float]:

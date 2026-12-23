@@ -304,6 +304,14 @@ fn an_interrupted_first_start_can_finish() {
 }
 
 #[test]
+fn a_nested_data_directory_is_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let nested = dir.path().join("a/b/c");
+    let id = open(&nested).store_id();
+    assert_eq!(open(&nested).store_id(), id);
+}
+
+#[test]
 fn concurrent_first_starts_agree_on_one_store() {
     let dir = tempfile::tempdir().unwrap();
     let barrier = Barrier::new(8);

@@ -8,6 +8,7 @@ import hashlib
 import json
 import math
 import re
+import statistics
 import subprocess
 import sys
 import tomllib
@@ -102,17 +103,62 @@ def covered_cases(step: str, junit: bytes) -> set[str]:
     return cases
 
 
-def check_outcomes(ref: str, step: str, folder: str) -> list[str]:
+def check_sweep(workload: dict, results: list, metrics: dict) -> list[str]:
+    """Every run of every variant must be there and support the summary."""
+    reference, runs = workload["reference"], range(workload["runs"])
+    requests, warmup = workload["requests_per_variant"], workload["warmup_requests"]
+    paced = (reference["clients"], reference["writes_per_second"], 0)
+    variants = [paced] + [
+        (clients, 0, round(ratio * 100))
+        for clients in workload["clients"]
+        for ratio in workload["duplicate_ratios"]
+    ]
+    found, errors = {}, []
+    for result in results:
+        variant = result["variant"]
+        key = (variant["clients"], variant["writes_per_second"], variant["duplicate_percent"])
+        found.setdefault((key, result["run"]), []).append(result)
+        minimum = reference["minimum_requests"] if key == paced else requests
+        if variant["requests"] < minimum or variant["warmup"] < warmup:
+            errors.append(f"too few requests for variant {key}")
+        for name in ("p50_ms", "p95_ms", "p99_ms", "attempts_per_second", "peak_rss_kib"):
+            if not math.isfinite(result[name]) or result[name] <= 0:
+                errors.append(f"unusable {name} for variant {key}")
+    if set(found) != {(key, run) for key in variants for run in runs} or len(found) != len(results):
+        return [*errors, "raw report does not hold each variant and run exactly once"]
+    median = statistics.median_low([found[paced, run][0]["p95_ms"] for run in runs])
+    if not math.isclose(median, metrics["reference_p95_ms"], rel_tol=1e-9):
+        errors.append("reference_p95_ms does not match the raw report")
+    if metrics["sweep_measurements"] != len(results) or metrics["runs"] != len(runs):
+        errors.append("run counts do not match the raw report")
+    return errors
+
+
+def check_raw(ref: str, folder: str, names: list[str], workload: dict, metrics: dict) -> list[str]:
+    """metrics.json must be exactly what the raw reports say."""
+    combined, results = {}, []
+    for name in names:
+        report = json.loads(show(ref, f"{folder}/{name}"))
+        combined |= report["metrics"]
+        results += report.get("results", [])
+    if not names or combined != metrics:
+        return ["metrics.json does not match the raw reports"]
+    return check_sweep(workload, results, metrics) if "reference" in workload else []
+
+
+def check_outcomes(ref: str, step: str, folder: str, names: set[str]) -> list[str]:
     """The artifacts must show every case passing and every limit met."""
     try:
         required = set(re.findall(rf"\b{step}-\d\d\b", show(ref, f"verification/{step}/cases.md").decode()))
-        gates = tomllib.loads(show(ref, f"verification/{step}/workload.toml").decode())["gate"]
+        workload = tomllib.loads(show(ref, f"verification/{step}/workload.toml").decode())
+        gates = workload["gate"]
         covered = covered_cases(step, show(ref, f"{folder}/tests.xml"))
         metrics = json.loads(show(ref, f"{folder}/metrics.json"))["metrics"]
         review = show(ref, f"{folder}/review.md").decode()
+        raw = sorted(name for name in names if re.fullmatch(r"raw-.+\.json", name))
+        errors = check_raw(ref, folder, raw, workload, metrics)
     except (GateError, ElementTree.ParseError, ValueError, KeyError, TypeError) as error:
         return [f"unusable artifacts: {error}"]
-    errors = []
     if not required or not gates:
         errors.append("step defines no cases or no limits")
     if missing := required - covered:
@@ -182,7 +228,7 @@ def check_result(ref: str, folder: str, files: dict, digest: str | None, merged:
     for name in present & set(checksums):
         if hashlib.sha256(show(ref, f"{folder}/{name}")).hexdigest() != checksums[name]:
             errors.append(f"checksum mismatch: {name}")
-    return errors or check_outcomes(ref, folder.split("/")[1], folder)
+    return errors or check_outcomes(ref, folder.split("/")[1], folder, present)
 
 
 def check_new_results(ref: str, files: dict, published: dict) -> list[str]:
