@@ -13,6 +13,7 @@ use crate::StoreError;
 
 const BLOCK: usize = 32 * 1024;
 const HEADER: usize = 7;
+const MISSING: StoreError = StoreError::Inconsistent("the write-ahead log is missing");
 const FIRST: u8 = 2;
 const MIDDLE: u8 = 3;
 const LAST: u8 = 4;
@@ -76,9 +77,37 @@ fn logs(database: &Path) -> Result<Vec<(u64, PathBuf)>, StoreError> {
     Ok(logs)
 }
 
-/// The number of the log that receives writes, or zero without one.
-pub fn newest(database: &Path) -> Result<u64, StoreError> {
-    Ok(logs(database)?.last().map_or(0, |(number, _)| *number))
+/// The log that receives writes.
+pub struct LiveLog {
+    pub number: u64,
+    path: PathBuf,
+    length: u64,
+}
+
+impl LiveLog {
+    /// Finds the newest log. Call it once the database is open.
+    pub fn find(database: &Path) -> Result<Self, StoreError> {
+        let (number, path) = logs(database)?.pop().ok_or(MISSING)?;
+        let length = fs::metadata(&path)?.len();
+        Ok(Self { number, path, length })
+    }
+
+    /// Confirms that the latest write is in a log that still exists. Writes to
+    /// a deleted file succeed, but would be gone after a restart. The folder is
+    /// listed only when `RocksDB` has moved to a new log.
+    pub fn follow(&mut self, database: &Path) -> Result<(), StoreError> {
+        let length = fs::metadata(&self.path).map_or(0, |metadata| metadata.len());
+        if length > self.length {
+            self.length = length;
+            return Ok(());
+        }
+        let newest = Self::find(database)?;
+        if newest.number <= self.number {
+            return Err(MISSING);
+        }
+        *self = newest;
+        Ok(())
+    }
 }
 
 /// Refuses a database whose log was damaged anywhere before its final write,
@@ -89,11 +118,12 @@ pub fn check(database: &Path, acknowledged: u64) -> Result<(), StoreError> {
     if !database.try_exists()? {
         return Ok(());
     }
-    if newest(database)? < acknowledged {
-        return Err(StoreError::Inconsistent("the write-ahead log is missing"));
+    let logs = logs(database)?;
+    if logs.last().map_or(0, |(number, _)| *number) < acknowledged {
+        return Err(MISSING);
     }
     let mut ended = false;
-    for (_, path) in logs(database)? {
+    for (_, path) in logs {
         let (complete, records) = scan(&fs::read(path)?).ok_or(DAMAGED)?;
         if ended && records > 0 {
             return Err(DAMAGED);

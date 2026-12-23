@@ -8,11 +8,12 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{StoreError, wal};
+use crate::StoreError;
+use crate::wal::LiveLog;
 
 pub const FORMAT_VERSION: u32 = 1;
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Format {
     pub version: u32,
     pub store_id: Uuid,
@@ -79,13 +80,20 @@ impl DataDir {
         self.path.join("db")
     }
 
-    /// Records that the database exists, so it is never created again, and which
-    /// log holds its newest write. Call it before acknowledging a write. It only
-    /// writes when `RocksDB` has started a new log.
-    pub fn record_write(&mut self) -> Result<(), StoreError> {
-        let newest_log = wal::newest(&self.database())?;
-        if !self.format.initialized || self.format.newest_log != newest_log {
-            let format = Format { initialized: true, newest_log, ..self.format };
+    /// Records that the database exists and must never be created again.
+    pub fn mark_initialized(&mut self) -> Result<(), StoreError> {
+        self.update(Format { initialized: true, ..self.format })
+    }
+
+    /// Records which log holds the write just made. Call it before
+    /// acknowledging the write.
+    pub fn record_write(&mut self, log: &mut LiveLog) -> Result<(), StoreError> {
+        log.follow(&self.database())?;
+        self.update(Format { newest_log: log.number, ..self.format })
+    }
+
+    fn update(&mut self, format: Format) -> Result<(), StoreError> {
+        if format != self.format {
             write(&self.path, format)?;
             self.format = format;
         }

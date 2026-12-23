@@ -27,6 +27,11 @@ fn store_with_wal(dir: &Path) -> (std::path::PathBuf, Vec<u8>) {
     (path, bytes)
 }
 
+fn newest_log(dir: &Path) -> std::path::PathBuf {
+    let files = fs::read_dir(dir.join("db")).unwrap().map(|entry| entry.unwrap().path());
+    files.filter(|path| path.extension().is_some_and(|e| e == "log")).max().unwrap()
+}
+
 /// Reopens the store and adds events, then returns the live WAL's path and content.
 fn store_with_more(dir: &Path, count: usize, size: usize) -> (std::path::PathBuf, Vec<u8>) {
     let store = open(dir);
@@ -37,9 +42,7 @@ fn store_with_more(dir: &Path, count: usize, size: usize) -> (std::path::PathBuf
         store.capture(&login(&store, "t1"), &request, || NOW).unwrap();
     }
     drop(store);
-    let files = fs::read_dir(dir.join("db")).unwrap().map(|entry| entry.unwrap().path());
-    let logs = files.filter(|path| path.extension().is_some_and(|extension| extension == "log"));
-    let path = logs.max().unwrap();
+    let path = newest_log(dir);
     let bytes = fs::read(&path).unwrap();
     (path, bytes)
 }
@@ -178,4 +181,33 @@ fn the_required_log_moves_on_when_the_database_starts_a_new_one() {
     fs::write(live, bytes).unwrap();
     let store = open(dir.path());
     assert_eq!(store.record_counts(login(&store, "t1").tenant()).unwrap().events, 100);
+}
+
+#[test]
+fn a_log_deleted_while_running_stops_writes_and_the_next_start() {
+    // Deleted after a write, then before the first write of a session.
+    for write_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(dir.path());
+        tenant_with_access(&store, "t1");
+        let capture = |store: &Store, key: &str| {
+            let request = CaptureRequest { idempotency_key: Some(key.to_owned()), ..request("a") };
+            store.capture(&login(store, "t1"), &request, || NOW)
+        };
+        capture(&store, "k1").unwrap();
+        drop(store);
+        let store = open(dir.path());
+        if write_first {
+            capture(&store, "k2").unwrap();
+        }
+        let live = newest_log(dir.path());
+        // An older log must not be mistaken for the one just written.
+        fs::write(live.with_file_name("000001.log"), []).unwrap();
+        fs::remove_file(live).unwrap();
+        assert!(matches!(capture(&store, "k3"), Err(StoreError::Inconsistent(_))));
+        assert!(matches!(capture(&store, "k4"), Err(StoreError::WritesDisabled)));
+        drop(store);
+        let reopened = Store::open(dir.path(), Options::default());
+        assert!(matches!(reopened, Err(StoreError::Inconsistent(_))), "{write_first}");
+    }
 }

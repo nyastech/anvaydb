@@ -252,7 +252,7 @@ async fn load(
 }
 
 async fn measure(
-    server: &Path, work_dir: &Path, variant: Variant, run: usize,
+    server: &Path, work_dir: &Path, variant: Variant, run: usize, candidate: bool,
 ) -> Result<Measurement> {
     let dir = tempfile::tempdir_in(work_dir)?;
     let server = Server::start(server, dir.path())?;
@@ -280,7 +280,10 @@ async fn measure(
         wal_bytes: wal_growth(&wal_before, &wal_files(dir.path())?),
     };
     drop(server); // SIGKILL, so nothing is flushed on the way out.
-    check_stored(dir.path(), &acknowledged)?;
+    // A baseline was checked when it was accepted, and its format may be older.
+    if candidate {
+        check_stored(dir.path(), &acknowledged)?;
+    }
     Ok(measurement)
 }
 
@@ -335,13 +338,14 @@ async fn measure_all(
         for variant in order {
             // The two servers also take turns going first.
             if run % 2 == 1 {
-                results.push(measure(&args.server, &args.work_dir, variant, run).await?);
+                results.push(measure(&args.server, &args.work_dir, variant, run, true).await?);
             }
             if let Some(baseline) = &args.baseline_server {
-                baseline_results.push(measure(baseline, &args.work_dir, variant, run).await?);
+                baseline_results
+                    .push(measure(baseline, &args.work_dir, variant, run, false).await?);
             }
             if run % 2 == 0 {
-                results.push(measure(&args.server, &args.work_dir, variant, run).await?);
+                results.push(measure(&args.server, &args.work_dir, variant, run, true).await?);
             }
         }
     }

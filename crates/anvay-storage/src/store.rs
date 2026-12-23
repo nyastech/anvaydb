@@ -14,6 +14,7 @@ use uuid::Uuid;
 use crate::format::{DataDir, Format};
 use crate::keys::{CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, Key, Kind, META, STORE_ID};
 use crate::records::{decode, encode};
+use crate::wal::LiveLog;
 use crate::{StoreError, wal};
 
 /// Where a test can interrupt a commit.
@@ -41,10 +42,22 @@ pub struct RecordCounts {
     pub changes: usize,
 }
 
+/// The files outside `RocksDB` that must agree with it.
+struct Files {
+    directory: DataDir,
+    log: LiveLog,
+}
+
+impl Files {
+    fn record_write(&mut self) -> Result<(), StoreError> {
+        self.directory.record_write(&mut self.log)
+    }
+}
+
 pub struct Store {
     // Dropped in this order: the database closes before the lock is released.
     db: DB,
-    data_dir: Mutex<DataDir>,
+    files: Mutex<Files>,
     id: Uuid,
     coordinator: Mutex<()>,
     writable: AtomicBool,
@@ -96,6 +109,7 @@ impl Store {
         let mut directory = DataDir::open(data_dir)?;
         let format = directory.format();
         let db = open_database(&directory.database(), format)?;
+        let mut log = LiveLog::find(&directory.database())?;
         let identity = db.get_cf(family(&db, META)?, STORE_ID)?;
         match identity.map(|bytes| decode::<Uuid>(&bytes)).transpose()? {
             Some(id) if id == format.store_id => {}
@@ -108,14 +122,13 @@ impl Store {
             None => {
                 let record = encode(&format.store_id)?;
                 db.put_cf_opt(family(&db, META)?, STORE_ID, record, &durable())?;
+                directory.record_write(&mut log)?;
             }
         }
-        if !format.initialized {
-            directory.record_write()?;
-        }
+        directory.mark_initialized()?;
         Ok(Self {
             db,
-            data_dir: Mutex::new(directory),
+            files: Mutex::new(Files { directory, log }),
             id: format.store_id,
             coordinator: Mutex::new(()),
             writable: AtomicBool::new(true),
@@ -163,7 +176,7 @@ impl Store {
         let result = self
             .reach(FaultPoint::BeforeCommit)
             .and_then(|()| self.db.write_opt(batch, &durable()).map_err(StoreError::from))
-            .and_then(|()| self.data_dir().record_write())
+            .and_then(|()| self.record_write())
             .and_then(|()| self.reach(FaultPoint::AfterCommit));
         if result.is_err() {
             self.writable.store(false, Ordering::Release);
@@ -171,9 +184,9 @@ impl Store {
         result
     }
 
-    fn data_dir(&self) -> MutexGuard<'_, DataDir> {
-        // Only changed after its file is, so a panic leaves nothing torn.
-        self.data_dir.lock().unwrap_or_else(PoisonError::into_inner)
+    fn record_write(&self) -> Result<(), StoreError> {
+        // Only changed after the disk is, so a panicked holder leaves nothing torn.
+        self.files.lock().unwrap_or_else(PoisonError::into_inner).record_write()
     }
 
     fn reach(&self, point: FaultPoint) -> Result<(), StoreError> {
