@@ -118,32 +118,51 @@ impl Store {
         let _guard = self.begin()?;
         let existing: Option<Credential> = self.get(ACCESS, &key)?;
         if existing.as_ref().is_some_and(|c| {
-            c.tenant != tenant || c.principal != *principal || c.revoked || c.expires_at.is_some()
+            c.tenant != tenant || c.principal != *principal || c.expires_at.is_some()
         }) {
             return Err(StoreError::Denied);
         }
         let mut batch = WriteBatch::default();
-        let credentials: Vec<Row<Credential>> =
-            self.scan(ACCESS, &Key::global(Kind::Credential).into_bytes())?;
-        for (other, mut record) in credentials {
-            if *other != *key && record.tenant == tenant && !record.revoked {
-                record.revoked = true;
-                self.put(&mut batch, ACCESS, &other, &record)?;
-            }
-        }
+        self.revoke_others(&mut batch, tenant, Some(&key))?;
         for grant in grants {
             let key = grant_key(tenant, &grant.principal, &grant.scope, grant.action);
             if self.get::<Grant>(ACCESS, &key)?.as_ref() != Some(grant) {
                 self.put(&mut batch, ACCESS, &key, grant)?;
             }
         }
-        if existing.is_none() {
+        if existing.is_none_or(|credential| credential.revoked) {
             let principal = principal.clone();
             let record = Credential { tenant, principal, expires_at: None, revoked: false };
             self.put(&mut batch, ACCESS, &key, &record)?;
             self.put(&mut batch, ACCESS, &Key::tenant(Kind::Tenant, tenant).into_bytes(), &true)?;
         }
         if batch.is_empty() { Ok(()) } else { self.commit_access(batch) }
+    }
+
+    /// Revokes every credential of a tenant. Writes nothing if none are live.
+    ///
+    /// # Errors
+    /// Fails if the change is not durable.
+    pub fn revoke_credentials(&self, tenant: Uuid) -> Result<(), StoreError> {
+        let _guard = self.begin()?;
+        let mut batch = WriteBatch::default();
+        self.revoke_others(&mut batch, tenant, None)?;
+        if batch.is_empty() { Ok(()) } else { self.commit_access(batch) }
+    }
+
+    /// The caller must hold the coordinator lock.
+    fn revoke_others(
+        &self, batch: &mut WriteBatch, tenant: Uuid, keep: Option<&[u8]>,
+    ) -> Result<(), StoreError> {
+        let credentials: Vec<Row<Credential>> =
+            self.scan(ACCESS, &Key::global(Kind::Credential).into_bytes())?;
+        for (key, mut record) in credentials {
+            if keep != Some(&*key) && record.tenant == tenant && !record.revoked {
+                record.revoked = true;
+                self.put(batch, ACCESS, &key, &record)?;
+            }
+        }
+        Ok(())
     }
 
     /// # Errors

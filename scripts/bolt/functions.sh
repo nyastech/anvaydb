@@ -89,7 +89,7 @@ bench() {
 
 # Blocks until every step due in this phase has PASS evidence for these inputs.
 verify() {
-    python3 scripts/verify/verify.py evidence "$@"
+    python3 scripts/verify/verify.py evidence --base origin/main "$@"
 }
 
 all() {

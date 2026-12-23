@@ -99,6 +99,18 @@ class GateTest(unittest.TestCase):
                 self.assertIn(reason, verify.check_evidence("HEAD")[0])
                 folder = moved
 
+    def test_only_published_evidence_may_name_a_missing_commit(self):
+        self.git("switch", "-q", "-c", "work")
+        self.write("code.rs", "two")
+        self.commit()
+        self.add_evidence()
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--squash", "work")
+        self.write("verification/steps.toml", STEPS.format(2))
+        head = self.commit()
+        self.assertIn("not part of this branch", verify.check_evidence(head, self.base)[0])
+        self.assertEqual(verify.check_evidence(head, base=head), [])
+
     def test_failed_shared_or_incomplete_evidence_blocks(self):
         for changes in ({"decision": "FAIL"}, {"performance": "shared"}, {"files": {}}):
             with self.subTest(changes):

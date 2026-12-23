@@ -55,6 +55,13 @@ fn v03a_08_empty_content_and_bad_limits_are_rejected() {
 }
 
 #[test]
+fn json_nesting_is_limited_so_stored_events_can_be_read() {
+    let nested = |depth| json_request(&format!("{}1{}", "[".repeat(depth), "]".repeat(depth)));
+    assert!(nested(64).validate().is_ok());
+    assert!(nested(65).validate().is_err());
+}
+
+#[test]
 fn v03a_08_unknown_modality_and_mixed_formats_do_not_parse() {
     assert!(serde_json::from_value::<Modality>(json!("telepathy")).is_err());
     let both = json!({"kind": "text", "text": "a", "data": {}});
@@ -69,6 +76,9 @@ fn v03a_08_times_must_be_rfc3339() {
     for raw in ["9999-12-31T23:59:59-01:00", "0000-01-01T00:00:00+01:00"] {
         assert!(Timestamp::parse_rfc3339(raw).is_err(), "{raw}");
     }
+    assert!(Timestamp::parse_rfc3339("2026-12-23T06:00:00.0000001Z").is_err());
+    let micros = Timestamp::parse_rfc3339("2026-12-23T06:00:00.000001Z").unwrap();
+    assert_eq!(micros.to_rfc3339().unwrap(), "2026-12-23T06:00:00.000001Z");
     let shifted = Timestamp::parse_rfc3339("2026-12-23T11:30:00+05:30").unwrap();
     assert_eq!(shifted.to_rfc3339().unwrap(), "2026-12-23T06:00:00Z");
 }

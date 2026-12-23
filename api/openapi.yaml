@@ -97,13 +97,13 @@ components:
         - type: object
           additionalProperties: false
           required: [kind, data]
-          properties: { kind: { const: json }, data: { description: Any non-empty JSON value } }
+          properties: { kind: { const: json }, data: { description: Any non-empty JSON value nesting at most 64 levels. Numbers that a 64-bit integer or double cannot hold exactly are refused. } }
     Context:
       type: object
       additionalProperties: false
       required: [observed_at]
       properties:
-        observed_at: { type: string, format: date-time }
+        observed_at: { type: string, format: date-time, description: At most microsecond precision }
         labels: { type: array, maxItems: 16, items: { type: string, minLength: 1 } }
     Modality: { enum: [observation, feedback] }
     Scope: { type: string, maxLength: 512, examples: ["org:demo/dept:sales/agent:prospector"] }

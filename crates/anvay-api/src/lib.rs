@@ -3,6 +3,7 @@
 mod auth;
 mod error;
 mod events;
+mod numbers;
 mod ready;
 
 use std::sync::Arc;

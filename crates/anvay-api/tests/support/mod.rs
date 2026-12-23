@@ -26,6 +26,10 @@ impl Server {
     pub fn start(dir: &Path) -> Self {
         let mut command = command(dir);
         command.args(["--profile", "demo"]).env("ANVAY_DEMO_TOKEN", TOKEN);
+        Self::spawn(command)
+    }
+
+    pub fn spawn(mut command: Command) -> Self {
         let mut child = command.spawn().unwrap();
         let mut line = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();

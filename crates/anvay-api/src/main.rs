@@ -80,8 +80,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
         ),
     };
     let store = Store::open(&data_dir, Options::default())?;
-    if let Some(token) = demo_token {
-        provision_demo(&store, &token)?;
+    match demo_token {
+        Some(token) => provision_demo(&store, &token)?,
+        // An earlier demo run must not leave its access behind.
+        None => store.revoke_credentials(DEMO_TENANT)?,
     }
     let listener = TcpListener::bind(listen).await?;
     writeln!(std::io::stdout(), "listening on http://{}", listener.local_addr()?)?;

@@ -4,6 +4,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{InvalidInput, ScopePath, Timestamp};
 
+/// Well under the decoder's limit of 128, which also counts the record around it.
+const MAX_JSON_DEPTH: usize = 64;
 const MAX_KEY_BYTES: usize = 256;
 const MAX_LABELS: usize = 16;
 const MAX_LABEL_BYTES: usize = 480;
@@ -38,6 +40,14 @@ pub struct CaptureRequest {
     pub idempotency_key: Option<String>,
 }
 
+fn fits_depth(value: &Value, limit: usize) -> bool {
+    match value {
+        Value::Array(items) => limit > 0 && items.iter().all(|item| fits_depth(item, limit - 1)),
+        Value::Object(map) => limit > 0 && map.values().all(|item| fits_depth(item, limit - 1)),
+        _ => true,
+    }
+}
+
 impl CaptureRequest {
     /// # Errors
     /// Returns the first field that breaks a limit.
@@ -52,6 +62,11 @@ impl CaptureRequest {
                 Value::Bool(_) | Value::Number(_) => false,
             },
         };
+        if let Content::Json { data } = &self.content
+            && !fits_depth(data, MAX_JSON_DEPTH)
+        {
+            return Err(InvalidInput::new("content.data", "must nest at most 64 levels"));
+        }
         if empty {
             return Err(InvalidInput::new("content", "must not be empty"));
         }

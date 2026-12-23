@@ -109,8 +109,7 @@ def check_result(ref: str, folder: str, files: dict, digest: str | None, merged:
         errors.append(f"decision is {decision}")
     if digest is not None and recorded != digest:
         errors.append("evidence is for different inputs")
-    # Earlier phases were merged by squash, so their commits may be gone.
-    errors += check_tested_commit(ref, tested, recorded, merged or digest is None)
+    errors += check_tested_commit(ref, tested, recorded, merged)
     if folder.rsplit("/", 1)[1] != tested:
         errors.append("folder does not match the tested commit")
     if performance != "isolated":
@@ -126,8 +125,9 @@ def check_result(ref: str, folder: str, files: dict, digest: str | None, merged:
     return errors
 
 
-def check_evidence(ref: str, merged: bool = False) -> list[str]:
+def check_evidence(ref: str, base: str | None = None, merged: bool = False) -> list[str]:
     files, errors = tree(ref), []
+    published = tree(base) if base else {}
     for path, (mode, _oid) in files.items():
         if RESULTS.match(path) and mode != "100644":
             errors.append(f"evidence must be a regular, non-executable file: {path}")
@@ -143,7 +143,14 @@ def check_evidence(ref: str, merged: bool = False) -> list[str]:
             if path.startswith(prefix)
         })
         wanted = digest if phase == current else None
-        reasons = {folder: check_result(ref, folder, files, wanted, merged) for folder in folders}
+        # Squash merges drop tested commits, so only evidence that already passed
+        # the gate on the base branch may name a commit that is gone.
+        reasons = {
+            folder: check_result(
+                ref, folder, files, wanted, merged or f"{folder}/manifest.json" in published
+            )
+            for folder in folders
+        }
         if not folders:
             errors.append(f"{step}: BLOCKED, no evidence")
         elif all(reasons.values()):
@@ -190,6 +197,7 @@ def main() -> int:
     commands.add_parser("digest").add_argument("--ref", default="HEAD")
     evidence = commands.add_parser("evidence")
     evidence.add_argument("--ref", default="HEAD")
+    evidence.add_argument("--base", help="branch whose evidence already passed the gate")
     evidence.add_argument("--merged", action="store_true", help="ref is a squash merge on main")
     gate = commands.add_parser("gate")
     gate.add_argument("--base", required=True)
@@ -203,7 +211,7 @@ def main() -> int:
             print(input_digest(args.ref))
             return 0
         if args.command == "evidence":
-            errors = check_evidence(args.ref, args.merged)
+            errors = check_evidence(args.ref, args.base, args.merged)
         else:
             head = git("rev-parse", f"{args.head}^{{commit}}").decode().strip()
             with open(args.reviews, encoding="utf-8") as handle:
@@ -211,7 +219,7 @@ def main() -> int:
             with open(args.permissions, encoding="utf-8") as handle:
                 permissions = json.load(handle)
             changed = sensitive_changes(args.base, head)
-            errors = check_history(args.base, head) + check_evidence(head)
+            errors = check_history(args.base, head) + check_evidence(head, args.base)
             errors += check_approval(changed, reviews, permissions, args.author, head)
     except (GateError, KeyError, ValueError) as error:
         errors = [f"cannot verify: {error}"]

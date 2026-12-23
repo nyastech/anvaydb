@@ -182,3 +182,38 @@ fn v01a_06_second_process_exits_while_the_first_keeps_running() {
     let _server = Server::start(dir.path());
     assert!(!command(dir.path()).status().unwrap().success());
 }
+
+#[tokio::test]
+async fn demo_access_ends_when_the_demo_profile_is_not_active() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let id = event_id(capture(&server.base, TOKEN, &body("k", "a")).await).await;
+    drop(server);
+    let server = Server::spawn(command(dir.path()));
+    let response = lookup(&server.base, TOKEN, &id).await;
+    assert_error(response, 401, "UNAUTHENTICATED").await;
+    drop(server);
+    let server = Server::start(dir.path());
+    assert_eq!(lookup(&server.base, TOKEN, &id).await.status(), 200);
+}
+
+#[tokio::test]
+async fn accepted_json_reads_back_unchanged_and_rounded_numbers_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let url = format!("{}/v1/experience", server.base);
+    let send = |data: String| {
+        let mut sent = body("k", "");
+        sent["content"] = json!({ "kind": "json", "data": "DATA" });
+        let raw = sent.to_string().replace("\"DATA\"", &data);
+        Client::new().post(&url).bearer_auth(TOKEN).body(raw).send()
+    };
+    for data in ["18446744073709551617".to_owned(), format!("{}{}", "[".repeat(65), "]".repeat(65))]
+    {
+        assert_error(send(data).await.unwrap(), 400, "INVALID_REQUEST").await;
+    }
+    let deepest = format!("{}18446744073709551615{}", "[".repeat(64), "]".repeat(64));
+    let id = event_id(send(deepest.clone()).await.unwrap()).await;
+    let stored: Value = lookup(&server.base, TOKEN, &id).await.json().await.unwrap();
+    assert_eq!(stored["content"]["data"].to_string(), deepest);
+}

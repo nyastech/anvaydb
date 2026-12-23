@@ -34,11 +34,13 @@ impl Store {
     /// reuses a key with a different payload. After a storage failure the
     /// outcome is unknown; retry with the same key once the store reopens.
     pub fn capture(
-        &self, identity: &Identity, request: &CaptureRequest, now: Timestamp,
+        &self, identity: &Identity, request: &CaptureRequest, clock: impl FnOnce() -> Timestamp,
     ) -> Result<Captured, StoreError> {
         request.validate()?;
         let fingerprint = request.fingerprint()?;
         let _guard = self.begin()?;
+        // Read after any wait for the lock, so access that expired meanwhile is denied.
+        let now = clock();
         self.check_access(identity, &request.scope, Action::Capture, now)?;
         if let Some(captured) = self.replay(identity.tenant(), request, fingerprint)? {
             return Ok(captured);

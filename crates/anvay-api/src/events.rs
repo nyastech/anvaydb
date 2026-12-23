@@ -9,9 +9,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::AppState;
 use crate::auth::{Caller, now};
 use crate::error::ApiError;
+use crate::{AppState, numbers};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -45,12 +45,15 @@ struct CaptureBody {
     idempotency_key: Option<String>,
 }
 
-fn parse(body: &[u8]) -> Result<CaptureRequest, ApiError> {
+fn parse(bytes: &[u8]) -> Result<CaptureRequest, ApiError> {
     // serde's message can quote the input, so only the position is returned.
-    let body: CaptureBody = serde_json::from_slice(body).map_err(|error| {
+    let body: CaptureBody = serde_json::from_slice(bytes).map_err(|error| {
         let (line, column) = (error.line(), error.column());
         ApiError::invalid(format!("body does not match the schema at line {line} column {column}"))
     })?;
+    if !numbers::all_exact(bytes) {
+        return Err(ApiError::invalid("a number cannot be stored exactly; send it as a string"));
+    }
     let observed_at = Timestamp::parse_rfc3339(&body.context.observed_at)
         .map_err(|error| ApiError::invalid(error.to_string()))?;
     Ok(CaptureRequest {
@@ -73,7 +76,7 @@ pub async fn capture(
         _ => ApiError::invalid("body could not be read"),
     })?;
     let request = parse(&body)?;
-    let captured = state.storage(move |store| store.capture(&identity, &request, now())).await?;
+    let captured = state.storage(move |store| store.capture(&identity, &request, now)).await?;
     let body = json!({
         "event_id": captured.event_id,
         "status": "captured",

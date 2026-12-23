@@ -3,6 +3,8 @@
 use std::path::Path;
 use std::process::Command;
 use std::sync::Barrier;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::Duration;
 use std::{env, fs, thread};
 
 use anvay_core::{
@@ -60,14 +62,14 @@ fn v03a_02_12_replay_and_lookup_survive_reopen() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let tenant = tenant_with_access(&store, "t1");
-    let first = store.capture(&login(&store, "t1"), &request("a"), NOW).unwrap();
+    let first = store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
     let before = store.event(&login(&store, "t1"), first.event_id, NOW).unwrap().unwrap();
     let id = store.store_id();
     drop(store);
 
     let store = open(dir.path());
     assert_eq!(store.store_id(), id);
-    let again = store.capture(&login(&store, "t1"), &request("a"), NOW).unwrap();
+    let again = store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
     assert_eq!((again.event_id, again.replayed), (first.event_id, true));
     let after = store.event(&login(&store, "t1"), first.event_id, NOW).unwrap().unwrap();
     assert_eq!(before, after);
@@ -87,7 +89,7 @@ fn v03a_03_concurrent_retries_store_one_of_each() {
             .map(|_| {
                 scope.spawn(|| {
                     barrier.wait();
-                    store.capture(&identity, &request("a"), NOW).unwrap()
+                    store.capture(&identity, &request("a"), || NOW).unwrap()
                 })
             })
             .collect();
@@ -105,8 +107,8 @@ fn v03a_04_changed_payload_conflicts_and_changes_nothing() {
     let store = open(dir.path());
     let tenant = tenant_with_access(&store, "t1");
     let identity = login(&store, "t1");
-    let first = store.capture(&identity, &request("a"), NOW).unwrap();
-    let error = store.capture(&identity, &request("b"), NOW).unwrap_err();
+    let first = store.capture(&identity, &request("a"), || NOW).unwrap();
+    let error = store.capture(&identity, &request("b"), || NOW).unwrap_err();
     assert!(
         matches!(error, StoreError::PayloadMismatch { existing_event_id } if existing_event_id == first.event_id)
     );
@@ -129,7 +131,7 @@ fn crash_child() {
     drop(setup);
     let hook = move |point| if point == wanted { std::process::abort() } else { Ok(()) };
     let store = Store::open(Path::new(&dir), Options { fault: Some(Box::new(hook)) }).unwrap();
-    let _ = store.capture(&login(&store, "t1"), &request("a"), NOW);
+    let _ = store.capture(&login(&store, "t1"), &request("a"), || NOW);
     unreachable!("the capture must abort the process");
 }
 
@@ -150,7 +152,7 @@ fn v03a_05_kill_before_commit_leaves_nothing() {
     let store = open(dir.path());
     let identity = login(&store, "t1");
     assert_eq!(store.record_counts(identity.tenant()).unwrap(), NONE);
-    assert!(!store.capture(&identity, &request("a"), NOW).unwrap().replayed);
+    assert!(!store.capture(&identity, &request("a"), || NOW).unwrap().replayed);
     assert_eq!(store.record_counts(identity.tenant()).unwrap(), ONE_OF_EACH);
 }
 
@@ -161,7 +163,7 @@ fn v03a_06_kill_after_commit_keeps_the_event() {
     let store = open(dir.path());
     let identity = login(&store, "t1");
     assert_eq!(store.record_counts(identity.tenant()).unwrap(), ONE_OF_EACH);
-    assert!(store.capture(&identity, &request("a"), NOW).unwrap().replayed);
+    assert!(store.capture(&identity, &request("a"), || NOW).unwrap().replayed);
     assert_eq!(store.record_counts(identity.tenant()).unwrap(), ONE_OF_EACH);
 }
 
@@ -177,7 +179,7 @@ fn v03a_11_failed_write_is_not_acknowledged_and_stops_writes() {
     };
     let store = Store::open(dir.path(), Options { fault: Some(Box::new(hook)) }).unwrap();
     let identity = login(&store, "t1");
-    assert!(store.capture(&identity, &request("a"), NOW).is_err());
+    assert!(store.capture(&identity, &request("a"), || NOW).is_err());
     assert!(matches!(store.check_ready(), Err(StoreError::WritesDisabled)));
     drop(store);
     let store = open(dir.path());
@@ -192,8 +194,8 @@ fn v02a_01_v03a_07_tenants_with_equal_names_are_disjoint() {
     tenant_with_access(&store, "t1");
     tenant_with_access(&store, "t2");
     let (one, two) = (login(&store, "t1"), login(&store, "t2"));
-    let first = store.capture(&one, &request("a"), NOW).unwrap();
-    let second = store.capture(&two, &request("b"), NOW).unwrap();
+    let first = store.capture(&one, &request("a"), || NOW).unwrap();
+    let second = store.capture(&two, &request("b"), || NOW).unwrap();
     assert_ne!(first.event_id, second.event_id);
     assert!(store.event(&two, first.event_id, NOW).unwrap().is_none());
     assert!(store.event(&one, second.event_id, NOW).unwrap().is_none());
@@ -207,15 +209,15 @@ fn v02a_05_06_revocation_and_expiry_apply_to_an_existing_identity() {
     let actor = Principal::parse("agent:one").unwrap();
     store.add_credential(tenant, &actor, "t2", Some(Timestamp::from_micros(2_000))).unwrap();
     let (first, second) = (login(&store, "t1"), login(&store, "t2"));
-    let captured = store.capture(&first, &request("a"), NOW).unwrap();
+    let captured = store.capture(&first, &request("a"), || NOW).unwrap();
 
-    let expired = store.capture(&second, &request("a"), Timestamp::from_micros(2_000));
+    let expired = store.capture(&second, &request("a"), || Timestamp::from_micros(2_000));
     assert!(matches!(expired, Err(StoreError::Denied)));
     let revoked = Grant { revoked: true, ..grant("agent:one", SCOPE, Action::Lookup) };
     store.put_grant(tenant, &revoked).unwrap();
     assert!(store.event(&first, captured.event_id, NOW).unwrap().is_none());
     store.revoke_credential("t1").unwrap();
-    assert!(matches!(store.capture(&first, &request("a"), NOW), Err(StoreError::Denied)));
+    assert!(matches!(store.capture(&first, &request("a"), || NOW), Err(StoreError::Denied)));
     assert!(matches!(store.authenticate("t1", NOW), Err(StoreError::Denied)));
 }
 
@@ -226,7 +228,7 @@ fn v02a_10_each_access_change_advances_the_control_sequence_once() {
     assert_eq!(store.control_sequence().unwrap(), 0);
     tenant_with_access(&store, "t1");
     assert_eq!(store.control_sequence().unwrap(), 4);
-    store.capture(&login(&store, "t1"), &request("a"), NOW).unwrap();
+    store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
     assert!(store.put_grant(Uuid::nil(), &grant("agent:one", SCOPE, Action::Recall)).is_err());
     drop(store);
     assert_eq!(open(dir.path()).control_sequence().unwrap(), 4);
@@ -326,7 +328,7 @@ fn an_identity_from_another_store_is_denied() {
     let (first, second) = (open(first_dir.path()), open(second_dir.path()));
     tenant_with_access(&first, "t1");
     tenant_with_access(&second, "t1");
-    let result = second.capture(&login(&first, "t1"), &request("a"), NOW);
+    let result = second.capture(&login(&first, "t1"), &request("a"), || NOW);
     assert!(matches!(result, Err(StoreError::Denied)));
 }
 
@@ -363,6 +365,37 @@ fn provisioning_restores_missing_grants_and_is_otherwise_a_no_op() {
     let sequence = store.control_sequence().unwrap();
     store.provision(tenant, &actor, "t1", &both).unwrap();
     assert_eq!(store.control_sequence().unwrap(), sequence);
-    let event = store.capture(&login(&store, "t1"), &request("a"), NOW).unwrap();
+    let event = store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
     assert!(store.event(&login(&store, "t1"), event.event_id, NOW).unwrap().is_some());
+}
+
+#[test]
+fn access_that_expires_while_waiting_for_the_lock_is_denied() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let tenant = tenant_with_access(&store, "t1");
+    let expires_at = Some(Timestamp::from_micros(2_000));
+    store
+        .put_grant(tenant, &Grant { expires_at, ..grant("agent:one", SCOPE, Action::Capture) })
+        .unwrap();
+    let (identity, time) = (login(&store, "t1"), AtomicI64::new(1_000));
+    let clock = || Timestamp::from_micros(time.load(Ordering::SeqCst));
+    let (held, release) = (Barrier::new(2), Barrier::new(2));
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            // This capture holds the lock while its clock runs.
+            let slow = || {
+                held.wait();
+                release.wait();
+                NOW
+            };
+            store.capture(&identity, &request("a"), slow).unwrap();
+        });
+        held.wait();
+        let waiting = scope.spawn(|| store.capture(&identity, &request("a"), clock));
+        thread::sleep(Duration::from_millis(50));
+        time.store(2_000, Ordering::SeqCst);
+        release.wait();
+        assert!(matches!(waiting.join().unwrap(), Err(StoreError::Denied)));
+    });
 }
