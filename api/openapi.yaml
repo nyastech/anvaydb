@@ -106,9 +106,9 @@ components:
       required: [observed_at]
       properties:
         observed_at: { type: string, format: date-time, description: At most microsecond precision }
-        labels: { type: array, maxItems: 16, items: { type: string, minLength: 1 } }
+        labels: { type: array, maxItems: 16, items: { type: string, minLength: 1, maxLength: 480, description: At most 480 bytes in UTF-8 } }
     Modality: { enum: [observation, feedback] }
-    Scope: { type: string, maxLength: 512, examples: ["org:demo/dept:sales/agent:prospector"] }
+    Scope: { type: string, maxLength: 512, description: At most 512 bytes in UTF-8 and 16 segments, examples: ["org:demo/dept:sales/agent:prospector"] }
     Capture:
       type: object
       additionalProperties: false
@@ -118,7 +118,7 @@ components:
         modality: { $ref: "#/components/schemas/Modality" }
         content: { $ref: "#/components/schemas/Content" }
         context: { $ref: "#/components/schemas/Context" }
-        idempotency_key: { type: string, minLength: 1, maxLength: 256 }
+        idempotency_key: { type: string, minLength: 1, maxLength: 256, description: At most 256 bytes in UTF-8. Unique within a scope }
     Event:
       type: object
       required: [id, scope, actor, modality, content, context, recorded_at]

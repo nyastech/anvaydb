@@ -189,7 +189,8 @@ fn v02a_10_each_access_change_advances_the_control_sequence_once() {
     tenant_with_access(&store, "t1");
     assert_eq!(store.control_sequence().unwrap(), 4);
     store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
-    assert!(store.put_grant(Uuid::nil(), &grant("agent:one", SCOPE, Action::Recall)).is_err());
+    let unknown = store.put_grant(Uuid::nil(), &grant("agent:one", SCOPE, Action::Recall));
+    assert!(matches!(unknown, Err(StoreError::Denied)), "{unknown:?}");
     drop(store);
     assert_eq!(open(dir.path()).control_sequence().unwrap(), 4);
 }

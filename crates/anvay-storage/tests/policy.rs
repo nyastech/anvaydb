@@ -8,7 +8,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp};
-use anvay_storage::{Identity, Options, Store};
+use anvay_storage::{Identity, Options, Store, StoreError};
 use uuid::Uuid;
 
 // These match verification/V02a/workload.toml.
@@ -127,10 +127,15 @@ fn v02a_ten_thousand_decisions_match_the_reference_policy() {
         let expected = reference.get(&key).is_some_and(|until| now < *until);
         let (identity, place) = (&identities[key.0][key.1], scope(key.2));
         let started = Instant::now();
-        let actual = store
-            .check_access(identity, &place, ACTIONS[key.3], Timestamp::from_micros(now))
-            .is_ok();
+        let result =
+            store.check_access(identity, &place, ACTIONS[key.3], Timestamp::from_micros(now));
         times.push(started.elapsed());
+        // A storage failure is not a denial, so it must fail the test.
+        let actual = match result {
+            Ok(()) => true,
+            Err(StoreError::Denied) => false,
+            Err(error) => panic!("{key:?} at {now}: {error}"),
+        };
         assert_eq!(actual, expected, "{key:?} at {now}");
         allowed += usize::from(actual);
     }
@@ -158,9 +163,8 @@ fn credential_and_grant_are_checked_at_the_same_moment() {
             for _ in 0..2 {
                 threads.spawn(|| {
                     while !done.load(Ordering::Acquire) {
-                        assert!(
-                            store.check_access(&identity, &place, Action::Lookup, now).is_err()
-                        );
+                        let result = store.check_access(&identity, &place, Action::Lookup, now);
+                        assert!(matches!(result, Err(StoreError::Denied)), "{result:?}");
                     }
                 });
             }
@@ -196,7 +200,8 @@ fn v02a_03_department_access_does_not_reach_a_restricted_hr_scope() {
         assert!(store.check_access(&member, &department, action, now).is_ok());
         for restricted in ["org:o/dept:people/hr:restricted", "org:o/hr:restricted"] {
             let scope = ScopePath::parse(restricted).unwrap();
-            assert!(store.check_access(&member, &scope, action, now).is_err(), "{restricted}");
+            let result = store.check_access(&member, &scope, action, now);
+            assert!(matches!(result, Err(StoreError::Denied)), "{restricted}: {result:?}");
         }
     }
 }

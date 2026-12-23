@@ -49,7 +49,9 @@ jobs:
           pr="$(gh api --paginate "repos/${REPO}/pulls?state=open&base=main&per_page=100" \
             --jq ".[] | select(.head.sha == \"${HEAD_SHA}\") | .number")"
           [[ "${pr}" =~ ^[0-9]+$ ]]
-          git fetch --no-tags origin "refs/pull/${pr}/head:refs/gate/head"
+          # Only this fetch gets the token; checkout keeps none on disk.
+          git -c credential.helper='!gh auth git-credential' \
+            fetch --no-tags origin "refs/pull/${pr}/head:refs/gate/head"
           # The branch may have moved since this event. Only this commit is judged.
           test "$(git rev-parse refs/gate/head)" = "${HEAD_SHA}"
           author="$(gh api "repos/${REPO}/pulls/${pr}" --jq .user.login)"
