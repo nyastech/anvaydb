@@ -95,7 +95,7 @@ verify() {
 all() {
     check
     run_tests
-    bench
+    bench "$@"
 }
 
 help() {

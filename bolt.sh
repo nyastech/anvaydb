@@ -15,7 +15,7 @@ case "${1:-help}" in
     test) run_tests ;;
     bench) bench "${@:2}" ;;
     verify) verify ;;
-    all) all ;;
+    all) all "${@:2}" ;;
     help) help ;;
     *)
         help >&2

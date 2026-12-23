@@ -73,21 +73,24 @@ fn grant_all(store: &Store, tenants: &[Uuid], random: &mut Random) -> Reference 
     reference
 }
 
+fn login_all(store: &Store, tenants: &[Uuid]) -> Vec<Vec<Identity>> {
+    let login = |tenant: usize, actor: usize| {
+        let principal = Principal::parse(&format!("agent:{actor}")).unwrap();
+        let token = token(tenant, actor);
+        store.add_credential(tenants[tenant], &principal, &token, None).unwrap();
+        store.authenticate(&token, Timestamp::from_micros(0)).unwrap()
+    };
+    let actors = |tenant| (0..PRINCIPALS).map(|actor| login(tenant, actor)).collect();
+    (0..tenants.len()).map(actors).collect()
+}
+
 #[test]
 fn v02a_ten_thousand_decisions_match_the_reference_policy() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path(), Options::default()).unwrap();
     let mut random = Random(SEED);
     let tenants: Vec<Uuid> = (0..TENANTS).map(|_| store.create_tenant().unwrap()).collect();
-    let mut identities: Vec<Vec<Identity>> = Vec::new();
-    for (tenant, id) in tenants.iter().enumerate() {
-        let login = |actor| {
-            let principal = Principal::parse(&format!("agent:{actor}")).unwrap();
-            store.add_credential(*id, &principal, &token(tenant, actor), None).unwrap();
-            store.authenticate(&token(tenant, actor), Timestamp::from_micros(0)).unwrap()
-        };
-        identities.push((0..PRINCIPALS).map(login).collect());
-    }
+    let identities = login_all(&store, &tenants);
     let reference = grant_all(&store, &tenants, &mut random);
     let granted: Vec<_> = {
         let mut keys: Vec<_> = reference.keys().copied().collect();
