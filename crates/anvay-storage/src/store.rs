@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use rocksdb::{ColumnFamily, DB, Direction, IteratorMode, WriteBatch, WriteOptions};
+use rocksdb::{ColumnFamily, DB, Direction, IteratorMode, Snapshot, WriteBatch, WriteOptions};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
@@ -158,6 +158,18 @@ impl Store {
         &self, family: &str, key: &[u8],
     ) -> Result<Option<T>, StoreError> {
         self.db.get_pinned_cf(self.family(family)?, key)?.map(|bytes| decode(&bytes)).transpose()
+    }
+
+    /// A consistent view, for decisions that depend on more than one record.
+    pub(crate) fn snapshot(&self) -> Snapshot<'_> {
+        self.db.snapshot()
+    }
+
+    pub(crate) fn get_at<T: DeserializeOwned>(
+        &self, snapshot: &Snapshot<'_>, family: &str, key: &[u8],
+    ) -> Result<Option<T>, StoreError> {
+        let value = snapshot.get_pinned_cf(self.family(family)?, key)?;
+        value.map(|bytes| decode(&bytes)).transpose()
     }
 
     pub(crate) fn put<T: Serialize>(

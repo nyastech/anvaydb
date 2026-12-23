@@ -125,12 +125,31 @@ def check_result(ref: str, folder: str, files: dict, digest: str | None, merged:
     return errors
 
 
+def check_new_results(ref: str, files: dict, published: dict) -> list[str]:
+    """Everything published later counts as checked, so nothing unchecked may
+    get in, even beside a valid result. Recorded failures are welcome."""
+    errors = []
+    folders = {"/".join(path.split("/")[:4]) for path in files if RESULTS.match(path)}
+    for folder in sorted(folders):
+        if f"{folder}/manifest.json" in published:
+            continue
+        try:
+            failed = json.loads(show(ref, f"{folder}/manifest.json"))["decision"] in {"FAIL", "BLOCKED"}
+        except (GateError, ValueError, KeyError, TypeError):
+            failed = False
+        if not failed and (reasons := check_result(ref, folder, files, None, False)):
+            errors.append(f"invalid new evidence in {folder}: {', '.join(reasons)}")
+    return errors
+
+
 def check_evidence(ref: str, base: str | None = None, merged: bool = False) -> list[str]:
     files, errors = tree(ref), []
     published = tree(base) if base else {}
     for path, (mode, _oid) in files.items():
         if RESULTS.match(path) and mode != "100644":
             errors.append(f"evidence must be a regular, non-executable file: {path}")
+    if not merged:
+        errors += check_new_results(ref, files, published)
     current, steps = load_steps(ref)
     digest = input_digest(ref)
     for step, phase in steps.items():

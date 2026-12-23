@@ -111,6 +111,19 @@ class GateTest(unittest.TestCase):
         self.assertIn("not part of this branch", verify.check_evidence(head, self.base)[0])
         self.assertEqual(verify.check_evidence(head, base=head), [])
 
+    def test_invalid_evidence_cannot_ride_along_with_valid_evidence(self):
+        folder = self.add_evidence()
+        fake = f"verification/V1/results/{'0' * 40}"
+        for name in verify.REQUIRED:
+            self.write(f"{fake}/{name}", name)
+        manifest = json.loads(Path(f"{folder}/manifest.json").read_text())
+        self.write(f"{fake}/manifest.json", json.dumps(manifest | {"commit": "0" * 40}))
+        self.commit()
+        self.assertIn("invalid new evidence", verify.check_evidence("HEAD", self.base)[0])
+        self.write(f"{fake}/manifest.json", json.dumps(manifest | {"decision": "FAIL"}))
+        self.commit()
+        self.assertEqual(verify.check_evidence("HEAD", self.base), [])
+
     def test_failed_shared_or_incomplete_evidence_blocks(self):
         for changes in ({"decision": "FAIL"}, {"performance": "shared"}, {"files": {}}):
             with self.subTest(changes):

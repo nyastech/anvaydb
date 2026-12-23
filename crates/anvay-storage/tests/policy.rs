@@ -2,6 +2,8 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread;
 use std::time::Instant;
 
 use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp};
@@ -125,4 +127,42 @@ fn v02a_ten_thousand_decisions_match_the_reference_policy() {
     println!("allowed={allowed} of {DECISIONS} p95_check={:?}", times[DECISIONS * 95 / 100]);
     // Guards against a workload that only tests one answer.
     assert!((1_000..9_000).contains(&allowed), "{allowed}");
+}
+
+/// Each round revokes a credential and only then adds the grant, so the two are
+/// never live together and every concurrent check must be denied.
+#[test]
+fn credential_and_grant_are_checked_at_the_same_moment() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let tenant = store.create_tenant().unwrap();
+    let (principal, now) = (Principal::parse("agent:one").unwrap(), Timestamp::from_micros(0));
+    for round in 0..200 {
+        let (token, place) =
+            (format!("t{round}"), ScopePath::parse(&format!("ws:{round}")).unwrap());
+        store.add_credential(tenant, &principal, &token, None).unwrap();
+        let identity = store.authenticate(&token, now).unwrap();
+        let done = AtomicBool::new(false);
+        thread::scope(|threads| {
+            for _ in 0..2 {
+                threads.spawn(|| {
+                    while !done.load(Ordering::Acquire) {
+                        assert!(
+                            store.check_access(&identity, &place, Action::Lookup, now).is_err()
+                        );
+                    }
+                });
+            }
+            store.revoke_credential(&token).unwrap();
+            let grant = Grant {
+                principal: principal.clone(),
+                scope: place.clone(),
+                action: Action::Lookup,
+                expires_at: None,
+                revoked: false,
+            };
+            store.put_grant(tenant, &grant).unwrap();
+            done.store(true, Ordering::Release);
+        });
+    }
 }

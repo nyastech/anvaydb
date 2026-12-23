@@ -217,3 +217,18 @@ async fn accepted_json_reads_back_unchanged_and_rounded_numbers_are_refused() {
     let stored: Value = lookup(&server.base, TOKEN, &id).await.json().await.unwrap();
     assert_eq!(stored["content"]["data"].to_string(), deepest);
 }
+
+#[tokio::test]
+async fn positional_arrays_are_not_accepted_as_objects() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let good = body("k", "a");
+    let whole = json!([SCOPE, "feedback", good["content"], good["context"], "k"]);
+    let mut first = good.clone();
+    first["context"] = json!(["2026-12-23T06:00:00Z", []]);
+    let mut second = good;
+    second["content"] = json!(["text", "a"]);
+    for bad in [whole, first, second] {
+        assert_error(capture(&server.base, TOKEN, &bad).await, 400, "INVALID_REQUEST").await;
+    }
+}

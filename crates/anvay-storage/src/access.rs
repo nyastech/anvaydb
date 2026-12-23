@@ -1,5 +1,5 @@
 use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp, authorize};
-use rocksdb::WriteBatch;
+use rocksdb::{Snapshot, WriteBatch};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -168,12 +168,14 @@ impl Store {
     /// # Errors
     /// Returns [`StoreError::Denied`] for an unknown, expired or revoked token.
     pub fn authenticate(&self, token: &str, now: Timestamp) -> Result<Identity, StoreError> {
-        self.live_credential(hash(token), now)
+        self.live_credential(&self.snapshot(), hash(token), now)
     }
 
-    fn live_credential(&self, token: TokenHash, now: Timestamp) -> Result<Identity, StoreError> {
+    fn live_credential(
+        &self, view: &Snapshot<'_>, token: TokenHash, now: Timestamp,
+    ) -> Result<Identity, StoreError> {
         let record: Credential =
-            self.get(ACCESS, &credential_key(&token))?.ok_or(StoreError::Denied)?;
+            self.get_at(view, ACCESS, &credential_key(&token))?.ok_or(StoreError::Denied)?;
         if record.revoked || record.expires_at.is_some_and(|expiry| now >= expiry) {
             return Err(StoreError::Denied);
         }
@@ -187,13 +189,15 @@ impl Store {
     pub fn check_access(
         &self, identity: &Identity, scope: &ScopePath, action: Action, now: Timestamp,
     ) -> Result<(), StoreError> {
-        let live = self.live_credential(identity.credential, now)?;
+        // One view, so the credential and grant were live at the same moment.
+        let view = self.snapshot();
+        let live = self.live_credential(&view, identity.credential, now)?;
         // Callers read records using `identity`, so it must be what is checked.
         if live.tenant != identity.tenant || live.principal != identity.principal {
             return Err(StoreError::Denied);
         }
         let key = grant_key(live.tenant, &live.principal, scope, action);
-        let grant: Option<Grant> = self.get(ACCESS, &key)?;
+        let grant: Option<Grant> = self.get_at(&view, ACCESS, &key)?;
         authorize(&grant, &live.principal, scope, action, now).map_err(|_| StoreError::Denied)
     }
 

@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::auth::{Caller, now};
 use crate::error::ApiError;
+use crate::object::Object;
 use crate::{AppState, numbers};
 
 #[derive(Deserialize)]
@@ -40,28 +41,29 @@ struct Context {
 struct CaptureBody {
     scope: ScopePath,
     modality: Modality,
-    content: Content,
-    context: Context,
+    content: Object<Content>,
+    context: Object<Context>,
     idempotency_key: Option<String>,
 }
 
 fn parse(bytes: &[u8]) -> Result<CaptureRequest, ApiError> {
     // serde's message can quote the input, so only the position is returned.
-    let body: CaptureBody = serde_json::from_slice(bytes).map_err(|error| {
+    let Object(body): Object<CaptureBody> = serde_json::from_slice(bytes).map_err(|error| {
         let (line, column) = (error.line(), error.column());
         ApiError::invalid(format!("body does not match the schema at line {line} column {column}"))
     })?;
     if !numbers::all_exact(bytes) {
         return Err(ApiError::invalid("a number cannot be stored exactly; send it as a string"));
     }
-    let observed_at = Timestamp::parse_rfc3339(&body.context.observed_at)
+    let context = body.context.0;
+    let observed_at = Timestamp::parse_rfc3339(&context.observed_at)
         .map_err(|error| ApiError::invalid(error.to_string()))?;
     Ok(CaptureRequest {
         scope: body.scope,
         modality: body.modality,
-        content: body.content,
+        content: body.content.0,
         observed_at,
-        labels: body.context.labels,
+        labels: context.labels,
         idempotency_key: body.idempotency_key,
     })
 }
