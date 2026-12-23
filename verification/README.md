@@ -13,9 +13,13 @@ A parent stays open until all of its substeps pass.
   name contains its id, such as `v03a_04` or `v03a_01_04_08`.
 - `metrics.json`: `{"metrics": {name: number}}`, covering every `[[gate]]` in
   `workload.toml`.
+- `raw-*.json`: each complete measurement report, including every run and variant.
 - `review.md`: the review record, with a `Decision: PASS` line.
 - `manifest.json`: tested commit, input digest, decision, whether performance
   was measured on an `isolated` runner, and a SHA-256 for every other file.
+
+Timing data must come from a real disk. The benchmark and clean-install tools
+refuse in-memory folders, where a synced write costs nothing.
 
 ## Evidence rules
 

@@ -24,3 +24,8 @@ min = 10000
 [[gate]]
 metric = "runs"
 min = 5
+
+# Seven variants, five runs each.
+[[gate]]
+metric = "sweep_measurements"
+min = 35

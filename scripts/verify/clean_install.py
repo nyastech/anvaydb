@@ -48,6 +48,28 @@ def start(binary: Path, data: Path) -> tuple[subprocess.Popen, float]:
     return server, (time.monotonic() - began) * 1000
 
 
+def stop(server: subprocess.Popen) -> None:
+    server.terminate()
+    if server.wait(timeout=30) != 0:
+        raise ValueError(f"server exited with {server.returncode}")
+
+
+def install_and_restart(run: int, folder: Path, cache: str | None) -> tuple[subprocess.Popen, float]:
+    """Returns the restarted server and the slower of its two startup times."""
+    binary, data = install(folder / f"clone-{run}", cache), folder / f"data-{run}"
+    server, first = start(binary, data)
+    try:
+        identity = json.loads((data / "FORMAT").read_text())["store_id"]
+        stop(server)
+    finally:
+        server.kill()
+    server, second = start(binary, data)
+    if json.loads((data / "FORMAT").read_text())["store_id"] != identity:
+        server.kill()
+        raise ValueError("store identity changed across a restart")
+    return server, max(first, second)
+
+
 def rss_mib(server: subprocess.Popen) -> float:
     for line in Path(f"/proc/{server.pid}/status").read_text().splitlines():
         if line.startswith("VmRSS:"):
@@ -63,15 +85,17 @@ def main() -> int:
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     startups, servers, failures = [], [], []
-    with tempfile.TemporaryDirectory() as folder:
+    kind = subprocess.check_output(["stat", "-f", "-c", "%T", args.output], text=True).strip()
+    if kind in {"tmpfs", "ramfs"}:
+        parser.error("--output must be on a real disk; clones and stores go there too")
+    with tempfile.TemporaryDirectory(dir=args.output) as folder:
         try:
             for run in range(args.runs):
                 try:
-                    binary = install(Path(folder) / f"clone-{run}", args.dependency_cache)
-                    server, startup = start(binary, Path(folder) / f"data-{run}")
+                    server, startup = install_and_restart(run, Path(folder), args.dependency_cache)
                     servers.append(server)
                     startups.append(startup)
-                except (subprocess.CalledProcessError, OSError, ValueError) as error:
+                except (subprocess.SubprocessError, OSError, ValueError, KeyError) as error:
                     failures.append(f"run {run}: {error}")
             time.sleep(IDLE_SECONDS)
             memory = [rss_mib(server) for server in servers if server.poll() is None]
@@ -81,7 +105,12 @@ def main() -> int:
                 server.wait()
     if len(memory) != args.runs:
         failures.append(f"{len(memory)} of {args.runs} servers were still running")
-    metrics = {"clean_install_failures": len(failures), "clean_install_runs": args.runs}
+    metrics = {
+        "clean_install_failures": len(failures),
+        "clean_install_runs": args.runs,
+        "restarts": len(servers),
+        "reused_compiled_dependencies": int(args.dependency_cache is not None),
+    }
     if startups and memory:
         metrics |= {"startup_ms": max(startups), "idle_rss_mib": max(memory)}
     (args.output / "metrics.json").write_text(json.dumps({"metrics": metrics}, indent=2) + "\n")

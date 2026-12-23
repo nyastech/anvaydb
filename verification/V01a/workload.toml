@@ -15,3 +15,15 @@ max = 256
 [[gate]]
 metric = "clean_install_failures"
 max = 0
+
+[[gate]]
+metric = "clean_install_runs"
+min = 5
+
+[[gate]]
+metric = "restarts"
+min = 5
+
+[[gate]]
+metric = "reused_compiled_dependencies"
+max = 0

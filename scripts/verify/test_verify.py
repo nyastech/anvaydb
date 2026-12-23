@@ -88,6 +88,8 @@ class GateTest(unittest.TestCase):
             ({"metrics.json": '{"metrics": {"p95_ms": 11}}'}, "limit not met"),
             ({"metrics.json": '{"metrics": {"p95_ms": NaN}}'}, "limit not met"),
             ({"metrics.json": '{"metrics": {}}'}, "limit not met"),
+            ({"metrics.json": '{"metrics": {"p95_ms": -Infinity}}'}, "limit not met"),
+            ({"metrics.json": '{"metrics": {"p95_ms": -1e999}}'}, "limit not met"),
             ({"review.md": "Decision: FAIL"}, "no PASS decision"),
         ):
             with self.subTest(reason, artifacts=artifacts):

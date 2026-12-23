@@ -27,6 +27,9 @@ const SCOPE: &str = "org:demo/dept:sales/agent:prospector";
 struct Args {
     #[arg(long)]
     server: PathBuf,
+    /// Folder for the stores under test. It must be on a real disk.
+    #[arg(long, default_value = "target/bench")]
+    work_dir: PathBuf,
     /// Run the acceptance workload instead of a short development run.
     #[arg(long)]
     full: bool,
@@ -144,6 +147,17 @@ fn percentile(sorted: &[Duration], percent: usize) -> f64 {
     sorted.get(rank).map_or(f64::NAN, |value| value.as_secs_f64() * 1_000.0)
 }
 
+/// Syncing costs nothing in memory, so results from there would mean nothing.
+fn require_real_disk(dir: &Path) -> Result<()> {
+    fs::create_dir_all(dir)?;
+    let output = Command::new("stat").args(["-f", "-c", "%T"]).arg(dir).output()?;
+    let kind = String::from_utf8(output.stdout)?;
+    if !output.status.success() || matches!(kind.trim(), "tmpfs" | "ramfs") {
+        return Err(format!("{} is not on a real disk", dir.display()).into());
+    }
+    Ok(())
+}
+
 /// The size of each live WAL file.
 fn wal_files(dir: &Path) -> Result<BTreeMap<PathBuf, u64>> {
     let mut files = BTreeMap::new();
@@ -183,9 +197,9 @@ async fn load(
     Ok((latencies, elapsed))
 }
 
-async fn measure(program: &Path, variant: Variant, run: usize) -> Result<Measurement> {
-    let dir = tempfile::tempdir()?;
-    let server = Server::start(program, dir.path())?;
+async fn measure(args: &Args, variant: Variant, run: usize) -> Result<Measurement> {
+    let dir = tempfile::tempdir_in(&args.work_dir)?;
+    let server = Server::start(&args.server, dir.path())?;
     let http = Client::new();
     let url = format!("{}/v1/experience?wait=captured", server.base);
     // Warm-up finishes first, so latency and throughput cover the same requests.
@@ -217,12 +231,14 @@ fn reference_metrics(results: &[Measurement], requests: usize, runs: usize) -> V
         "reference_p95_ms": p95.get(p95.len() / 2),
         "reference_requests": requests,
         "runs": runs,
+        "sweep_measurements": results.len(),
     })
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    require_real_disk(&args.work_dir)?;
     // These match verification/V03a/workload.toml when --full is set.
     let (runs, requests, warmup, paced) =
         if args.full { (5, 10_000, 1_000, 10_000) } else { (1, 1_000, 100, 50) };
@@ -253,7 +269,7 @@ async fn main() -> Result<()> {
             order.reverse();
         }
         for variant in order {
-            results.push(measure(&args.server, variant, run).await?);
+            results.push(measure(&args, variant, run).await?);
         }
     }
     let metrics = reference_metrics(&results, paced, runs);

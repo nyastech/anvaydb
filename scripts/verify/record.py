@@ -32,8 +32,12 @@ def main() -> int:
     for path in args.tests:
         suites.extend(ElementTree.parse(path).getroot().iter("testsuite"))
     metrics: dict = {}
-    for path in args.metrics:
-        for name, value in json.loads(path.read_text())["metrics"].items():
+    raw = {f"raw-{path.name}": path.read_bytes() for path in args.metrics}
+    if len(raw) != len(args.metrics):
+        print("[ERROR] metrics files need different names", file=sys.stderr)
+        return 1
+    for data in raw.values():
+        for name, value in json.loads(data)["metrics"].items():
             if name in metrics:
                 print(f"[ERROR] metric given twice: {name}", file=sys.stderr)
                 return 1
@@ -42,7 +46,7 @@ def main() -> int:
         "tests.xml": ElementTree.tostring(suites, encoding="utf-8"),
         "metrics.json": (json.dumps({"metrics": metrics}, indent=2) + "\n").encode(),
         "review.md": args.review.read_bytes(),
-    }
+    } | raw
     manifest = {
         "step": args.step,
         "decision": args.decision,

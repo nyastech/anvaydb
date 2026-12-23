@@ -6,6 +6,7 @@ import argparse
 import fnmatch
 import hashlib
 import json
+import math
 import re
 import subprocess
 import sys
@@ -120,7 +121,7 @@ def check_outcomes(ref: str, step: str, folder: str) -> list[str]:
         value = metrics.get(gate["metric"])
         number = isinstance(value, (int, float)) and not isinstance(value, bool)
         low, high = gate.get("min", float("-inf")), gate.get("max", float("inf"))
-        if not number or not low <= value <= high:
+        if not number or not math.isfinite(value) or not low <= value <= high:
             errors.append(f"limit not met: {gate['metric']} is {value}")
     if "Decision: PASS" not in review.splitlines():
         errors.append("review.md has no PASS decision")
