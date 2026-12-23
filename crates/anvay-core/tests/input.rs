@@ -63,14 +63,36 @@ fn json_nesting_is_limited_so_stored_events_can_be_read() {
 
 #[test]
 fn v03a_08_unknown_modality_and_mixed_formats_do_not_parse() {
-    assert!(serde_json::from_value::<Modality>(json!("telepathy")).is_err());
+    for modality in [json!("telepathy"), json!({ "feedback": null }), json!(1), Value::Null] {
+        assert!(serde_json::from_value::<Modality>(modality).is_err());
+    }
+    for content in [
+        json!({ "kind": 0, "text": "a" }),
+        json!({ "kind": "text", "text": "a", "data": null }),
+        json!({ "kind": "json", "text": "a" }),
+        json!({ "kind": "text" }),
+    ] {
+        assert!(serde_json::from_value::<Content>(content).is_err());
+    }
+    for content in [Content::Text { text: "a".into() }, Content::Json { data: json!([1]) }] {
+        let stored = serde_json::to_value(&content).unwrap();
+        assert_eq!(serde_json::from_value::<Content>(stored).unwrap(), content);
+    }
     let both = json!({"kind": "text", "text": "a", "data": {}});
     assert!(serde_json::from_value::<Content>(both).is_err());
 }
 
 #[test]
 fn v03a_08_times_must_be_rfc3339() {
-    for raw in ["", "yesterday", "2026-12-23", "2026-13-01T00:00:00Z", "2026-12-23T06:00:00"] {
+    for raw in [
+        "",
+        "yesterday",
+        "2026-12-23",
+        "2026-13-01T00:00:00Z",
+        "2026-12-23T06:00:00",
+        "2026-12-23X06:00:00Z",
+        "2026-12-23 06:00:00Z",
+    ] {
         assert!(Timestamp::parse_rfc3339(raw).is_err(), "{raw}");
     }
     for raw in ["9999-12-31T23:59:59-01:00", "0000-01-01T00:00:00+01:00"] {

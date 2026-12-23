@@ -1,6 +1,7 @@
 //! Drives a real server process through the V03a capture workload and prints
 //! JSON. See `verification/V03a`.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
@@ -52,7 +53,8 @@ struct Measurement {
     attempts_per_second: f64,
     logical_events_per_second: f64,
     peak_rss_kib: u64,
-    wal_bytes: u64,
+    /// WAL bytes from the measured requests only, or null if the WAL rotated.
+    wal_bytes: Option<u64>,
 }
 
 struct Server {
@@ -142,15 +144,23 @@ fn percentile(sorted: &[Duration], percent: usize) -> f64 {
     sorted.get(rank).map_or(f64::NAN, |value| value.as_secs_f64() * 1_000.0)
 }
 
-fn wal_bytes(dir: &Path) -> Result<u64> {
-    let mut total = 0;
+/// The size of each live WAL file.
+fn wal_files(dir: &Path) -> Result<BTreeMap<PathBuf, u64>> {
+    let mut files = BTreeMap::new();
     for entry in fs::read_dir(dir.join("db"))? {
         let entry = entry?;
         if entry.path().extension().is_some_and(|extension| extension == "log") {
-            total += entry.metadata()?.len();
+            files.insert(entry.path(), entry.metadata()?.len());
         }
     }
-    Ok(total)
+    Ok(files)
+}
+
+/// Bytes appended between two listings. Unknown if a file was added or removed,
+/// because a rotated file's final size cannot be read afterwards.
+fn wal_growth(before: &BTreeMap<PathBuf, u64>, after: &BTreeMap<PathBuf, u64>) -> Option<u64> {
+    let same = before.keys().eq(after.keys());
+    same.then(|| after.values().sum::<u64>().saturating_sub(before.values().sum()))
 }
 
 /// Sends requests `range.0..range.1` and returns sorted latencies and the time taken.
@@ -181,6 +191,7 @@ async fn measure(program: &Path, variant: Variant, run: usize) -> Result<Measure
     // Warm-up finishes first, so latency and throughput cover the same requests.
     load(&http, &url, variant, (0, variant.warmup)).await?;
     let end = variant.warmup + variant.requests;
+    let wal_before = wal_files(dir.path())?;
     let (latencies, elapsed) = load(&http, &url, variant, (variant.warmup, end)).await?;
     let first = logical_id(variant.warmup, variant.duplicate_percent);
     let logical = logical_id(end - 1, variant.duplicate_percent) + 1 - first;
@@ -193,7 +204,7 @@ async fn measure(program: &Path, variant: Variant, run: usize) -> Result<Measure
         attempts_per_second: f64::from(u32::try_from(variant.requests)?) / elapsed,
         logical_events_per_second: f64::from(u32::try_from(logical)?) / elapsed,
         peak_rss_kib: server.peak_rss_kib()?,
-        wal_bytes: wal_bytes(dir.path())?,
+        wal_bytes: wal_growth(&wal_before, &wal_files(dir.path())?),
     })
 }
 

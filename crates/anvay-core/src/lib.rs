@@ -7,7 +7,7 @@ mod scope;
 mod timestamp;
 
 pub use access::{Action, Denied, Grant, authorize};
-pub use capture::{CaptureRequest, Content, Fingerprint, Modality};
+pub use capture::{CaptureRequest, Content, Fingerprint, Modality, not_null};
 pub use error::InvalidInput;
 pub use scope::{Principal, ScopePath};
 pub use timestamp::Timestamp;

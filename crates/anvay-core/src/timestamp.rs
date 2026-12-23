@@ -25,6 +25,10 @@ impl Timestamp {
     pub fn parse_rfc3339(raw: &str) -> Result<Self, InvalidInput> {
         let invalid = InvalidInput::new("observed_at", "must be an RFC 3339 time");
         let parsed = OffsetDateTime::parse(raw, &Rfc3339).map_err(|_| invalid.clone())?;
+        // The parser accepts any byte between the date and the time.
+        if !matches!(raw.as_bytes().get(10), Some(b'T' | b't')) {
+            return Err(invalid);
+        }
         // Checked on the text, because parsing drops digits after the ninth.
         let fraction = raw.split_once('.').map_or("", |(_, rest)| rest);
         let digits = fraction.bytes().take_while(u8::is_ascii_digit);

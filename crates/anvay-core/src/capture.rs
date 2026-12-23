@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -10,16 +10,62 @@ const MAX_KEY_BYTES: usize = 256;
 const MAX_LABELS: usize = 16;
 const MAX_LABEL_BYTES: usize = 480;
 
+/// For an optional field that may be left out but not sent as `null`.
+///
+/// # Errors
+/// Fails when the value is not a `T`, including `null`.
+pub fn not_null<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+// Derived enum decoding also accepts maps and variant numbers, so `Modality`
+// and `Content` decode from plain strings instead.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", try_from = "String")]
 pub enum Modality {
     Observation,
     Feedback,
 }
 
+impl TryFrom<String> for Modality {
+    type Error = InvalidInput;
+
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        match raw.as_str() {
+            "observation" => Ok(Self::Observation),
+            "feedback" => Ok(Self::Feedback),
+            _ => Err(InvalidInput::new("modality", "must be observation or feedback")),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawContent {
+    kind: String,
+    #[serde(default, deserialize_with = "not_null")]
+    text: Option<String>,
+    #[serde(default, deserialize_with = "not_null")]
+    data: Option<Value>,
+}
+
+impl TryFrom<RawContent> for Content {
+    type Error = InvalidInput;
+
+    fn try_from(raw: RawContent) -> Result<Self, Self::Error> {
+        match (raw.kind.as_str(), raw.text, raw.data) {
+            ("text", Some(text), None) => Ok(Self::Text { text }),
+            ("json", None, Some(data)) => Ok(Self::Json { data }),
+            _ => Err(InvalidInput::new("content", "must be text with text, or json with data")),
+        }
+    }
+}
+
 /// Exactly one format per event. The tag makes "both" unrepresentable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(tag = "kind", rename_all = "snake_case", try_from = "RawContent")]
 pub enum Content {
     Text { text: String },
     Json { data: Value },

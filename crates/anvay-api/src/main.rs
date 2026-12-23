@@ -79,13 +79,14 @@ async fn run() -> Result<(), Box<dyn Error>> {
                 .ok_or("the demo profile needs ANVAY_DEMO_TOKEN with at least 32 characters")?,
         ),
     };
+    // Bound first, so a busy address changes neither the store nor its access.
+    let listener = TcpListener::bind(listen).await?;
     let store = Store::open(&data_dir, Options::default())?;
     match demo_token {
         Some(token) => provision_demo(&store, &token)?,
         // An earlier demo run must not leave its access behind.
         None => store.revoke_credentials(DEMO_TENANT)?,
     }
-    let listener = TcpListener::bind(listen).await?;
     writeln!(std::io::stdout(), "listening on http://{}", listener.local_addr()?)?;
     axum::serve(listener, anvay_api::router(Arc::new(store)))
         .with_graceful_shutdown(shutdown())

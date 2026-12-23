@@ -1,4 +1,4 @@
-use anvay_core::{CaptureRequest, Content, Modality, ScopePath, Timestamp};
+use anvay_core::{CaptureRequest, Content, Modality, ScopePath, Timestamp, not_null};
 use anvay_storage::Event;
 use axum::Json;
 use axum::body::Bytes;
@@ -43,6 +43,7 @@ struct CaptureBody {
     modality: Modality,
     content: Object<Content>,
     context: Object<Context>,
+    #[serde(default, deserialize_with = "not_null")]
     idempotency_key: Option<String>,
 }
 

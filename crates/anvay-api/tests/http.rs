@@ -74,11 +74,13 @@ async fn v03a_01_04_08_client_contract_for_json_conflicts_and_bad_input() {
     let conflict = assert_error(conflict, 409, "PAYLOAD_MISMATCH").await;
     assert_eq!(conflict["details"]["existing_event_id"], id.as_str());
 
-    let edits: [(&str, Value); 5] = [
+    let edits: [(&str, Value); 7] = [
         ("/content/text", json!("  ")),
         ("/context/observed_at", json!("yesterday")),
         ("/modality", json!("telepathy")),
         ("/scope", json!("org")),
+        ("/modality", json!({ "feedback": null })),
+        ("/idempotency_key", Value::Null),
         ("/content", json!({ "kind": "text", "text": "a", "data": {} })),
     ];
     for (path, value) in edits {
@@ -174,6 +176,21 @@ fn v01a_04_demo_without_a_token_fails_and_creates_nothing() {
     let status = command(&data).args(["--profile", "demo"]).status().unwrap();
     assert!(!status.success());
     assert!(!data.exists());
+}
+
+#[tokio::test]
+async fn a_busy_address_leaves_the_store_and_its_access_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Server::start(dir.path()));
+    let busy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = busy.local_addr().unwrap().to_string();
+    let mut second = std::process::Command::new(env!("CARGO_BIN_EXE_anvaydb"));
+    second.args(["serve", "--profile", "demo", "--listen", &address, "--data-dir"]);
+    second.arg(dir.path()).env("ANVAY_DEMO_TOKEN", OTHER_TOKEN);
+    assert!(!second.output().unwrap().status.success());
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let base = serve(store).await;
+    event_id(capture(&base, TOKEN, &body("k", "a")).await).await;
 }
 
 #[test]
