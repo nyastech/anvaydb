@@ -5,7 +5,7 @@ use anvay_core::{CaptureRequest, Content, Modality, ScopePath, Timestamp, not_nu
 use anvay_storage::Event;
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::rejection::QueryRejection;
+use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{FromRequest, Path, Query, Request, State};
 use axum::http::StatusCode;
 use serde::Deserialize;
@@ -124,8 +124,11 @@ fn render(event: Event) -> Result<Value, ApiError> {
 }
 
 pub async fn lookup(
-    State(state): State<AppState>, Caller(identity): Caller, Path(event_id): Path<String>,
+    State(state): State<AppState>, Caller(identity): Caller,
+    path: Result<Path<String>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    // Not an ID, so no such event. That includes a path that is not UTF-8.
+    let Path(event_id) = path.map_err(|_| ApiError::not_found())?;
     let event_id = Uuid::parse_str(&event_id).map_err(|_| ApiError::not_found())?;
     let event = state.storage(move |store| store.event(&identity, event_id, now())).await?;
     event.map_or_else(|| Err(ApiError::not_found()), |event| render(event).map(Json))

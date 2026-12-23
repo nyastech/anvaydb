@@ -458,3 +458,15 @@ async fn v03a_11_a_real_write_failure_is_not_acknowledged_and_stops_writes() {
         assert_eq!(lookup(&server.base, TOKEN, &id).await.status(), 200);
     }
 }
+
+#[tokio::test]
+async fn malformed_event_ids_get_the_same_json_error_as_missing_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let missing = lookup(&server.base, TOKEN, "00000000-0000-0000-0000-000000000000").await;
+    let missing = assert_error(missing, 404, "NOT_FOUND").await;
+    for malformed in ["none", "%FF", "%2F"] {
+        let response = lookup(&server.base, TOKEN, malformed).await;
+        assert_eq!(assert_error(response, 404, "NOT_FOUND").await, missing, "{malformed}");
+    }
+}
