@@ -25,6 +25,10 @@ the first acknowledgement from each new log. Startup fails if that log is gone
 and no newer one has replaced it. If it disappears or is replaced while the
 server runs, the next write or retry is not acknowledged and writes stop.
 
+These checks catch lost and damaged files, not forgery. Anyone who can write
+plausible files into the data directory can change the store, so access to it
+must be restricted.
+
 Two cases still look like an ordinary crash: a WAL cut cleanly between records,
 and damage to only the last record. Verified backups in phase 7 cover them.
 

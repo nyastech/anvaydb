@@ -104,7 +104,8 @@ impl LiveLog {
 
     /// Confirms that earlier writes are still on disk, when nothing new is written.
     pub fn confirm(&self) -> Result<(), StoreError> {
-        self.current_length().map(|_| ()).ok_or(MISSING)
+        let intact = self.current_length().is_some_and(|length| length >= self.length);
+        if intact { Ok(()) } else { Err(MISSING) }
     }
 
     /// Confirms that the latest write is in a log that still exists. Writes to
@@ -118,7 +119,8 @@ impl LiveLog {
             return Ok(());
         }
         let newest = Self::find(database)?;
-        if newest.number <= self.number {
+        // The write went to the new log, so an empty one is not where it went.
+        if newest.number <= self.number || newest.length == 0 {
             return Err(MISSING);
         }
         *self = newest;

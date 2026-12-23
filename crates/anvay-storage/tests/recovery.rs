@@ -183,9 +183,18 @@ fn the_required_log_moves_on_when_the_database_starts_a_new_one() {
     assert_eq!(store.record_counts(login(&store, "t1").tenant()).unwrap().events, 100);
 }
 
-/// Deletes or replaces the live log of a running store, then sends one more
-/// request with `key`. Only `k1` is a retry.
-fn capture_after_losing_the_log(write_first: bool, replace: bool, key: &str) {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Loss {
+    Deleted,
+    /// Deleted, with an empty, higher-numbered file left behind.
+    DeletedBesideNewer,
+    Replaced,
+    Truncated,
+}
+
+/// Damages the live log of a running store, then sends one more request with
+/// `key`. Only `k1` is a retry.
+fn capture_after_losing_the_log(write_first: bool, loss: Loss, key: &str) {
     let dir = tempfile::tempdir().unwrap();
     let capture = |store: &Store, key: &str| {
         let request = CaptureRequest { idempotency_key: Some(key.to_owned()), ..request("a") };
@@ -203,15 +212,21 @@ fn capture_after_losing_the_log(write_first: bool, replace: bool, key: &str) {
     let bytes = fs::read(&live).unwrap();
     // An older log must not be mistaken for the one just written.
     fs::write(live.with_file_name("000001.log"), []).unwrap();
-    fs::remove_file(&live).unwrap();
-    if replace {
-        fs::write(&live, [bytes, vec![0; 100_000]].concat()).unwrap();
+    if loss == Loss::Truncated {
+        fs::File::options().write(true).open(&live).unwrap().set_len(0).unwrap();
+    } else {
+        fs::remove_file(&live).unwrap();
     }
-    let case = format!("write_first {write_first}, replace {replace}, key {key}");
+    match loss {
+        Loss::Replaced => fs::write(&live, [bytes, vec![0; 100_000]].concat()).unwrap(),
+        Loss::DeletedBesideNewer => fs::write(live.with_file_name("999999.log"), []).unwrap(),
+        Loss::Deleted | Loss::Truncated => {}
+    }
+    let case = format!("write_first {write_first}, {loss:?}, key {key}");
     assert!(matches!(capture(&store, key), Err(StoreError::Inconsistent(_))), "{case}");
     assert!(matches!(capture(&store, "k9"), Err(StoreError::WritesDisabled)), "{case}");
     drop(store);
-    if !replace {
+    if loss == Loss::Deleted {
         let reopened = Store::open(dir.path(), Options::default());
         assert!(matches!(reopened, Err(StoreError::Inconsistent(_))), "{case}");
     }
@@ -220,10 +235,12 @@ fn capture_after_losing_the_log(write_first: bool, replace: bool, key: &str) {
 #[test]
 fn a_log_lost_while_running_stops_acknowledgements_of_writes_and_retries() {
     for write_first in [true, false] {
-        for replace in [true, false] {
+        for loss in [Loss::Deleted, Loss::DeletedBesideNewer, Loss::Replaced] {
             for key in ["k1", "k3"] {
-                capture_after_losing_the_log(write_first, replace, key);
+                capture_after_losing_the_log(write_first, loss, key);
             }
         }
     }
+    // A log that is still empty has nothing to lose, so this needs a write first.
+    capture_after_losing_the_log(true, Loss::Truncated, "k1");
 }
