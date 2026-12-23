@@ -262,7 +262,8 @@ fn v01a_05_newer_format_is_refused_without_touching_files() {
 fn v01a_06_a_second_open_is_refused_while_the_first_serves() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
-    assert!(Store::open(dir.path(), Options::default()).is_err());
+    let second = Store::open(dir.path(), Options::default());
+    assert!(matches!(second, Err(StoreError::Locked)));
     store.check_ready().unwrap();
 }
 
@@ -275,4 +276,93 @@ fn a_database_without_its_format_file_is_refused() {
         Store::open(dir.path(), Options::default()),
         Err(StoreError::Inconsistent(_))
     ));
+}
+
+#[test]
+fn a_lost_database_is_never_recreated_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(open(dir.path()));
+    fs::remove_dir_all(dir.path().join("db")).unwrap();
+    for _ in 0..2 {
+        assert!(Store::open(dir.path(), Options::default()).is_err());
+        assert!(!dir.path().join("db/CURRENT").exists());
+    }
+}
+
+#[test]
+fn an_interrupted_first_start_can_finish() {
+    let dir = tempfile::tempdir().unwrap();
+    let id = open(dir.path()).store_id();
+    let path = dir.path().join("FORMAT");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, text.replace("\"initialized\":true", "\"initialized\":false")).unwrap();
+    fs::remove_dir_all(dir.path().join("db")).unwrap();
+    assert_eq!(open(dir.path()).store_id(), id);
+    assert_eq!(open(dir.path()).store_id(), id);
+}
+
+#[test]
+fn concurrent_first_starts_agree_on_one_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let barrier = Barrier::new(8);
+    let ids: Vec<_> = thread::scope(|scope| {
+        let starts: Vec<_> = (0..8)
+            .map(|_| {
+                scope.spawn(|| {
+                    barrier.wait();
+                    Store::open(dir.path(), Options::default()).map(|store| store.store_id())
+                })
+            })
+            .collect();
+        starts.into_iter().filter_map(|start| start.join().unwrap().ok()).collect()
+    });
+    let id = open(dir.path()).store_id();
+    assert!(!ids.is_empty() && ids.iter().all(|other| *other == id));
+}
+
+#[test]
+fn an_identity_from_another_store_is_denied() {
+    let (first_dir, second_dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (first, second) = (open(first_dir.path()), open(second_dir.path()));
+    tenant_with_access(&first, "t1");
+    tenant_with_access(&second, "t1");
+    let result = second.capture(&login(&first, "t1"), &request("a"), NOW);
+    assert!(matches!(result, Err(StoreError::Denied)));
+}
+
+#[test]
+fn concurrent_provisioning_leaves_one_live_credential() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let (tenant, actor) = (Uuid::from_u128(1), Principal::parse("agent:one").unwrap());
+    let barrier = Barrier::new(8);
+    thread::scope(|scope| {
+        for index in 0..8 {
+            let (store, actor, barrier) = (&store, &actor, &barrier);
+            scope.spawn(move || {
+                barrier.wait();
+                store.provision(tenant, actor, &format!("t{index}"), &[]).unwrap();
+            });
+        }
+    });
+    let live = (0..8).filter(|index| store.authenticate(&format!("t{index}"), NOW).is_ok());
+    assert_eq!(live.count(), 1);
+}
+
+#[test]
+fn provisioning_restores_missing_grants_and_is_otherwise_a_no_op() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let (tenant, actor) = (Uuid::from_u128(1), Principal::parse("agent:one").unwrap());
+    let capture = grant("agent:one", SCOPE, Action::Capture);
+    let both = [capture.clone(), grant("agent:one", SCOPE, Action::Lookup)];
+    store.provision(tenant, &actor, "t1", &both[..1]).unwrap();
+    store.provision(tenant, &actor, "t1", &both).unwrap();
+    store.put_grant(tenant, &Grant { revoked: true, ..capture }).unwrap();
+    store.provision(tenant, &actor, "t1", &both).unwrap();
+    let sequence = store.control_sequence().unwrap();
+    store.provision(tenant, &actor, "t1", &both).unwrap();
+    assert_eq!(store.control_sequence().unwrap(), sequence);
+    let event = store.capture(&login(&store, "t1"), &request("a"), NOW).unwrap();
+    assert!(store.event(&login(&store, "t1"), event.event_id, NOW).unwrap().is_some());
 }

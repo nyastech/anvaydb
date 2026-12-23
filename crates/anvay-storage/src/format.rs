@@ -1,9 +1,9 @@
-//! The `FORMAT` file is read before `RocksDB` opens, so an unsupported store is
-//! refused without touching any of its files.
+//! The data directory's lock and `FORMAT` file. Both are checked before `RocksDB`
+//! opens, so an unsupported store is refused without changing its files.
 
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -11,38 +11,82 @@ use uuid::Uuid;
 use crate::StoreError;
 
 pub const FORMAT_VERSION: u32 = 1;
-const FILE: &str = "FORMAT";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct Format {
     pub version: u32,
     pub store_id: Uuid,
+    /// False until the database first opens completely. No write can have been
+    /// acknowledged before then, so only then may the database be created.
+    pub initialized: bool,
 }
 
-/// Returns the existing format, or creates one in an empty data directory.
-pub fn check_or_create(data_dir: &Path) -> Result<Format, StoreError> {
-    let path = data_dir.join(FILE);
-    if path.try_exists()? {
-        let format: Format =
-            serde_json::from_slice(&fs::read(path)?).map_err(|_| StoreError::Corrupt)?;
-        if format.version != FORMAT_VERSION {
-            return Err(StoreError::UnsupportedFormat {
-                found: format.version,
-                supported: FORMAT_VERSION,
-            });
+/// A data directory that this process owns until the value is dropped.
+pub struct DataDir {
+    path: PathBuf,
+    format: Format,
+    _lock: File,
+}
+
+impl DataDir {
+    /// Locks the directory, then reads its format or creates a new one.
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        fs::create_dir_all(path)?;
+        let lock =
+            OpenOptions::new().create(true).truncate(false).write(true).open(path.join("LOCK"))?;
+        lock.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => StoreError::Locked,
+            TryLockError::Error(error) => StoreError::Io(error),
+        })?;
+        let file = path.join("FORMAT");
+        let format = if file.try_exists()? {
+            read(&file)?
+        } else if path.join("db").try_exists()? {
+            return Err(StoreError::Inconsistent("database exists without a FORMAT file"));
+        } else {
+            let format =
+                Format { version: FORMAT_VERSION, store_id: Uuid::now_v7(), initialized: false };
+            write(path, format)?;
+            format
+        };
+        Ok(Self { path: path.to_owned(), format, _lock: lock })
+    }
+
+    pub const fn format(&self) -> Format {
+        self.format
+    }
+
+    /// Records that the database exists and must never be created again.
+    pub fn mark_initialized(&mut self) -> Result<(), StoreError> {
+        if !self.format.initialized {
+            let format = Format { initialized: true, ..self.format };
+            write(&self.path, format)?;
+            self.format = format;
         }
-        return Ok(format);
+        Ok(())
     }
-    if data_dir.join("db").try_exists()? {
-        return Err(StoreError::Inconsistent("database exists without a FORMAT file"));
+}
+
+fn read(file: &Path) -> Result<Format, StoreError> {
+    #[derive(Deserialize)]
+    struct Version {
+        version: u32,
     }
-    fs::create_dir_all(data_dir)?;
-    let format = Format { version: FORMAT_VERSION, store_id: Uuid::now_v7() };
-    let temporary = data_dir.join("FORMAT.tmp");
+    let bytes = fs::read(file)?;
+    // Read alone first: other fields may differ in a newer format.
+    let Version { version } = serde_json::from_slice(&bytes).map_err(|_| StoreError::Corrupt)?;
+    if version != FORMAT_VERSION {
+        return Err(StoreError::UnsupportedFormat { found: version, supported: FORMAT_VERSION });
+    }
+    serde_json::from_slice(&bytes).map_err(|_| StoreError::Corrupt)
+}
+
+fn write(directory: &Path, format: Format) -> Result<(), StoreError> {
+    let temporary = directory.join("FORMAT.tmp");
     let mut file = File::create(&temporary)?;
     file.write_all(&serde_json::to_vec(&format).map_err(|_| StoreError::Corrupt)?)?;
     file.sync_all()?;
-    fs::rename(temporary, path)?;
-    File::open(data_dir)?.sync_all()?;
-    Ok(format)
+    fs::rename(temporary, directory.join("FORMAT"))?;
+    File::open(directory)?.sync_all()?;
+    Ok(())
 }

@@ -12,6 +12,8 @@ pub enum StoreError {
     PayloadMismatch { existing_event_id: Uuid },
     #[error("store format {found} is not supported; this build supports {supported}")]
     UnsupportedFormat { found: u32, supported: u32 },
+    #[error("another process owns the data directory")]
+    Locked,
     #[error("data directory is inconsistent: {0}")]
     Inconsistent(&'static str),
     #[error("writes are disabled after a storage failure; restart to recover")]

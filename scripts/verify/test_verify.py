@@ -81,7 +81,23 @@ class GateTest(unittest.TestCase):
         self.git("switch", "-q", "main")
         self.git("merge", "-q", "--squash", "work")
         self.commit()
-        self.assertEqual(verify.check_evidence("HEAD"), [])
+        self.assertEqual(verify.check_evidence("HEAD", merged=True), [])
+        self.assertIn("not part of this branch", verify.check_evidence("HEAD")[0])
+
+    def test_tested_commit_must_exist_with_the_recorded_inputs(self):
+        self.write("code.rs", "two")
+        self.commit()
+        folder = self.add_evidence()
+        for wrong, reason in ((self.base, "different inputs from"), ("main", "full commit id")):
+            with self.subTest(wrong):
+                moved = f"verification/V1/results/{wrong}"
+                self.git("mv", folder, moved)
+                manifest = json.loads(Path(f"{moved}/manifest.json").read_text())
+                manifest["commit"] = wrong
+                self.write(f"{moved}/manifest.json", json.dumps(manifest))
+                self.commit()
+                self.assertIn(reason, verify.check_evidence("HEAD")[0])
+                folder = moved
 
     def test_failed_shared_or_incomplete_evidence_blocks(self):
         for changes in ({"decision": "FAIL"}, {"performance": "shared"}, {"files": {}}):
@@ -128,21 +144,23 @@ class GateTest(unittest.TestCase):
         )
 
     def test_only_a_second_person_approving_the_head_counts(self):
-        def review(login="b", state="APPROVED", commit="h", kind="User", role="MEMBER"):
+        def review(login="b", state="APPROVED", commit="h", kind="User"):
             user = {"login": login, "type": kind}
-            return {"user": user, "state": state, "commit_id": commit, "author_association": role}
+            return {"user": user, "state": state, "commit_id": commit}
 
-        def blocked(*reviews):
-            return bool(verify.check_approval(["x"], list(reviews), "a", "h"))
+        def blocked(*reviews, role="write"):
+            permissions = {"a": "admin", "b": role}
+            return bool(verify.check_approval(["x"], list(reviews), permissions, "a", "h"))
 
         self.assertFalse(blocked(review()))
         self.assertTrue(blocked())
         self.assertTrue(blocked(review(login="a")))
         self.assertTrue(blocked(review(commit="old")))
         self.assertTrue(blocked(review(kind="Bot")))
-        self.assertTrue(blocked(review(role="NONE")))
+        self.assertTrue(blocked(review(), role="read"))
+        self.assertTrue(blocked(review(login="unknown")))
         self.assertTrue(blocked(review(), review(state="CHANGES_REQUESTED")))
-        self.assertEqual(verify.check_approval([], [], "a", "h"), [])
+        self.assertEqual(verify.check_approval([], [], {}, "a", "h"), [])
 
 
 if __name__ == "__main__":

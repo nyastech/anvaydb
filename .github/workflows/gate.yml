@@ -38,5 +38,12 @@ jobs:
           author="$(gh api "repos/${REPO}/pulls/${PR}" --jq .user.login)"
           gh api --paginate --slurp "repos/${REPO}/pulls/${PR}/reviews" |
             jq 'add // []' >"${RUNNER_TEMP}/reviews.json"
+          # Effective permission, not the reviewer's association with the organization.
+          jq -r '.[] | select(.user.type == "User") | .user.login' "${RUNNER_TEMP}/reviews.json" |
+            sort -u | while read -r login; do
+              gh api "repos/${REPO}/collaborators/${login}/permission" \
+                --jq '{(.user.login): .permission}'
+            done | jq -s 'add // {}' >"${RUNNER_TEMP}/permissions.json"
           python3 scripts/verify/verify.py gate --base HEAD --head refs/gate/head \
-            --author "${author}" --reviews "${RUNNER_TEMP}/reviews.json"
+            --author "${author}" --reviews "${RUNNER_TEMP}/reviews.json" \
+            --permissions "${RUNNER_TEMP}/permissions.json"

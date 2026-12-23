@@ -105,8 +105,8 @@ impl Store {
         })
     }
 
-    /// Makes `token` the only live credential of a single-user tenant and adds
-    /// its grants. Does nothing if that is already the case.
+    /// Makes `token` the only live credential of a single-user tenant and
+    /// applies its grants. Writes nothing if that is already the case.
     ///
     /// # Errors
     /// Fails if `token` belongs to someone else or the change is not durable.
@@ -114,35 +114,36 @@ impl Store {
         &self, tenant: Uuid, principal: &Principal, token: &str, grants: &[Grant],
     ) -> Result<(), StoreError> {
         let key = credential_key(&hash(token));
-        let credentials: Vec<Row<Credential>> =
-            self.scan(ACCESS, &Key::global(Kind::Credential).into_bytes())?;
-        let others: Vec<_> = credentials
-            .into_iter()
-            .filter(|(other, record)| **other != *key && record.tenant == tenant && !record.revoked)
-            .collect();
+        // Held from the first read, so concurrent calls cannot both succeed.
+        let _guard = self.begin()?;
         let existing: Option<Credential> = self.get(ACCESS, &key)?;
         if existing.as_ref().is_some_and(|c| {
             c.tenant != tenant || c.principal != *principal || c.revoked || c.expires_at.is_some()
         }) {
             return Err(StoreError::Denied);
         }
-        if existing.is_some() && others.is_empty() {
-            return Ok(());
-        }
-        self.change_access(|batch| {
-            self.put(batch, ACCESS, &Key::tenant(Kind::Tenant, tenant).into_bytes(), &true)?;
-            for (other, mut record) in others {
+        let mut batch = WriteBatch::default();
+        let credentials: Vec<Row<Credential>> =
+            self.scan(ACCESS, &Key::global(Kind::Credential).into_bytes())?;
+        for (other, mut record) in credentials {
+            if *other != *key && record.tenant == tenant && !record.revoked {
                 record.revoked = true;
-                self.put(batch, ACCESS, &other, &record)?;
+                self.put(&mut batch, ACCESS, &other, &record)?;
             }
+        }
+        for grant in grants {
+            let key = grant_key(tenant, &grant.principal, &grant.scope, grant.action);
+            if self.get::<Grant>(ACCESS, &key)?.as_ref() != Some(grant) {
+                self.put(&mut batch, ACCESS, &key, grant)?;
+            }
+        }
+        if existing.is_none() {
             let principal = principal.clone();
             let record = Credential { tenant, principal, expires_at: None, revoked: false };
-            self.put(batch, ACCESS, &key, &record)?;
-            grants.iter().try_for_each(|grant| {
-                let key = grant_key(tenant, &grant.principal, &grant.scope, grant.action);
-                self.put(batch, ACCESS, &key, grant)
-            })
-        })
+            self.put(&mut batch, ACCESS, &key, &record)?;
+            self.put(&mut batch, ACCESS, &Key::tenant(Kind::Tenant, tenant).into_bytes(), &true)?;
+        }
+        if batch.is_empty() { Ok(()) } else { self.commit_access(batch) }
     }
 
     /// # Errors
@@ -168,6 +169,10 @@ impl Store {
         &self, identity: &Identity, scope: &ScopePath, action: Action, now: Timestamp,
     ) -> Result<(), StoreError> {
         let live = self.live_credential(identity.credential, now)?;
+        // Callers read records using `identity`, so it must be what is checked.
+        if live.tenant != identity.tenant || live.principal != identity.principal {
+            return Err(StoreError::Denied);
+        }
         let key = grant_key(live.tenant, &live.principal, scope, action);
         let grant: Option<Grant> = self.get(ACCESS, &key)?;
         authorize(&grant, &live.principal, scope, action, now).map_err(|_| StoreError::Denied)
@@ -185,6 +190,11 @@ impl Store {
         let _guard = self.begin()?;
         let mut batch = WriteBatch::default();
         change(&mut batch)?;
+        self.commit_access(batch)
+    }
+
+    /// The caller must hold the coordinator lock.
+    fn commit_access(&self, mut batch: WriteBatch) -> Result<(), StoreError> {
         self.advance(&mut batch, CONTROL_SEQUENCE)?;
         self.commit(batch)
     }

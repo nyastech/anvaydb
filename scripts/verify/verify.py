@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tomllib
 
+COMMIT = re.compile(r"[0-9a-f]{40}")
 RESULTS = re.compile(r"^verification/[^/]+/results/")
 REQUIRED = {"tests.xml", "metrics.json", "review.md"}
 
@@ -79,7 +80,22 @@ def check_history(base: str, head: str) -> list[str]:
     return errors
 
 
-def check_result(ref: str, folder: str, files: dict, digest: str | None) -> list[str]:
+def check_tested_commit(ref: str, tested: str, recorded: str, merged: bool) -> list[str]:
+    """The tested commit must be in this history with the recorded inputs."""
+    if not isinstance(tested, str) or not COMMIT.fullmatch(tested):
+        return ["tested commit is not a full commit id"]
+    try:
+        git("merge-base", "--is-ancestor", tested, ref)
+    except GateError:
+        # A squash merge drops the branch commits. The pull request gate checked
+        # them, and the digest still ties the evidence to this tree.
+        return [] if merged else ["tested commit is not part of this branch"]
+    if input_digest(tested) != recorded:
+        return ["tested commit has different inputs from the evidence"]
+    return []
+
+
+def check_result(ref: str, folder: str, files: dict, digest: str | None, merged: bool) -> list[str]:
     """Returns the reasons one result folder is not valid PASS evidence."""
     try:
         manifest = json.loads(show(ref, f"{folder}/manifest.json"))
@@ -93,6 +109,8 @@ def check_result(ref: str, folder: str, files: dict, digest: str | None) -> list
         errors.append(f"decision is {decision}")
     if digest is not None and recorded != digest:
         errors.append("evidence is for different inputs")
+    # Earlier phases were merged by squash, so their commits may be gone.
+    errors += check_tested_commit(ref, tested, recorded, merged or digest is None)
     if folder.rsplit("/", 1)[1] != tested:
         errors.append("folder does not match the tested commit")
     if performance != "isolated":
@@ -108,7 +126,7 @@ def check_result(ref: str, folder: str, files: dict, digest: str | None) -> list
     return errors
 
 
-def check_evidence(ref: str) -> list[str]:
+def check_evidence(ref: str, merged: bool = False) -> list[str]:
     files, errors = tree(ref), []
     for path, (mode, _oid) in files.items():
         if RESULTS.match(path) and mode != "100644":
@@ -125,7 +143,7 @@ def check_evidence(ref: str) -> list[str]:
             if path.startswith(prefix)
         })
         wanted = digest if phase == current else None
-        reasons = {folder: check_result(ref, folder, files, wanted) for folder in folders}
+        reasons = {folder: check_result(ref, folder, files, wanted, merged) for folder in folders}
         if not folders:
             errors.append(f"{step}: BLOCKED, no evidence")
         elif all(reasons.values()):
@@ -145,7 +163,9 @@ def sensitive_changes(base: str, head: str) -> list[str]:
     return sorted(p for p in changed if any(fnmatch.fnmatchcase(p, pat) for pat in patterns))
 
 
-def check_approval(changed: list[str], reviews: list, author: str, head: str) -> list[str]:
+def check_approval(
+    changed: list[str], reviews: list, permissions: dict, author: str, head: str
+) -> list[str]:
     """A writer other than the author must have approved exactly this head."""
     latest = {}
     for review in reviews:
@@ -156,7 +176,7 @@ def check_approval(changed: list[str], reviews: list, author: str, head: str) ->
         and review["commit_id"] == head
         and login != author
         and review["user"]["type"] == "User"
-        and review["author_association"] in {"OWNER", "MEMBER", "COLLABORATOR"}
+        and permissions.get(login) in {"admin", "write"}
         for login, review in latest.items()
     )
     if not changed or approved:
@@ -168,26 +188,31 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("digest").add_argument("--ref", default="HEAD")
-    commands.add_parser("evidence").add_argument("--ref", default="HEAD")
+    evidence = commands.add_parser("evidence")
+    evidence.add_argument("--ref", default="HEAD")
+    evidence.add_argument("--merged", action="store_true", help="ref is a squash merge on main")
     gate = commands.add_parser("gate")
     gate.add_argument("--base", required=True)
     gate.add_argument("--head", required=True)
     gate.add_argument("--author", required=True)
     gate.add_argument("--reviews", required=True, help="JSON file from the reviews API")
+    gate.add_argument("--permissions", required=True, help="JSON map of login to permission")
     args = parser.parse_args()
     try:
         if args.command == "digest":
             print(input_digest(args.ref))
             return 0
         if args.command == "evidence":
-            errors = check_evidence(args.ref)
+            errors = check_evidence(args.ref, args.merged)
         else:
             head = git("rev-parse", f"{args.head}^{{commit}}").decode().strip()
             with open(args.reviews, encoding="utf-8") as handle:
                 reviews = json.load(handle)
+            with open(args.permissions, encoding="utf-8") as handle:
+                permissions = json.load(handle)
             changed = sensitive_changes(args.base, head)
             errors = check_history(args.base, head) + check_evidence(head)
-            errors += check_approval(changed, reviews, args.author, head)
+            errors += check_approval(changed, reviews, permissions, args.author, head)
     except (GateError, KeyError, ValueError) as error:
         errors = [f"cannot verify: {error}"]
     for error in errors:

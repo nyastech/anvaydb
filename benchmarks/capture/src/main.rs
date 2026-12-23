@@ -111,17 +111,18 @@ fn body(id: usize) -> Value {
 /// One client. A paced request's latency starts when it was due, so a slow
 /// server cannot hide the wait it causes.
 async fn client(
-    http: Client, url: String, variant: Variant, next: Arc<AtomicUsize>, start: Instant,
+    http: Client, url: String, variant: Variant, next: Arc<AtomicUsize>, range: (usize, usize),
+    start: Instant,
 ) -> Result<Vec<Duration>> {
     let mut latencies = Vec::new();
     loop {
         let index = next.fetch_add(1, Ordering::Relaxed);
-        if index >= variant.warmup + variant.requests {
+        if index >= range.1 {
             return Ok(latencies);
         }
         let mut due = Instant::now();
         if variant.writes_per_second > 0 {
-            let offset = u32::try_from(index)?;
+            let offset = u32::try_from(index - range.0)?;
             due = start + Duration::from_secs(1) * offset / variant.writes_per_second;
             sleep_until(due.into()).await;
         }
@@ -132,9 +133,7 @@ async fn client(
         if status != 202 {
             return Err(format!("capture returned {status}").into());
         }
-        if index >= variant.warmup {
-            latencies.push(due.elapsed());
-        }
+        latencies.push(due.elapsed());
     }
 }
 
@@ -154,16 +153,16 @@ fn wal_bytes(dir: &Path) -> Result<u64> {
     Ok(total)
 }
 
-async fn measure(program: &Path, variant: Variant, run: usize) -> Result<Measurement> {
-    let dir = tempfile::tempdir()?;
-    let server = Server::start(program, dir.path())?;
-    let http = Client::new();
-    let url = format!("{}/v1/experience?wait=captured", server.base);
-    let next = Arc::new(AtomicUsize::new(0));
+/// Sends requests `range.0..range.1` and returns sorted latencies and the time taken.
+async fn load(
+    http: &Client, url: &str, variant: Variant, range: (usize, usize),
+) -> Result<(Vec<Duration>, f64)> {
+    let next = Arc::new(AtomicUsize::new(range.0));
     let start = Instant::now();
     let mut clients = JoinSet::new();
     for _ in 0..variant.clients {
-        clients.spawn(client(http.clone(), url.clone(), variant, Arc::clone(&next), start));
+        let next = Arc::clone(&next);
+        clients.spawn(client(http.clone(), url.to_owned(), variant, next, range, start));
     }
     let mut latencies = Vec::new();
     while let Some(finished) = clients.join_next().await {
@@ -171,18 +170,28 @@ async fn measure(program: &Path, variant: Variant, run: usize) -> Result<Measure
     }
     let elapsed = start.elapsed().as_secs_f64();
     latencies.sort_unstable();
-    let attempts = u32::try_from(variant.warmup + variant.requests)?;
-    let logical = u32::try_from(
-        logical_id(variant.warmup + variant.requests - 1, variant.duplicate_percent) + 1,
-    )?;
+    Ok((latencies, elapsed))
+}
+
+async fn measure(program: &Path, variant: Variant, run: usize) -> Result<Measurement> {
+    let dir = tempfile::tempdir()?;
+    let server = Server::start(program, dir.path())?;
+    let http = Client::new();
+    let url = format!("{}/v1/experience?wait=captured", server.base);
+    // Warm-up finishes first, so latency and throughput cover the same requests.
+    load(&http, &url, variant, (0, variant.warmup)).await?;
+    let end = variant.warmup + variant.requests;
+    let (latencies, elapsed) = load(&http, &url, variant, (variant.warmup, end)).await?;
+    let first = logical_id(variant.warmup, variant.duplicate_percent);
+    let logical = logical_id(end - 1, variant.duplicate_percent) + 1 - first;
     Ok(Measurement {
         variant,
         run,
         p50_ms: percentile(&latencies, 50),
         p95_ms: percentile(&latencies, 95),
         p99_ms: percentile(&latencies, 99),
-        attempts_per_second: f64::from(attempts) / elapsed,
-        logical_events_per_second: f64::from(logical) / elapsed,
+        attempts_per_second: f64::from(u32::try_from(variant.requests)?) / elapsed,
+        logical_events_per_second: f64::from(u32::try_from(logical)?) / elapsed,
         peak_rss_kib: server.peak_rss_kib()?,
         wal_bytes: wal_bytes(dir.path())?,
     })
@@ -199,7 +208,8 @@ async fn main() -> Result<()> {
         writes_per_second: 5,
         duplicate_percent: 0,
         requests: paced,
-        warmup: warmup / 20,
+        // Even, so duplicate pairs never straddle the two phases.
+        warmup: if args.full { 50 } else { 10 },
     }];
     for clients in [1, 8, 32] {
         for duplicate_percent in [0, 50] {

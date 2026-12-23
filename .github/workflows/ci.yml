@@ -50,4 +50,4 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: ./bolt verify
+      - run: ./bolt verify --merged

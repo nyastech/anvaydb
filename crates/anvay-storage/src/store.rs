@@ -8,7 +8,7 @@ use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use crate::StoreError;
-use crate::format::check_or_create;
+use crate::format::DataDir;
 use crate::keys::{CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, Key, Kind, META, STORE_ID};
 use crate::records::{decode, encode};
 
@@ -38,11 +38,25 @@ pub struct RecordCounts {
 }
 
 pub struct Store {
+    // Dropped in this order: the database closes before the lock is released.
     db: DB,
+    _data_dir: DataDir,
     id: Uuid,
     coordinator: Mutex<()>,
     writable: AtomicBool,
     fault: Option<FaultHook>,
+}
+
+/// Synced, with the WAL on. Every write uses these options.
+fn durable() -> WriteOptions {
+    let mut options = WriteOptions::default();
+    options.set_sync(true);
+    options.disable_wal(false);
+    options
+}
+
+fn family<'a>(db: &'a DB, name: &str) -> Result<&'a ColumnFamily, StoreError> {
+    db.cf_handle(name).ok_or(StoreError::Inconsistent("column family is missing"))
 }
 
 impl Store {
@@ -52,34 +66,37 @@ impl Store {
     /// Fails if the format is unsupported, another process owns the directory,
     /// or the files are inconsistent.
     pub fn open(data_dir: &Path, options: Options) -> Result<Self, StoreError> {
-        let format = check_or_create(data_dir)?;
+        let mut directory = DataDir::open(data_dir)?;
+        let format = directory.format();
         let mut rocks = rocksdb::Options::default();
-        rocks.create_if_missing(true);
-        rocks.create_missing_column_families(true);
+        // Once initialized, missing files mean lost data, never a new store.
+        rocks.create_if_missing(!format.initialized);
+        rocks.create_missing_column_families(!format.initialized);
         rocks.set_compression_type(rocksdb::DBCompressionType::Lz4);
         let db = DB::open_cf(&rocks, data_dir.join("db"), FAMILIES)?;
-        let store = Self {
+        let identity = db.get_cf(family(&db, META)?, STORE_ID)?;
+        match identity.map(|bytes| decode::<Uuid>(&bytes)).transpose()? {
+            Some(id) if id == format.store_id => {}
+            Some(_) => {
+                return Err(StoreError::Inconsistent("FORMAT and database identities differ"));
+            }
+            None if format.initialized => {
+                return Err(StoreError::Inconsistent("database has no identity"));
+            }
+            None => {
+                let record = encode(&format.store_id)?;
+                db.put_cf_opt(family(&db, META)?, STORE_ID, record, &durable())?;
+            }
+        }
+        directory.mark_initialized()?;
+        Ok(Self {
             db,
+            _data_dir: directory,
             id: format.store_id,
             coordinator: Mutex::new(()),
             writable: AtomicBool::new(true),
             fault: options.fault,
-        };
-        store.check_identity()?;
-        Ok(store)
-    }
-
-    fn check_identity(&self) -> Result<(), StoreError> {
-        match self.get::<Uuid>(META, STORE_ID)? {
-            Some(id) if id == self.id => Ok(()),
-            Some(_) => Err(StoreError::Inconsistent("FORMAT and database identities differ")),
-            None => {
-                let _guard = self.begin()?;
-                let mut batch = WriteBatch::default();
-                self.put(&mut batch, META, STORE_ID, &self.id)?;
-                self.commit(batch)
-            }
-        }
+        })
     }
 
     #[must_use]
@@ -119,12 +136,9 @@ impl Store {
     /// Writes one synced batch. After a failure the durable outcome is unknown,
     /// so all writes stop until a restart replays the WAL.
     pub(crate) fn commit(&self, batch: WriteBatch) -> Result<(), StoreError> {
-        let mut options = WriteOptions::default();
-        options.set_sync(true);
-        options.disable_wal(false);
         let result = self
             .reach(FaultPoint::BeforeCommit)
-            .and_then(|()| self.db.write_opt(batch, &options).map_err(StoreError::from))
+            .and_then(|()| self.db.write_opt(batch, &durable()).map_err(StoreError::from))
             .and_then(|()| self.reach(FaultPoint::AfterCommit));
         if result.is_err() {
             self.writable.store(false, Ordering::Release);
@@ -137,7 +151,7 @@ impl Store {
     }
 
     fn family(&self, name: &str) -> Result<&ColumnFamily, StoreError> {
-        self.db.cf_handle(name).ok_or(StoreError::Inconsistent("column family is missing"))
+        family(&self.db, name)
     }
 
     pub(crate) fn get<T: DeserializeOwned>(

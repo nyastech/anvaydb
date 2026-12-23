@@ -25,9 +25,11 @@ impl Timestamp {
     pub fn parse_rfc3339(raw: &str) -> Result<Self, InvalidInput> {
         let invalid = InvalidInput::new("observed_at", "must be an RFC 3339 time");
         let parsed = OffsetDateTime::parse(raw, &Rfc3339).map_err(|_| invalid.clone())?;
-        i64::try_from(parsed.unix_timestamp_nanos().div_euclid(1_000))
-            .map(Self)
-            .map_err(|_| invalid)
+        let micros = i64::try_from(parsed.unix_timestamp_nanos().div_euclid(1_000))
+            .map_err(|_| invalid.clone())?;
+        // Converting to UTC can leave the years RFC 3339 can express.
+        Self(micros).to_rfc3339().map_err(|_| invalid)?;
+        Ok(Self(micros))
     }
 
     /// # Errors

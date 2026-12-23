@@ -66,6 +66,9 @@ fn v03a_08_times_must_be_rfc3339() {
     for raw in ["", "yesterday", "2026-12-23", "2026-13-01T00:00:00Z", "2026-12-23T06:00:00"] {
         assert!(Timestamp::parse_rfc3339(raw).is_err(), "{raw}");
     }
+    for raw in ["9999-12-31T23:59:59-01:00", "0000-01-01T00:00:00+01:00"] {
+        assert!(Timestamp::parse_rfc3339(raw).is_err(), "{raw}");
+    }
     let shifted = Timestamp::parse_rfc3339("2026-12-23T11:30:00+05:30").unwrap();
     assert_eq!(shifted.to_rfc3339().unwrap(), "2026-12-23T06:00:00Z");
 }
