@@ -52,6 +52,10 @@ impl Files {
     fn record_write(&mut self) -> Result<(), StoreError> {
         self.directory.record_write(&mut self.log)
     }
+
+    fn confirm(&self) -> Result<(), StoreError> {
+        self.log.confirm()
+    }
 }
 
 pub struct Store {
@@ -178,6 +182,17 @@ impl Store {
             .and_then(|()| self.db.write_opt(batch, &durable()).map_err(StoreError::from))
             .and_then(|()| self.record_write())
             .and_then(|()| self.reach(FaultPoint::AfterCommit));
+        self.stop_writes_on_failure(result)
+    }
+
+    /// Confirms that earlier writes are still durable, before reporting success
+    /// for a request that needs no new write.
+    pub(crate) fn confirm_durable(&self) -> Result<(), StoreError> {
+        let result = self.files.lock().unwrap_or_else(PoisonError::into_inner).confirm();
+        self.stop_writes_on_failure(result)
+    }
+
+    fn stop_writes_on_failure(&self, result: Result<(), StoreError>) -> Result<(), StoreError> {
         if result.is_err() {
             self.writable.store(false, Ordering::Release);
         }

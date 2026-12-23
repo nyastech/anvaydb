@@ -43,6 +43,7 @@ impl Store {
         let now = clock();
         self.check_access(identity, &request.scope, Action::Capture, now)?;
         if let Some(captured) = self.replay(identity, request, fingerprint)? {
+            self.confirm_durable()?;
             return Ok(captured);
         }
         let mut batch = WriteBatch::default();

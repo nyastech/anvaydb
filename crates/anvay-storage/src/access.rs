@@ -142,7 +142,7 @@ impl Store {
             self.put(&mut batch, ACCESS, &key, &record)?;
             self.put(&mut batch, ACCESS, &Key::tenant(Kind::Tenant, tenant).into_bytes(), &true)?;
         }
-        if batch.is_empty() { Ok(()) } else { self.commit_access(batch) }
+        if batch.is_empty() { self.confirm_durable() } else { self.commit_access(batch) }
     }
 
     /// Revokes every credential of a tenant. Writes nothing if none are live.
@@ -153,7 +153,7 @@ impl Store {
         let _guard = self.begin()?;
         let mut batch = WriteBatch::default();
         self.revoke_others(&mut batch, tenant, None)?;
-        if batch.is_empty() { Ok(()) } else { self.commit_access(batch) }
+        if batch.is_empty() { self.confirm_durable() } else { self.commit_access(batch) }
     }
 
     /// The caller must hold the coordinator lock.

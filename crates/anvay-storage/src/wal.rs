@@ -7,6 +7,7 @@
 //! that was really torn. If something does, the log is damaged.
 
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::StoreError;
@@ -81,6 +82,8 @@ fn logs(database: &Path) -> Result<Vec<(u64, PathBuf)>, StoreError> {
 pub struct LiveLog {
     pub number: u64,
     path: PathBuf,
+    /// Device and inode. `RocksDB` keeps the file open, so they cannot be reused.
+    identity: (u64, u64),
     length: u64,
 }
 
@@ -88,16 +91,29 @@ impl LiveLog {
     /// Finds the newest log. Call it once the database is open.
     pub fn find(database: &Path) -> Result<Self, StoreError> {
         let (number, path) = logs(database)?.pop().ok_or(MISSING)?;
-        let length = fs::metadata(&path)?.len();
-        Ok(Self { number, path, length })
+        let metadata = fs::metadata(&path)?;
+        let identity = (metadata.dev(), metadata.ino());
+        Ok(Self { number, path, identity, length: metadata.len() })
+    }
+
+    /// The log's length, if its path still names the file `RocksDB` writes to.
+    fn current_length(&self) -> Option<u64> {
+        let metadata = fs::metadata(&self.path).ok()?;
+        ((metadata.dev(), metadata.ino()) == self.identity).then_some(metadata.len())
+    }
+
+    /// Confirms that earlier writes are still on disk, when nothing new is written.
+    pub fn confirm(&self) -> Result<(), StoreError> {
+        self.current_length().map(|_| ()).ok_or(MISSING)
     }
 
     /// Confirms that the latest write is in a log that still exists. Writes to
-    /// a deleted file succeed, but would be gone after a restart. The folder is
+    /// a deleted or replaced file succeed, but would be gone after a restart. The folder is
     /// listed only when `RocksDB` has moved to a new log.
     pub fn follow(&mut self, database: &Path) -> Result<(), StoreError> {
-        let length = fs::metadata(&self.path).map_or(0, |metadata| metadata.len());
-        if length > self.length {
+        if let Some(length) = self.current_length()
+            && length > self.length
+        {
             self.length = length;
             return Ok(());
         }

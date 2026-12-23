@@ -183,31 +183,47 @@ fn the_required_log_moves_on_when_the_database_starts_a_new_one() {
     assert_eq!(store.record_counts(login(&store, "t1").tenant()).unwrap().events, 100);
 }
 
-#[test]
-fn a_log_deleted_while_running_stops_writes_and_the_next_start() {
-    // Deleted after a write, then before the first write of a session.
-    for write_first in [true, false] {
-        let dir = tempfile::tempdir().unwrap();
-        let store = open(dir.path());
-        tenant_with_access(&store, "t1");
-        let capture = |store: &Store, key: &str| {
-            let request = CaptureRequest { idempotency_key: Some(key.to_owned()), ..request("a") };
-            store.capture(&login(store, "t1"), &request, || NOW)
-        };
-        capture(&store, "k1").unwrap();
-        drop(store);
-        let store = open(dir.path());
-        if write_first {
-            capture(&store, "k2").unwrap();
-        }
-        let live = newest_log(dir.path());
-        // An older log must not be mistaken for the one just written.
-        fs::write(live.with_file_name("000001.log"), []).unwrap();
-        fs::remove_file(live).unwrap();
-        assert!(matches!(capture(&store, "k3"), Err(StoreError::Inconsistent(_))));
-        assert!(matches!(capture(&store, "k4"), Err(StoreError::WritesDisabled)));
-        drop(store);
+/// Deletes or replaces the live log of a running store, then sends one more
+/// request with `key`. Only `k1` is a retry.
+fn capture_after_losing_the_log(write_first: bool, replace: bool, key: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let capture = |store: &Store, key: &str| {
+        let request = CaptureRequest { idempotency_key: Some(key.to_owned()), ..request("a") };
+        store.capture(&login(store, "t1"), &request, || NOW)
+    };
+    let store = open(dir.path());
+    tenant_with_access(&store, "t1");
+    capture(&store, "k1").unwrap();
+    drop(store);
+    let store = open(dir.path());
+    if write_first {
+        capture(&store, "k2").unwrap();
+    }
+    let live = newest_log(dir.path());
+    let bytes = fs::read(&live).unwrap();
+    // An older log must not be mistaken for the one just written.
+    fs::write(live.with_file_name("000001.log"), []).unwrap();
+    fs::remove_file(&live).unwrap();
+    if replace {
+        fs::write(&live, [bytes, vec![0; 100_000]].concat()).unwrap();
+    }
+    let case = format!("write_first {write_first}, replace {replace}, key {key}");
+    assert!(matches!(capture(&store, key), Err(StoreError::Inconsistent(_))), "{case}");
+    assert!(matches!(capture(&store, "k9"), Err(StoreError::WritesDisabled)), "{case}");
+    drop(store);
+    if !replace {
         let reopened = Store::open(dir.path(), Options::default());
-        assert!(matches!(reopened, Err(StoreError::Inconsistent(_))), "{write_first}");
+        assert!(matches!(reopened, Err(StoreError::Inconsistent(_))), "{case}");
+    }
+}
+
+#[test]
+fn a_log_lost_while_running_stops_acknowledgements_of_writes_and_retries() {
+    for write_first in [true, false] {
+        for replace in [true, false] {
+            for key in ["k1", "k3"] {
+                capture_after_losing_the_log(write_first, replace, key);
+            }
+        }
     }
 }
