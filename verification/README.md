@@ -39,7 +39,8 @@ refuse in-memory folders, where a synced write costs nothing.
 - Evidence records the tested commit and a digest of the path, mode and content
   of every tracked file outside `verification/*/results/**`.
 - Commits after the tested commit may only **add** regular, non-executable files
-  under `verification/*/results/**`.
+  under `verification/*/results/**`. Once published, evidence applies to any
+  tree with the same input digest.
 - Published evidence is append-only. A pull request that modifies, renames or
   deletes a result file already on its base branch fails. Corrections are added
   as a new result directory.

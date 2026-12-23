@@ -29,3 +29,13 @@ operators to reissue unconfirmed changes before enabling reads.
   RocksDB has flushed the older log and removed it. RocksDB tracks the logs it
   closes, so the harmful case needs someone to delete the live log and plant the
   empty file. Decision 0001 leaves forged files out of scope.
+- **Deleting an older log while the server runs does not stop retries.** After
+  RocksDB moves to a new log it may still need older ones, and telling expected
+  removal from loss would mean duplicating its bookkeeping. Nothing is lost
+  silently: RocksDB tracks closed logs and refuses the next start, which a
+  regression test proves.
+- **Published evidence ignores changes that were made and then reverted.** After
+  a squash merge the tested commit is gone, so the evidence is matched by input
+  digest. A matching digest means every input is byte-identical to what was
+  tested, so the result still applies. Intermediate commits are checked for new
+  evidence, before it is published.

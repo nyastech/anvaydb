@@ -179,6 +179,18 @@ fn the_required_log_moves_on_when_the_database_starts_a_new_one() {
     fs::remove_file(&live).unwrap();
     assert!(Store::open(dir.path(), Options::default()).is_err());
     fs::write(live, bytes).unwrap();
+    // Other column families still need the older log, so losing it is caught too.
+    let older = fs::read_dir(dir.path().join("db"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|e| e == "log"))
+        .min()
+        .unwrap();
+    assert_ne!(older, newest_log(dir.path()));
+    let bytes = fs::read(&older).unwrap();
+    fs::remove_file(&older).unwrap();
+    assert!(Store::open(dir.path(), Options::default()).is_err());
+    fs::write(older, bytes).unwrap();
     let store = open(dir.path());
     assert_eq!(store.record_counts(login(&store, "t1").tenant()).unwrap().events, 100);
 }
