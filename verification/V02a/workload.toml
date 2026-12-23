@@ -1,0 +1,5 @@
+seed = 20261223
+decisions = 10000
+tenants = 8
+scopes_per_tenant = 64
+principals_per_tenant = 32

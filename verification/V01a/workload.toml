@@ -1,0 +1,4 @@
+seed = 20261223
+clean_installs = 5
+restarts_per_install = 1
+network_after_dependency_fetch = false

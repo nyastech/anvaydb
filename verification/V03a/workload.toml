@@ -1,0 +1,13 @@
+seed = 20261223
+clients = [1, 8, 32]
+duplicate_ratios = [0.0, 0.5]
+requests_per_variant = 10000
+warmup_requests = 1000
+runs = 5
+payload_mix = { text = 0.5, json = 0.5 }
+sync_wal = true
+
+[reference]
+clients = 16
+writes_per_second = 5
+minimum_requests = 10000
