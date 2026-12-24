@@ -269,11 +269,13 @@ impl Store {
     /// # Errors
     /// Fails if a scan fails.
     pub fn record_counts(&self, tenant: Uuid) -> Result<RecordCounts, StoreError> {
+        // One view, so a capture committed meanwhile is counted fully or not at all.
+        let view = self.snapshot();
         Ok(RecordCounts {
-            events: self.count(EVENTS, Kind::Event, tenant)?,
-            receipts: self.count(EVENTS, Kind::Receipt, tenant)?,
-            jobs: self.count(JOBS, Kind::Job, tenant)?,
-            changes: self.count(CHANGES, Kind::Change, tenant)?,
+            events: self.count(&view, EVENTS, Kind::Event, tenant)?,
+            receipts: self.count(&view, EVENTS, Kind::Receipt, tenant)?,
+            jobs: self.count(&view, JOBS, Kind::Job, tenant)?,
+            changes: self.count(&view, CHANGES, Kind::Change, tenant)?,
         })
     }
 
@@ -293,11 +295,13 @@ impl Store {
         Ok(found)
     }
 
-    fn count(&self, family: &str, kind: Kind, tenant: Uuid) -> Result<usize, StoreError> {
+    fn count(
+        &self, view: &Snapshot<'_>, family: &str, kind: Kind, tenant: Uuid,
+    ) -> Result<usize, StoreError> {
         let prefix = Key::tenant(kind, tenant).into_bytes();
         let start = IteratorMode::From(&prefix, Direction::Forward);
         let mut count = 0;
-        for entry in self.db.iterator_cf(self.family(family)?, start) {
+        for entry in view.iterator_cf(self.family(family)?, start) {
             if !entry?.0.starts_with(&prefix) {
                 break;
             }

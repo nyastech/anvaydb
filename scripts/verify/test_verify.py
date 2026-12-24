@@ -103,6 +103,7 @@ class GateTest(unittest.TestCase):
             ({"metrics.json": '{"metrics": {"p95_ms": 11}}'}, "limit not met"),
             ({"metrics.json": '{"metrics": {"p95_ms": NaN}}'}, "limit not met"),
             ({"metrics.json": '{"metrics": {}}'}, "limit not met"),
+            ({"metrics.json": '{"metrics": {"p95_ms": -1}}'}, "limit not met"),
             ({"metrics.json": '{"metrics": {"p95_ms": -Infinity}}'}, "limit not met"),
             ({"metrics.json": '{"metrics": {"p95_ms": -1e999}}'}, "limit not met"),
             ({"raw-metrics.json": '{"metrics": {"p95_ms": 9}}'}, "match the raw reports"),
@@ -221,6 +222,13 @@ class GateTest(unittest.TestCase):
         self.write("code.rs", "one")
         self.commit()
         self.assertEqual(verify.accepted_baseline("HEAD", "V1"), first)
+
+    def test_the_latest_of_several_results_for_the_same_inputs_is_the_baseline(self):
+        # Repeated, so an order based on commit hashes cannot pass by luck.
+        for _ in range(8):
+            tested = self.git("rev-parse", "HEAD")
+            self.add_evidence()
+            self.assertEqual(verify.accepted_baseline("HEAD", "V1"), tested)
 
     def test_edited_evidence_for_an_intermediate_revision_blocks(self):
         folder = self.add_evidence(decision="FAIL")

@@ -16,7 +16,7 @@ fn store_with_wal(dir: &Path) -> (std::path::PathBuf, Vec<u8>) {
     tenant_with_access(&store, "t1");
     for index in 0..20 {
         let key = Some(format!("k{index}"));
-        let request = CaptureRequest { idempotency_key: key, ..request("a") };
+        let request = anvay_core::CaptureRequest { idempotency_key: key, ..request("a") };
         store.capture(&login(&store, "t1"), &request, || NOW).unwrap();
     }
     drop(store);
@@ -209,7 +209,8 @@ enum Loss {
 fn capture_after_losing_the_log(write_first: bool, loss: Loss, key: &str) {
     let dir = tempfile::tempdir().unwrap();
     let capture = |store: &Store, key: &str| {
-        let request = CaptureRequest { idempotency_key: Some(key.to_owned()), ..request("a") };
+        let request =
+            anvay_core::CaptureRequest { idempotency_key: Some(key.to_owned()), ..request("a") };
         store.capture(&login(store, "t1"), &request, || NOW)
     };
     let store = open(dir.path());
@@ -257,4 +258,25 @@ fn a_log_lost_while_running_stops_acknowledgements_of_writes_and_retries() {
     for key in ["k1", "k3"] {
         capture_after_losing_the_log(true, Loss::Truncated, key);
     }
+}
+
+#[test]
+fn counts_taken_during_captures_agree_with_each_other() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let tenant = tenant_with_access(&store, "t1");
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            let sent =
+                |key| anvay_core::CaptureRequest { idempotency_key: Some(key), ..request("a") };
+            (0..300).for_each(|n| {
+                store.capture(&login(&store, "t1"), &sent(format!("{n}")), || NOW).unwrap();
+            });
+        });
+        while !writer.is_finished() {
+            let RecordCounts { events, receipts, jobs, changes } =
+                store.record_counts(tenant).unwrap();
+            assert_eq!([receipts, jobs, changes], [events; 3]);
+        }
+    });
 }

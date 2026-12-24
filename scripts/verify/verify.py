@@ -246,24 +246,24 @@ def accepted_baseline(base: str, step: str) -> str | None:
     One merge can add results for several revisions. Only the one matching the
     merged inputs was accepted. After a revert, that is the older evidence for
     the inputs base holds now."""
-    current = input_digest(base)
-    for path in tree(base):
-        if re.fullmatch(rf"verification/{re.escape(step)}/results/[^/]+/manifest\.json", path):
-            manifest = json.loads(show(base, path))
-            if manifest["decision"] == "PASS" and manifest["input_digest"] == current:
-                return manifest["commit"]
     pattern = f":(glob)verification/{step}/results/*/manifest.json"
     log = git("log", "--diff-filter=A", "--format=commit %H", "--name-only", base, "--", pattern)
-    merge, passed = "", False
+    merge, passed = "", []
     for line in filter(None, log.decode().splitlines()):
         if line.startswith("commit "):
             merge = line.removeprefix("commit ")
             continue
         manifest = json.loads(show(base, line))
         if manifest["decision"] == "PASS":
-            passed = True
-            if manifest["input_digest"] == input_digest(merge):
-                return manifest["commit"]
+            passed.append((merge, manifest))
+    # Newest first. The inputs base holds now come before any it held earlier.
+    current = input_digest(base)
+    for merge, manifest in passed:
+        if manifest["input_digest"] == current:
+            return manifest["commit"]
+    for merge, manifest in passed:
+        if manifest["input_digest"] == input_digest(merge):
+            return manifest["commit"]
     if passed:
         raise GateError(f"{step} has published results, but none match the inputs merged with them")
     return None
@@ -312,7 +312,8 @@ def check_outcomes(
     for gate in gates:
         value = metrics.get(gate["metric"])
         number = isinstance(value, (int, float)) and not isinstance(value, bool)
-        low, high = gate.get("min", float("-inf")), gate.get("max", float("inf"))
+        # Every metric is a count, a size or a time, so none can be negative.
+        low, high = gate.get("min", 0), gate.get("max", float("inf"))
         if not number or not math.isfinite(value) or not low <= value <= high:
             errors.append(f"limit not met: {gate['metric']} is {value}")
     if "Decision: PASS" not in review.splitlines():
