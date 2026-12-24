@@ -299,3 +299,49 @@ async fn v05a_05_recall_without_an_index_is_an_error_and_the_rest_works() {
     assert_eq!(lookup(&base, TOKEN, &id).await.status(), 200);
     assert_eq!(status(&base, &id).await, "captured");
 }
+
+/// Lets the server write to its index folders, or not.
+fn set_writable(dir: &std::path::Path, writable: bool) {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if writable { 0o755 } else { 0o555 };
+    let mut folders = vec![dir.join("index/text")];
+    while let Some(folder) = folders.pop() {
+        // Before looking inside, which needs no permission to write.
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+        let entries = std::fs::read_dir(&folder).unwrap().map(|entry| entry.unwrap().path());
+        folders.extend(entries.filter(|path| path.is_dir()));
+    }
+}
+
+#[tokio::test]
+async fn v05a_10_an_index_that_cannot_be_written_stops_only_indexing() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let base = &server.base;
+    let old = event_id(capture(base, TOKEN, &body("old", "alpha")).await).await;
+    wait_indexed(base, &old, "alpha").await;
+    set_writable(dir.path(), false);
+    let new = event_id(capture(base, TOKEN, &body("new", "alpha")).await).await;
+    sleep(Duration::from_secs(2)).await;
+    // Recall still answers, and says that it does not cover everything.
+    let sent = json!({ "scope": SCOPE, "query": "alpha" });
+    let found: Value = post(base, TOKEN, &sent).await.json().await.unwrap();
+    assert_eq!(found["index"], json!({ "up_to_date": false }));
+    assert_eq!(found["layers"]["events"].as_array().unwrap().len(), 1);
+    assert_eq!(status(base, &new).await, "processed");
+    set_writable(dir.path(), true);
+    wait_indexed(base, &new, "alpha").await;
+    assert_eq!(recall(base, "alpha").await.len(), 2);
+    drop(server);
+
+    // The same without any index to fall back on.
+    std::fs::remove_file(dir.path().join("index/text/LIVE")).unwrap();
+    set_writable(dir.path(), false);
+    let server = Server::start(dir.path());
+    let base = &server.base;
+    let last = event_id(capture(base, TOKEN, &body("last", "alpha")).await).await;
+    assert_error(post(base, TOKEN, &sent).await, 503, "INDEX_REBUILDING").await;
+    set_writable(dir.path(), true);
+    wait_indexed(base, &last, "alpha").await;
+    assert_eq!(recall(base, "alpha").await.len(), 3);
+}

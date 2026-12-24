@@ -370,11 +370,109 @@ def check_backlogs(workload: dict, runs: list, metrics: dict) -> list[str]:
     return [f"{name} does not match the raw report" for name in wrong]
 
 
+def problem_in_runs(runs: list, counts: tuple, percentiles: tuple) -> str | None:
+    """Finds a run that is missing, repeated or holds an unusable figure."""
+    if not runs or any(type(run.get(name)) is not int or run[name] < 0 for run in runs for name in counts):
+        return "raw report holds no runs or an unusable count"
+    for run in runs:
+        for name in percentiles:
+            values = [run[name][part] for part in ("p50", "p95", "p99")]
+            if not all(type(value) in (int, float) and math.isfinite(value) and value > 0 for value in values):
+                return f"unusable {name} times in run {run['run']}"
+            if values != sorted(values):
+                return f"contradictory {name} times in run {run['run']}"
+    return None
+
+
+def unlike(metrics: dict, summary: dict) -> list[str]:
+    wrong = [name for name, value in summary.items() if not math.isclose(metrics[name], value, rel_tol=1e-9)]
+    return [f"{name} does not match the raw report" for name in wrong]
+
+
+def check_index(workload: dict, runs: list, metrics: dict) -> list[str]:
+    """Every size must be measured in every run, with changes in it."""
+    counts = ("run", "events", "replaced", "removed", "indexed", "mismatches", "queries")
+    if problem := problem_in_runs(runs, counts, ("first", "warm")):
+        return [problem]
+    expected = sorted((run, size) for run in range(workload["runs"]) for size in workload["profiles"])
+    if sorted((run["run"], run["events"]) for run in runs) != expected:
+        return ["raw report does not hold each size exactly once per run"]
+    for run in runs:
+        if run["queries"] < workload["queries_per_profile"] or not run["replaced"] or not run["removed"]:
+            return [f"index run {run['run']} did not measure the whole workload"]
+        if run["indexed"] != run["events"] - run["removed"]:
+            return [f"index run {run['run']} does not hold every event"]
+        if type(run["rebuild_seconds"]) is not float or not 0 < run["rebuild_seconds"] < math.inf:
+            return [f"unusable rebuild time in run {run['run']}"]
+    large = [run for run in runs if run["events"] == max(workload["profiles"])]
+    return unlike(metrics, {
+        "index_runs": len(large),
+        "largest_profile_events": max(workload["profiles"]),
+        "rebuild_mismatches": sum(run["mismatches"] for run in runs),
+        "rebuild_seconds": max(run["rebuild_seconds"] for run in large),
+        "query_p95_ms": max(max(run["first"]["p95"], run["warm"]["p95"]) for run in large),
+    })
+
+
+def check_visibility(workload: dict, runs: list, metrics: dict) -> list[str]:
+    counts = ("run", "events", "never_visible", "duplicates")
+    if problem := problem_in_runs(runs, counts, ("capture", "visible")):
+        return [problem]
+    if sorted(run["run"] for run in runs) != list(range(workload["runs"])):
+        return ["raw report does not hold each run exactly once"]
+    if any(run["events"] != workload["events_per_run"] for run in runs):
+        return ["a run did not measure the whole workload"]
+    return unlike(metrics, {
+        "visibility_runs": len(runs),
+        "visibility_events": sum(run["events"] for run in runs),
+        "visible_p95_ms": max(run["visible"]["p95"] for run in runs),
+        "never_visible": sum(run["never_visible"] for run in runs),
+        "duplicate_results": sum(run["duplicates"] for run in runs),
+        "capture_p95_ms": statistics.median_low([run["capture"]["p95"] for run in runs]),
+    })
+
+
+def check_recalls(workload: dict, runs: list, starts: list, metrics: dict) -> list[str]:
+    counts = ("run", "events", "recalls", "captures", "errors", "unauthorized", "results")
+    if problem := problem_in_runs(runs, counts, ("recall", "capture")):
+        return [problem]
+    if sorted(run["run"] for run in runs) != list(range(workload["runs"])):
+        return ["raw report does not hold each run exactly once"]
+    share = workload["recalls_per_second"] / workload["writes_per_second"]
+    times = []
+    for run in runs:
+        if run["events"] != workload["events"] or run["recalls"] != share * run["captures"]:
+            return [f"run {run['run']} did not measure the workload"]
+        if len(run["recall_ms"]) != run["recalls"] or nearest_rank(run["recall_ms"], 95) != run["recall"]["p95"]:
+            return [f"the recall times of run {run['run']} do not support its summary"]
+        # Mostly empty answers would be fast and would prove nothing.
+        if run["results"] < run["recalls"]:
+            return [f"run {run['run']} found almost nothing"]
+        times += run["recall_ms"]
+    if any(not 0 < start["ready_ms"] < math.inf or not 0 < start["idle_rss_mib"] < math.inf for start in starts):
+        return ["unusable container start"]
+    return unlike(metrics, {
+        "recall_runs": len(runs),
+        "recall_requests": len(times),
+        "recall_p95_ms": statistics.median_low([run["recall"]["p95"] for run in runs]),
+        "recall_p99_ms": nearest_rank(times, 99),
+        "recall_errors": sum(run["errors"] for run in runs),
+        "unauthorized_results": sum(run["unauthorized"] for run in runs),
+        "capture_p95_ms": statistics.median_low([run["capture"]["p95"] for run in runs]),
+        "container_starts": len(starts),
+    })
+
+
+def nearest_rank(values: list, percent: int) -> float:
+    return sorted(values)[math.ceil(len(values) * percent / 100) - 1]
+
+
 def check_raw(
     ref: str, folder: str, names: list[str], workload: dict, metrics: dict, baseline: str | None
 ) -> list[str]:
     """metrics.json must be exactly what the raw reports say."""
     combined, results, installs, decisions, backlogs = {}, [], [], [], []
+    index, visibility, recalls, starts = [], [], [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -386,6 +484,10 @@ def check_raw(
         installs += report.get("installs", [])
         decisions += report.get("decisions", [])
         backlogs += report.get("backlogs", [])
+        index += report.get("index", [])
+        visibility += report.get("visibility", [])
+        recalls += report.get("recall", [])
+        starts += report.get("container_starts", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
@@ -394,6 +496,12 @@ def check_raw(
         return check_decisions(decisions, metrics)
     if "backlog" in workload:
         return check_backlogs(workload, backlogs, metrics)
+    if "profiles" in workload:
+        return check_index(workload, index, metrics)
+    if "events_per_run" in workload:
+        return check_visibility(workload, visibility, metrics)
+    if "recalls_per_second" in workload:
+        return check_recalls(workload, recalls, starts, metrics)
     if "reference" not in workload:
         return []
     errors = check_sweep(workload, results, metrics)
