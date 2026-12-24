@@ -6,6 +6,8 @@ tenants = 8
 first_attempt_failure_ratio = 0.2
 second_attempt_failure_ratio = 0.05
 lost_workers = 1
+# A lost worker's jobs wait this long, so no drain can be shorter.
+lease_seconds = 30
 arrivals_per_second = 5
 # Captured at the arrival rate after the backlog is empty, with workers running.
 steady_requests = 1000

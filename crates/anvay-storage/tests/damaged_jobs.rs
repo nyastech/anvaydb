@@ -162,3 +162,59 @@ fn a_result_reported_after_the_clock_was_set_back_is_kept() {
     assert_eq!((done.finished, done.claimed), (vec![Some(state)], vec![]));
     assert_eq!(store.job_status(&caller, id, || NOW).unwrap().unwrap().state, state);
 }
+
+/// Damages the database block that holds an event's location, as a failing disk
+/// would, and returns once `RocksDB` refuses to read it.
+fn damage_block(dir: &Path, tenant: Uuid, id: Uuid) {
+    let db = database(dir);
+    let events = db.cf_handle("events").unwrap();
+    db.set_options_cf(events, &[("compression", "kNoCompression")]).unwrap();
+    db.flush_cf(events).unwrap();
+    let mut options = rocksdb::CompactOptions::default();
+    options.set_bottommost_level_compaction(rocksdb::BottommostLevelCompaction::Force);
+    db.compact_range_cf_opt(events, None::<&[u8]>, None::<&[u8]>, &options);
+    let key = [&[6], tenant.as_bytes().as_slice(), id.as_bytes()].concat();
+    let value = db.get_cf(events, &key).unwrap().unwrap();
+    drop(db);
+    let mut damaged = 0;
+    for file in std::fs::read_dir(dir.join("db")).unwrap() {
+        let path = file.unwrap().path();
+        if path.extension().is_none_or(|kind| kind != "sst") {
+            continue;
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        if let Some(at) = bytes.windows(value.len()).position(|part| part == value) {
+            bytes[at] ^= 1;
+            std::fs::write(&path, bytes).unwrap();
+            damaged += 1;
+        }
+    }
+    assert_eq!(damaged, 1);
+    let db = database(dir);
+    assert!(db.get_cf(db.cf_handle("events").unwrap(), &key).is_err());
+}
+
+#[test]
+fn a_job_the_disk_cannot_return_is_set_aside_and_others_go_on() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = caller(&store);
+    let ids: Vec<Uuid> =
+        (0..400).map(|n| store.capture(&caller, &numbered(n), || NOW).unwrap().event_id).collect();
+    drop(store);
+    damage_block(dir.path(), caller.tenant(), ids[200]);
+
+    let store = open(dir.path());
+    let mut claimed = Vec::new();
+    while store.has_due_job(NOW, &JobPolicy::default()) {
+        claimed.extend(exchange(&store, &[], 8, NOW).claimed);
+    }
+    // The block holds some neighbours too, but far from all.
+    assert!((300..400).contains(&claimed.len()), "{}", claimed.len());
+    assert!(claimed.iter().all(|lease| lease.event_id != ids[200]));
+    let waiting = store.queue_stats(NOW).unwrap();
+    assert_eq!((waiting.ready, waiting.leased), (400 - claimed.len(), claimed.len()));
+    assert!(store.is_writable());
+    drop(store);
+    assert!(open(dir.path()).has_due_job(NOW, &JobPolicy::default()), "a restart tries again");
+}

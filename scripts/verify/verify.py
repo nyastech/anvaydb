@@ -345,6 +345,8 @@ def check_backlogs(workload: dict, runs: list, metrics: dict) -> list[str]:
             return [f"contradictory times for backlog run {run['run']}"]
         if run["jobs_lost"] < 1:
             return [f"backlog run {run['run']} lost no worker with jobs in hand"]
+        if run["drain_seconds"] < workload["lease_seconds"]:
+            return [f"backlog run {run['run']} drained before the lost leases could expire"]
         # Arrivals start once that worker is gone, so not quite the whole drain.
         if run["arrivals_during_drain"] < workload["arrivals_per_second"] * run["drain_seconds"] / 2:
             return [f"backlog run {run['run']} had too few arrivals while it drained"]

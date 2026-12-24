@@ -202,7 +202,7 @@ class GateTest(unittest.TestCase):
             "lag_p50_ms": 100.0, "lag_p95_ms": 200.0, "lag_p99_ms": 300.0,
             "unfinished_jobs": 0, "wrong_results": 0, "max_attempts_per_event": 3,
         }
-        workload = {"runs": 2, "backlog": 1000, "steady_requests": 50, "arrivals_per_second": 5, "first_attempt_failure_ratio": 0.2}
+        workload = {"runs": 2, "backlog": 1000, "steady_requests": 50, "arrivals_per_second": 5, "lease_seconds": 4, "first_attempt_failure_ratio": 0.2}
         summary = {
             "backlog_runs": 2, "backlog_jobs": 1000, "drain_jobs_per_second": 200.0,
             "unfinished_jobs": 0, "wrong_results": 0, "max_attempts_per_event": 3,
@@ -229,6 +229,7 @@ class GateTest(unittest.TestCase):
             ({"max_attempts_per_event": 1}, "injected"),
             ({"jobs_lost": 0}, "lost no worker"),
             ({"jobs_lost": None}, "unusable"),
+            ({"drain_seconds": 3.9}, "leases could expire"),
             ({"arrivals_during_drain": 0, "events": 1051}, "too few arrivals"),
             ({"oldest_job_age_seconds": None}, "unusable"),
             ({"unfinished_jobs": -1}, "unusable"),

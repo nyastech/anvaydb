@@ -52,12 +52,21 @@ pub struct Prepared {
     pub queue: Vec<QueueChange>,
 }
 
-/// Treats a record that cannot be decoded like a missing one.
+/// Treats a record that cannot be decoded or read like a missing one.
 fn readable<T>(record: Result<Option<T>, StoreError>) -> Result<Option<T>, StoreError> {
     match record {
-        Err(StoreError::Corrupt) => Ok(None),
+        Err(StoreError::Corrupt | StoreError::Rocks(_)) => Ok(None),
         other => other,
     }
+}
+
+/// Takes a job whose records the disk cannot return out of this process's queue.
+/// The next start tries it again. Nothing is written, as the error may pass, and
+/// the job still counts as waiting in the metrics.
+fn set_aside(due: Due, error: &rocksdb::Error) -> QueueChange {
+    let Due { tenant, event_id, at } = due;
+    tracing::error!(%event_id, %error, "a job cannot be read and waits for a restart");
+    QueueChange { tenant, event_id, removed: Some(at), added: None }
 }
 
 fn job_key(tenant: Uuid, event_id: Uuid) -> Vec<u8> {
@@ -159,8 +168,8 @@ impl Store {
         let Prepared { done, queue } = self.prepare_exchange(&mut batch, request, now)?;
         if !batch.is_empty() {
             self.commit(batch)?;
-            self.requeue(queue);
         }
+        self.requeue(queue);
         Ok(done)
     }
 
@@ -190,7 +199,10 @@ impl Store {
             if seen.contains(&(due.tenant, due.event_id)) {
                 continue;
             }
-            queue.push(self.claim(batch, due, *worker, policy, now, &mut done)?);
+            queue.push(match self.claim(batch, due, *worker, policy, now, &mut done) {
+                Err(StoreError::Rocks(error)) => set_aside(due, &error),
+                change => change?,
+            });
         }
         Ok(Prepared { done, queue })
     }
@@ -272,6 +284,7 @@ impl Store {
         &self, batch: &mut WriteBatch, due: Due, now: Timestamp, done: &mut Exchange,
     ) -> Result<QueueChange, StoreError> {
         let Due { tenant, event_id, .. } = due;
+        tracing::error!(%event_id, "a job was given up because its records are damaged");
         // The real generation is unknown. The time is higher than any count, so
         // no earlier claim can match a later one.
         let generation = u64::try_from(now.as_micros()).unwrap_or(0);

@@ -58,9 +58,22 @@ jobs:
           gh api --paginate --slurp "repos/${REPO}/pulls/${pr}/reviews" |
             jq 'add // []' >"${RUNNER_TEMP}/reviews.json"
           # Effective permission, not the reviewer's association with the organization.
-          # The author's decides whether they need an approval at all.
+          # The author's decides whether they need an approval at all, so it is
+          # listed only if nobody else could have written this branch: it is in
+          # this repository, and every push to it was theirs. Commits themselves
+          # can name anyone. Without this record an approval is needed.
+          branch="$(gh api "repos/${REPO}/pulls/${pr}" --jq \
+            ".head | select(.repo.full_name == \"${REPO}\") | .ref")"
+          pushers=""
+          if [[ -n "${branch}" ]]; then
+            pushers="$(gh api --paginate --method GET "repos/${REPO}/activity" \
+              -f ref="refs/heads/${branch}" -f per_page=100 \
+              --jq '.[] | .actor.login // "unknown"' | sort -u)" || pushers=""
+          fi
           { jq -r '.[] | select(.user.type == "User") | .user.login' "${RUNNER_TEMP}/reviews.json"
-            gh api "repos/${REPO}/pulls/${pr}" --jq '.user | select(.type == "User") | .login'; } |
+            if [[ "${pushers}" == "${author}" ]]; then
+              gh api "repos/${REPO}/pulls/${pr}" --jq '.user | select(.type == "User") | .login'
+            fi; } |
             sort -u | while read -r login; do
               gh api "repos/${REPO}/collaborators/${login}/permission" \
                 --jq '{(.user.login): .permission}'
