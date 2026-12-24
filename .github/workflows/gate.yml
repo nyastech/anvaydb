@@ -64,14 +64,19 @@ jobs:
           # can name anyone. Without this record an approval is needed.
           branch="$(gh api "repos/${REPO}/pulls/${pr}" --jq \
             ".head | select(.repo.full_name == \"${REPO}\") | .ref")"
-          pushers=""
-          if [[ -n "${branch}" ]]; then
-            pushers="$(gh api --paginate --method GET "repos/${REPO}/activity" \
-              -f ref="refs/heads/${branch}" -f per_page=100 \
-              --jq '.[] | .actor.login // "unknown"' | sort -u)" || pushers=""
+          own=false
+          if [[ -n "${branch}" ]] && gh api --paginate --slurp --method GET \
+            "repos/${REPO}/activity" -f ref="refs/heads/${branch}" -f per_page=100 \
+            >"${RUNNER_TEMP}/activity.json"; then
+            # The judged commit must be in the record, or the record may be old.
+            own="$(jq --arg author "${author}" --arg head "${HEAD_SHA}" \
+              'add // [] | (map(.actor.login) | unique) == [$author] and any(.after == $head)' \
+              "${RUNNER_TEMP}/activity.json")"
           fi
-          { jq -r '.[] | select(.user.type == "User") | .user.login' "${RUNNER_TEMP}/reviews.json"
-            if [[ "${pushers}" == "${author}" ]]; then
+          { jq -r --arg author "${author}" \
+              '.[] | select(.user.type == "User" and .user.login != $author) | .user.login' \
+              "${RUNNER_TEMP}/reviews.json"
+            if [[ "${own}" == true ]]; then
               gh api "repos/${REPO}/pulls/${pr}" --jq '.user | select(.type == "User") | .login'
             fi; } |
             sort -u | while read -r login; do
