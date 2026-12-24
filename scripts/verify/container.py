@@ -80,6 +80,12 @@ class Lab:
         self.run("rm", "-f", name)
         self.containers.remove(name)
 
+    def processes(self, name: str, column: str) -> list[str]:
+        """One figure for every process in the container."""
+        # Docker needs the process id to tell which ones are the container's.
+        lines = self.run("top", name, "-eo", f"pid,{column}").stdout.splitlines()[1:]
+        return [line.split()[1] for line in lines]
+
     def address(self, name: str) -> str:
         return "http://" + self.run("port", name, "3141/tcp").stdout.split()[0]
 
@@ -189,8 +195,7 @@ def safe_defaults(lab: Lab) -> None:
     user = image["Config"]["User"]
     if user in ("", "0", "root") or user.startswith(("0:", "root:")):
         raise AssertionError(f"the image runs as {user!r}")
-    top = lab.run("top", container, "-eo", "uid,comm").stdout.split("\n")[1:]
-    expect({line.split()[0] for line in top if line}, {"65532"})
+    expect(lab.processes(container, "uid"), ["65532"])
     health = ""
     deadline = time.monotonic() + READY_SECONDS
     while health != "healthy":
@@ -223,9 +228,9 @@ def clean_start(lab: Lab) -> dict:
     lab.wait_ready(container)
     ready_ms = (time.monotonic() - began) * 1000
     time.sleep(IDLE_SECONDS)
-    status = lab.run("top", container, "-eo", "rss").stdout.split()[1:]
+    memory = lab.processes(container, "rss")
     lab.remove(container)
-    return {"ready_ms": ready_ms, "idle_rss_mib": sum(map(int, status)) / 1024}
+    return {"ready_ms": ready_ms, "idle_rss_mib": sum(map(int, memory)) / 1024}
 
 
 def main() -> int:
