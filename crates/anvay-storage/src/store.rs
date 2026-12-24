@@ -1,0 +1,314 @@
+use std::fs::File;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+use rocksdb::{
+    ColumnFamily, ColumnFamilyDescriptor, DB, DBCompressionType, DBRecoveryMode, Direction,
+    IteratorMode, Snapshot, WriteBatch, WriteOptions,
+};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use uuid::Uuid;
+
+use crate::format::{DataDir, Format, create_private};
+use crate::keys::{CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, Key, Kind, META, STORE_ID};
+use crate::records::{decode, encode};
+use crate::wal::LiveLog;
+use crate::{StoreError, wal};
+
+/// Where a test can interrupt a commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaultPoint {
+    BeforeCommit,
+    AfterCommit,
+}
+
+/// A raw key and its decoded record.
+pub type Row<T> = (Box<[u8]>, T);
+type FaultHook = Box<dyn Fn(FaultPoint) -> Result<(), StoreError> + Send + Sync>;
+
+#[derive(Default)]
+pub struct Options {
+    /// Called around every commit. Only tests set this.
+    pub fault: Option<FaultHook>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RecordCounts {
+    pub events: usize,
+    pub receipts: usize,
+    pub jobs: usize,
+    pub changes: usize,
+}
+
+/// The files outside `RocksDB` that must agree with it.
+struct Files {
+    directory: DataDir,
+    log: LiveLog,
+}
+
+impl Files {
+    fn record_write(&mut self) -> Result<(), StoreError> {
+        self.directory.record_write(&mut self.log)
+    }
+
+    fn confirm(&self) -> Result<(), StoreError> {
+        self.log.confirm()
+    }
+}
+
+pub struct Store {
+    // Dropped in this order: the database closes before the lock is released.
+    db: DB,
+    files: Mutex<Files>,
+    id: Uuid,
+    coordinator: Mutex<()>,
+    writable: AtomicBool,
+    fault: Option<FaultHook>,
+}
+
+/// Synced, with the WAL on. Every write uses these options.
+fn durable() -> WriteOptions {
+    let mut options = WriteOptions::default();
+    options.set_sync(true);
+    options.disable_wal(false);
+    options
+}
+
+fn family<'a>(db: &'a DB, name: &str) -> Result<&'a ColumnFamily, StoreError> {
+    db.cf_handle(name).ok_or(StoreError::Inconsistent("column family is missing"))
+}
+
+fn open_database(path: &Path, format: Format) -> Result<DB, StoreError> {
+    wal::check(path, format.newest_log)?;
+    if !format.initialized {
+        // An existing data directory keeps its permissions, but what is stored
+        // in it is private.
+        create_private(path)?;
+    }
+    let mut options = rocksdb::Options::default();
+    // Once initialized, missing files mean lost data, never a new store.
+    options.create_if_missing(!format.initialized);
+    options.create_missing_column_families(!format.initialized);
+    // A torn final record was never acknowledged, so it may be dropped. Any
+    // other damage must stop startup, not discard the writes after it.
+    options.set_wal_recovery_mode(DBRecoveryMode::TolerateCorruptedTailRecords);
+    options.set_track_and_verify_wals_in_manifest(true);
+    // Families do not inherit these options, so each gets its own.
+    let families = FAMILIES.map(|name| {
+        let mut options = rocksdb::Options::default();
+        options.set_compression_type(DBCompressionType::Lz4);
+        ColumnFamilyDescriptor::new(name, options)
+    });
+    let db = DB::open_cf_descriptors(&options, path, families)?;
+    // Opening replaces a torn log. Its removal must be durable before new writes,
+    // or a later start would see records after a torn one and refuse to run.
+    File::open(path)?.sync_all()?;
+    Ok(db)
+}
+
+impl Store {
+    /// Opens or creates the store in `data_dir`.
+    ///
+    /// # Errors
+    /// Fails if the format is unsupported, another process owns the directory,
+    /// or the files are inconsistent.
+    pub fn open(data_dir: &Path, options: Options) -> Result<Self, StoreError> {
+        let mut directory = DataDir::open(data_dir)?;
+        let format = directory.format();
+        let db = open_database(&directory.database(), format)?;
+        let mut log = LiveLog::find(&directory.database())?;
+        let identity = db.get_cf(family(&db, META)?, STORE_ID)?;
+        match identity.map(|bytes| decode::<Uuid>(&bytes)).transpose()? {
+            Some(id) if id == format.store_id => {}
+            Some(_) => {
+                return Err(StoreError::Inconsistent("FORMAT and database identities differ"));
+            }
+            None if format.initialized => {
+                return Err(StoreError::Inconsistent("database has no identity"));
+            }
+            None => {
+                let record = encode(&format.store_id)?;
+                db.put_cf_opt(family(&db, META)?, STORE_ID, record, &durable())?;
+                directory.record_write(&mut log)?;
+            }
+        }
+        directory.mark_initialized()?;
+        Ok(Self {
+            db,
+            files: Mutex::new(Files { directory, log }),
+            id: format.store_id,
+            coordinator: Mutex::new(()),
+            writable: AtomicBool::new(true),
+            fault: options.fault,
+        })
+    }
+
+    #[must_use]
+    pub const fn store_id(&self) -> Uuid {
+        self.id
+    }
+
+    /// False once a storage failure has stopped writes.
+    #[must_use]
+    pub fn is_writable(&self) -> bool {
+        self.writable.load(Ordering::Acquire)
+    }
+
+    /// Proves the durable write path works by syncing a small record.
+    ///
+    /// # Errors
+    /// Returns the storage failure, after which writes stay disabled.
+    pub fn check_ready(&self) -> Result<(), StoreError> {
+        let _guard = self.begin()?;
+        let mut batch = WriteBatch::default();
+        self.put(&mut batch, META, b"readiness_probe", &true)?;
+        self.commit(batch)
+    }
+
+    /// Takes the coordinator lock. Hold it from the first conditional read
+    /// until the commit returns.
+    pub(crate) fn begin(&self) -> Result<MutexGuard<'_, ()>, StoreError> {
+        // The lock guards no data, so a panicked holder leaves nothing torn.
+        let guard = self.coordinator.lock().unwrap_or_else(PoisonError::into_inner);
+        if self.writable.load(Ordering::Acquire) {
+            Ok(guard)
+        } else {
+            Err(StoreError::WritesDisabled)
+        }
+    }
+
+    /// Writes one synced batch. After a failure the durable outcome is unknown,
+    /// so all writes stop until a restart replays the WAL.
+    pub(crate) fn commit(&self, batch: WriteBatch) -> Result<(), StoreError> {
+        let result = self
+            .reach(FaultPoint::BeforeCommit)
+            // Writing to a log that was cut short would hide the loss by growing it.
+            .and_then(|()| self.confirm_log())
+            .and_then(|()| self.db.write_opt(batch, &durable()).map_err(StoreError::from))
+            .and_then(|()| self.record_write())
+            .and_then(|()| self.reach(FaultPoint::AfterCommit));
+        self.stop_writes_on_failure(result)
+    }
+
+    /// Confirms that earlier writes are still durable, before reporting success
+    /// for a request that needs no new write.
+    pub(crate) fn confirm_durable(&self) -> Result<(), StoreError> {
+        self.stop_writes_on_failure(self.confirm_log())
+    }
+
+    fn confirm_log(&self) -> Result<(), StoreError> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner).confirm()
+    }
+
+    fn stop_writes_on_failure(&self, result: Result<(), StoreError>) -> Result<(), StoreError> {
+        if result.is_err() {
+            self.writable.store(false, Ordering::Release);
+        }
+        result
+    }
+
+    fn record_write(&self) -> Result<(), StoreError> {
+        // Only changed after the disk is, so a panicked holder leaves nothing torn.
+        self.files.lock().unwrap_or_else(PoisonError::into_inner).record_write()
+    }
+
+    fn reach(&self, point: FaultPoint) -> Result<(), StoreError> {
+        self.fault.as_ref().map_or(Ok(()), |hook| hook(point))
+    }
+
+    fn family(&self, name: &str) -> Result<&ColumnFamily, StoreError> {
+        family(&self.db, name)
+    }
+
+    pub(crate) fn get<T: DeserializeOwned>(
+        &self, family: &str, key: &[u8],
+    ) -> Result<Option<T>, StoreError> {
+        self.db.get_pinned_cf(self.family(family)?, key)?.map(|bytes| decode(&bytes)).transpose()
+    }
+
+    /// A consistent view, for decisions that depend on more than one record.
+    pub(crate) fn snapshot(&self) -> Snapshot<'_> {
+        self.db.snapshot()
+    }
+
+    pub(crate) fn get_at<T: DeserializeOwned>(
+        &self, snapshot: &Snapshot<'_>, family: &str, key: &[u8],
+    ) -> Result<Option<T>, StoreError> {
+        let value = snapshot.get_pinned_cf(self.family(family)?, key)?;
+        value.map(|bytes| decode(&bytes)).transpose()
+    }
+
+    pub(crate) fn put<T: Serialize>(
+        &self, batch: &mut WriteBatch, family: &str, key: &[u8], record: &T,
+    ) -> Result<(), StoreError> {
+        batch.put_cf(self.family(family)?, key, encode(record)?);
+        Ok(())
+    }
+
+    /// Raises a stored counter as part of the batch and returns its new value.
+    /// Call it once per batch, holding the coordinator lock.
+    pub(crate) fn advance(
+        &self, batch: &mut WriteBatch, key: &[u8], by: u64,
+    ) -> Result<u64, StoreError> {
+        let next = self.get::<u64>(META, key)?.unwrap_or(0) + by;
+        self.put(batch, META, key, &next)?;
+        Ok(next)
+    }
+
+    /// The number of durable identity and permission changes so far.
+    ///
+    /// # Errors
+    /// Fails if the counter cannot be read.
+    pub fn control_sequence(&self) -> Result<u64, StoreError> {
+        Ok(self.get(META, CONTROL_SEQUENCE)?.unwrap_or(0))
+    }
+
+    /// Counts one tenant's capture records. For maintenance and tests; no HTTP
+    /// route exposes it.
+    ///
+    /// # Errors
+    /// Fails if a scan fails.
+    pub fn record_counts(&self, tenant: Uuid) -> Result<RecordCounts, StoreError> {
+        // One view, so a capture committed meanwhile is counted fully or not at all.
+        let view = self.snapshot();
+        Ok(RecordCounts {
+            events: self.count(&view, EVENTS, Kind::Event, tenant)?,
+            receipts: self.count(&view, EVENTS, Kind::Receipt, tenant)?,
+            jobs: self.count(&view, JOBS, Kind::Job, tenant)?,
+            changes: self.count(&view, CHANGES, Kind::Change, tenant)?,
+        })
+    }
+
+    /// Decodes every record under a key prefix.
+    pub(crate) fn scan<T: DeserializeOwned>(
+        &self, family: &str, prefix: &[u8],
+    ) -> Result<Vec<Row<T>>, StoreError> {
+        let start = IteratorMode::From(prefix, Direction::Forward);
+        let mut found = Vec::new();
+        for entry in self.db.iterator_cf(self.family(family)?, start) {
+            let (key, value) = entry?;
+            if !key.starts_with(prefix) {
+                break;
+            }
+            found.push((key, decode(&value)?));
+        }
+        Ok(found)
+    }
+
+    fn count(
+        &self, view: &Snapshot<'_>, family: &str, kind: Kind, tenant: Uuid,
+    ) -> Result<usize, StoreError> {
+        let prefix = Key::tenant(kind, tenant).into_bytes();
+        let start = IteratorMode::From(&prefix, Direction::Forward);
+        let mut count = 0;
+        for entry in view.iterator_cf(self.family(family)?, start) {
+            if !entry?.0.starts_with(&prefix) {
+                break;
+            }
+            count += 1;
+        }
+        Ok(count)
+    }
+}

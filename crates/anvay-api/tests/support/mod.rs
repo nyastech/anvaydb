@@ -1,0 +1,140 @@
+#![allow(dead_code)] // Each test file uses its own part of these helpers.
+
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anvay_core::Timestamp;
+use anvay_storage::{Options, Store};
+use reqwest::{Client, RequestBuilder, Response};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+
+pub const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+pub const ACTOR: &str = "agent:prospector";
+pub const SCOPE: &str = "org:demo/dept:sales/agent:prospector";
+
+pub fn command(dir: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_anvaydb"));
+    command.args(["serve", "--listen", "127.0.0.1:0", "--data-dir"]).arg(dir);
+    command.env_remove("ANVAY_DEMO_TOKEN").stdout(Stdio::piped()).stderr(Stdio::null());
+    command
+}
+
+/// A real server process. Dropping it sends SIGKILL.
+pub struct Server {
+    child: Child,
+    pub base: String,
+}
+
+impl Server {
+    pub fn start(dir: &Path) -> Self {
+        let mut command = command(dir);
+        command.args(["--profile", "demo"]).env("ANVAY_DEMO_TOKEN", TOKEN);
+        Self::spawn(command)
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
+    /// Asks the server to stop and returns its exit status, or `None` if it is
+    /// still running after `limit`.
+    pub fn terminate(mut self, limit: Duration) -> Option<ExitStatus> {
+        let pid = self.child.id().to_string();
+        assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
+    }
+
+    pub fn spawn(mut command: Command) -> Self {
+        let mut child = command.spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let base = line.trim().strip_prefix("listening on ").expect("server started").to_owned();
+        Self { child, base }
+    }
+}
+
+/// Kills the server, reopens its store and requires exactly this many captured
+/// events, each with one receipt, one job and one index change.
+pub fn assert_stored(server: Server, dir: &Path, expected: usize) {
+    drop(server);
+    let store = Store::open(dir, Options::default()).unwrap();
+    let identity = store.authenticate(TOKEN, Timestamp::from_micros(0)).unwrap();
+    let counts = store.record_counts(identity.tenant()).unwrap();
+    let all = [counts.events, counts.receipts, counts.jobs, counts.changes];
+    assert_eq!(all, [expected; 4]);
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub fn body(key: &str, text: &str) -> Value {
+    json!({
+        "scope": SCOPE,
+        "modality": "feedback",
+        "content": { "kind": "text", "text": text },
+        "context": { "observed_at": "2026-12-23T06:00:00Z", "labels": ["review"] },
+        "idempotency_key": key,
+    })
+}
+
+fn signed(request: RequestBuilder, token: &str) -> RequestBuilder {
+    request.bearer_auth(token).header("X-Cortex-Actor", ACTOR)
+}
+
+pub async fn capture(base: &str, token: &str, body: &Value) -> Response {
+    let request = Client::new().post(format!("{base}/v1/experience?wait=captured"));
+    signed(request, token).json(body).send().await.unwrap()
+}
+
+pub async fn lookup(base: &str, token: &str, event_id: &str) -> Response {
+    let request = Client::new().get(format!("{base}/v1/events/{event_id}"));
+    signed(request, token).send().await.unwrap()
+}
+
+pub async fn event_id(response: Response) -> String {
+    assert_eq!(response.status(), 202);
+    let body: Value = response.json().await.unwrap();
+    body["event_id"].as_str().unwrap().to_owned()
+}
+
+pub async fn assert_error(response: Response, status: u16, code: &str) -> Value {
+    assert_eq!(response.status(), status);
+    let challenge = response.headers().get("WWW-Authenticate").map(|value| value.to_str().unwrap());
+    assert_eq!(challenge, (status == 401).then_some("Bearer"));
+    assert_eq!(response.headers()["Cache-Control"], "no-store");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error_code"], code);
+    body
+}
+
+/// Requires errors without details that mention nothing in `private`.
+pub fn assert_hidden(errors: &[Value], private: &[String]) {
+    for error in errors {
+        assert_eq!(error["details"], json!({}));
+        let text = error.to_string();
+        assert!(!private.iter().any(|secret| text.contains(secret)), "{text}");
+    }
+}
+
+pub async fn serve(store: Store) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = anvay_api::router(Arc::new(store));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
+}

@@ -1,0 +1,22 @@
+# Steps for this phase need PASS evidence bound to the current inputs. Earlier
+# steps keep their recorded PASS and are re-run as regression tests.
+current_phase = 1
+
+# Substeps and the phase whose pull request must close them.
+[[step]]
+id = "V01a"
+parent = "V01"
+phase = 1
+title = "Build, start and restart from a clean checkout"
+
+[[step]]
+id = "V02a"
+parent = "V02"
+phase = 1
+title = "Identity, scope and grant enforcement"
+
+[[step]]
+id = "V03a"
+parent = "V03"
+phase = 1
+title = "Durable, idempotent capture"

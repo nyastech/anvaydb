@@ -1,0 +1,18 @@
+# Changes here need approval from a second person. One fnmatch pattern per line.
+.config/*
+.github/*
+bolt
+bolt.sh
+scripts/*
+verification/steps.toml
+verification/README.md
+verification/*/cases.md
+verification/*/acceptance.md
+verification/*/workload.toml
+crates/anvay-core/src/access.rs
+crates/anvay-core/src/scope.rs
+crates/anvay-storage/src/access.rs
+crates/anvay-storage/src/format.rs
+crates/anvay-storage/src/keys.rs
+crates/anvay-api/src/auth.rs
+migrations/*

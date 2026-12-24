@@ -1,0 +1,25 @@
+[package]
+name = "anvay-storage"
+description = "RocksDB storage and write coordinator for AnvayDB"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+anvay-core.workspace = true
+crc32c.workspace = true
+rocksdb.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,139 @@
+//! The `anvaydb` server executable.
+
+use std::error::Error;
+use std::io::Write;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anvay_core::{Action, Grant, Principal, ScopePath};
+use anvay_storage::{Options, Store};
+use clap::{Parser, Subcommand, ValueEnum};
+use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::oneshot;
+use tokio::time::sleep;
+use uuid::Uuid;
+
+const DEMO_TENANT: Uuid = Uuid::from_u128(0xde30);
+const DEMO_ACTOR: &str = "agent:prospector";
+const DEMO_SCOPE: &str = "org:demo/dept:sales/agent:prospector";
+const MIN_TOKEN_BYTES: usize = 32;
+/// How long open requests may take to finish once the server is told to stop.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Run the server.
+    Serve {
+        #[arg(long)]
+        data_dir: PathBuf,
+        #[arg(long, default_value = "127.0.0.1:3141")]
+        listen: SocketAddr,
+        /// Enables synthetic demo access. Never use it with real data. The
+        /// token comes only from `ANVAY_DEMO_TOKEN`, since other users of the
+        /// machine can read a command line.
+        #[arg(long)]
+        profile: Option<Profile>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Profile {
+    Demo,
+}
+
+/// The characters a bearer token may contain (RFC 6750). Any other token could
+/// be stored but never sent.
+const fn is_token_byte(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'+' | b'/' | b'=')
+}
+
+fn provision_demo(store: &Store, token: &str) -> Result<(), Box<dyn Error>> {
+    let principal = Principal::parse(DEMO_ACTOR)?;
+    let scope = ScopePath::parse(DEMO_SCOPE)?;
+    let grants = [Action::Capture, Action::Lookup, Action::Recall].map(|action| Grant {
+        principal: principal.clone(),
+        scope: scope.clone(),
+        action,
+        expires_at: None,
+        revoked: false,
+    });
+    Ok(store.provision(DEMO_TENANT, &principal, token, &grants)?)
+}
+
+/// Starts listening for stop signals now, and returns a future that ends when
+/// one arrives.
+fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
+    let (mut terminate, mut interrupt) =
+        (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+}
+
+async fn run() -> Result<(), Box<dyn Error>> {
+    let Command::Serve { data_dir, listen, profile } = Cli::parse().command;
+    // Checked before the store opens, so a refused start changes no files.
+    let demo_token = match profile {
+        None => None,
+        Some(Profile::Demo) => Some(
+            std::env::var("ANVAY_DEMO_TOKEN")
+                .ok()
+                .filter(|token| token.len() >= MIN_TOKEN_BYTES && token.bytes().all(is_token_byte))
+                .ok_or("the demo profile needs ANVAY_DEMO_TOKEN with at least 32 letters, digits or -._~+/=")?,
+        ),
+    };
+    // Bound first, so a busy address changes neither the store nor its access.
+    let listener = TcpListener::bind(listen).await?;
+    let store = Store::open(&data_dir, Options::default())?;
+    match demo_token {
+        Some(token) => provision_demo(&store, &token)?,
+        // An earlier demo run must not leave its access behind.
+        None => store.revoke_credentials(DEMO_TENANT)?,
+    }
+    // Before the address is announced, since a stop signal may follow at once.
+    let stop = stop_signal()?;
+    writeln!(std::io::stdout(), "listening on http://{}", listener.local_addr()?)?;
+    let (stopping, stopped) = oneshot::channel();
+    let server = axum::serve(listener, anvay_api::router(Arc::new(store)));
+    let server = server.with_graceful_shutdown(async move {
+        stop.await;
+        let _ = stopping.send(());
+    });
+    let drained = async {
+        let _ = stopped.await;
+        sleep(DRAIN_TIMEOUT).await;
+    };
+    // Dropping the runtime closes connections that are still open, but waits for
+    // storage calls that have started.
+    tokio::select! {
+        result = server => result?,
+        () = drained => tracing::warn!("closed connections that did not finish in time"),
+    }
+    Ok(())
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    tracing_subscriber::fmt().with_writer(std::io::stderr).init();
+    match run().await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}

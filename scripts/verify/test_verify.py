@@ -1,0 +1,721 @@
+"""Tests for the merge gate, using throwaway Git repositories."""
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+import unittest.mock
+from pathlib import Path
+
+import clean_install
+import verify
+
+ARTIFACTS = {
+    "tests.xml": '<testsuites><testcase name="x::v1_01_02_ok"/></testsuites>',
+    "metrics.json": '{"metrics": {"p95_ms": 5}}',
+    "raw-metrics.json": '{"metrics": {"p95_ms": 5}}',
+    "review.md": "Reviewed.\nDecision: PASS\n",
+}
+STEPS = 'current_phase = {}\n[[step]]\nid = "V1"\nphase = 1\n'
+STEP_2 = '[[step]]\nid = "V2"\nphase = 2\n'
+
+SWEEP = {
+    "clients": [1, 8],
+    "duplicate_ratios": [0.0, 0.5],
+    "runs": 3,
+    "requests_per_variant": 100,
+    "warmup_requests": 10,
+    "reference": {"clients": 16, "writes_per_second": 5, "minimum_requests": 100},
+}
+
+
+class GateTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(folder.name)
+        self.git("init", "-q", "-b", "main")
+        self.write("code.rs", "one")
+        self.write("verification/steps.toml", STEPS.format(1))
+        self.write("verification/V1/cases.md", "| V1-01 |\n| V1-02 |\n")
+        self.write("verification/V1/workload.toml", '[[gate]]\nmetric = "p95_ms"\nmax = 10\n')
+        self.write("verification/V1/acceptance.md", "Fast enough.\n")
+        self.write(".github/sensitive-paths", "# comment\nscripts/*\n")
+        self.base = self.commit()
+
+    def git(self, *args):
+        identity = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"]
+        run = subprocess.run(["git", *identity, *args], check=True, capture_output=True)
+        return run.stdout.decode().strip()
+
+    def write(self, path, text):
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(text)
+
+    def commit(self):
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", "x")
+        return self.git("rev-parse", "HEAD")
+
+    def add_evidence(self, artifacts=None, **changes):
+        commit = self.git("rev-parse", "HEAD")
+        folder = f"verification/V1/results/{commit}"
+        contents = ARTIFACTS | (artifacts or {})
+        # Raw reports agree with the summary unless a test says otherwise.
+        if "metrics.json" in contents and "raw-metrics.json" not in (artifacts or {}):
+            contents["raw-metrics.json"] = contents["metrics.json"]
+        for name, text in contents.items():
+            self.write(f"{folder}/{name}", text)
+        manifest = {
+            "decision": "PASS",
+            "commit": commit,
+            "input_digest": verify.input_digest("HEAD"),
+            "performance": "isolated",
+            "files": {
+                name: hashlib.sha256(text.encode()).hexdigest() for name, text in contents.items()
+            },
+        }
+        self.write(f"{folder}/manifest.json", json.dumps(manifest | changes))
+        self.commit()
+        return folder
+
+    def test_missing_evidence_blocks_and_complete_evidence_passes(self):
+        self.assertIn("no evidence", verify.check_evidence("HEAD")[0])
+        self.add_evidence()
+        self.assertEqual(verify.check_evidence("HEAD"), [])
+
+    def test_any_input_change_makes_evidence_stale(self):
+        self.add_evidence()
+        self.write("code.rs", "two")
+        self.commit()
+        self.assertIn("different inputs", verify.check_evidence("HEAD")[0])
+
+    def test_artifacts_must_show_passing_cases_and_met_limits(self):
+        failing = '<testsuites><testcase name="v1_01_02"><failure/></testcase></testsuites>'
+        skipped = '<testsuites><testcase name="v1_01_02"><skipped/></testcase></testsuites>'
+        for artifacts, reason in (
+            ({"tests.xml": "tests.xml"}, "unusable artifacts"),
+            ({"tests.xml": failing}, "failed tests"),
+            ({"tests.xml": skipped}, "V1-01, V1-02"),
+            ({"tests.xml": '<testsuites><testcase name="v1_01"/></testsuites>'}, "test: V1-02"),
+            ({"tests.xml": '<!DOCTYPE a><testsuites/>'}, "document type"),
+            ({"metrics.json": '{"metrics": {"p95_ms": 11}}'}, "limit not met"),
+            ({"metrics.json": '{"metrics": {"p95_ms": NaN}}'}, "limit not met"),
+            ({"metrics.json": '{"metrics": {}}'}, "limit not met"),
+            ({"metrics.json": '{"metrics": {"p95_ms": -1}}'}, "limit not met"),
+            ({"metrics.json": '{"metrics": {"p95_ms": -Infinity}}'}, "limit not met"),
+            ({"metrics.json": '{"metrics": {"p95_ms": -1e999}}'}, "limit not met"),
+            ({"raw-metrics.json": '{"metrics": {"p95_ms": 9}}'}, "match the raw reports"),
+            ({"review.md": "Decision: FAIL"}, "no PASS decision"),
+        ):
+            with self.subTest(reason, artifacts=artifacts):
+                self.git("reset", "-q", "--hard", self.base)
+                self.add_evidence(artifacts)
+                self.assertIn(reason, " ".join(verify.check_evidence("HEAD")))
+
+    def sweep(self):
+        keys = [(16, 5, 0), (1, 0, 0), (1, 0, 50), (8, 0, 0), (8, 0, 50)]
+        return [
+            {
+                "variant": {
+                    "clients": clients,
+                    "writes_per_second": rate,
+                    "duplicate_percent": duplicates,
+                    "requests": 100,
+                    "warmup": 10,
+                },
+                "run": run,
+                "p95_ms": 2.0 + run,
+            }
+            | {name: 100.0 for name in verify.MEASURED if name != "p95_ms"}
+            | {"p50_ms": 1.0, "attempts_per_second": rate or 100.0}
+            | {"logical_events_per_second": rate or 100.0 - duplicates}
+            for run in range(3)
+            for clients, rate, duplicates in keys
+        ]
+
+    def test_sweep_reports_must_be_complete_and_support_the_summary(self):
+        metrics = {
+            "reference_p95_ms": 3.0,
+            "reference_requests": 100,
+            "sweep_measurements": 15,
+            "runs": 3,
+        }
+        self.assertEqual(verify.check_sweep(SWEEP, self.sweep(), metrics), [])
+        self.assertTrue(verify.check_sweep(SWEEP, self.sweep()[1:], metrics))
+        self.assertTrue(verify.check_sweep(SWEEP, self.sweep() + self.sweep()[:1], metrics))
+        self.assertTrue(verify.check_sweep(SWEEP, self.sweep(), metrics | {"reference_p95_ms": 2}))
+        self.assertTrue(
+            verify.check_sweep(SWEEP, self.sweep(), metrics | {"reference_requests": 999})
+        )
+        for count in (99, 100.5, float("nan"), float("inf"), True):
+            for field in ("requests", "warmup"):
+                short = self.sweep()
+                short[0]["variant"][field] = 9 if (field, count) == ("warmup", 99) else count
+                self.assertTrue(verify.check_sweep(SWEEP, short, metrics), (field, count))
+        for name in verify.MEASURED:
+            for value in (None, float("nan"), 0, True, "5"):
+                broken = self.sweep()
+                broken[3][name] = value
+                self.assertTrue(verify.check_sweep(SWEEP, broken, metrics), (name, value))
+
+    def test_a_step_needs_acceptance_criteria(self):
+        path = Path("verification/V1/acceptance.md")
+        for damage in (lambda: path.write_text("\n"), path.unlink):
+            self.git("reset", "-q", "--hard", self.base)
+            damage()
+            self.commit()
+            self.add_evidence()
+            self.assertIn("acceptance", verify.check_evidence("HEAD")[0])
+
+    def test_policy_metrics_must_follow_from_the_raw_decisions(self):
+        # Allowed and denied in turn, taking 1 to 100 microseconds.
+        raw = [[index % 2 == 0, index % 2 == 0, (index + 1) * 1_000] for index in range(100)]
+        summary = {"policy_decisions": 100, "policy_mismatches": 0, "check_p95_ms": 0.095}
+
+        def check(decisions, **changes):
+            reports = {"metrics": summary | changes, "decisions": decisions}
+            with unittest.mock.patch.object(verify, "show", return_value=json.dumps(reports)):
+                workload = {"decisions": 100}
+                return verify.check_raw("HEAD", "x", ["raw-x.json"], workload, summary | changes, None)
+
+        self.assertEqual(check(raw), [])
+        for name, value in (("policy_decisions", 101), ("policy_mismatches", 1), ("check_p95_ms", 0.094)):
+            self.assertIn("do not match", check(raw, **{name: value})[0], name)
+        for answer in (False, None):
+            self.assertIn("do not match", check([[True, answer, 1_000], *raw[1:]])[0])
+            self.assertEqual(check([[True, answer, 1_000], *raw[1:]], policy_mismatches=1), [])
+        self.assertIn("both", check([])[0])
+        self.assertIn("both", check([[True, True, 1]] * 100)[0])
+        for unusable in ([True, True, 0], [True, True, 1.5], [1, True, 1], [True, 1, 1]):
+            self.assertIn("unusable", check([unusable, *raw[1:]])[0], unusable)
+
+    def test_a_report_of_a_failed_run_cannot_pass(self):
+        for error, accepted in ((None, True), ("server hung at startup", False)):
+            self.git("reset", "-q", "--hard", self.base)
+            raw = json.dumps({"metrics": {"p95_ms": 5}, "error": error})
+            self.add_evidence({"raw-metrics.json": raw})
+            self.assertEqual("the run failed" not in " ".join(verify.check_evidence("HEAD")), accepted)
+
+    def test_paced_runs_cannot_be_faster_than_their_rate(self):
+        metrics = {
+            "reference_p95_ms": 3.0,
+            "reference_requests": 100,
+            "sweep_measurements": 15,
+            "runs": 3,
+        }
+        # 100 requests at 5 per second take at least 99 / 5 seconds.
+        for speed, accepted in ((5.05, True), (5.06, False), (100.0, False)):
+            sweep = self.sweep()
+            sweep[0] |= {"attempts_per_second": speed, "logical_events_per_second": speed}
+            errors = " ".join(verify.check_sweep(SWEEP, sweep, metrics))
+            self.assertEqual("faster than the paced load" not in errors, accepted, speed)
+            self.assertEqual(errors == "", accepted, errors)
+
+    def test_sweep_measurements_must_not_contradict_each_other(self):
+        metrics = {
+            "reference_p95_ms": 3.0,
+            "reference_requests": 100,
+            "sweep_measurements": 15,
+            "runs": 3,
+        }
+        # Index 1 repeats no requests, and index 2 repeats half of them.
+        for index, name, value in (
+            (1, "p50_ms", 2.5),
+            (1, "p99_ms", 1.5),
+            (1, "logical_events_per_second", 110.0),
+            (2, "logical_events_per_second", 100.0),
+        ):
+            wrong = self.sweep()
+            wrong[index][name] = value
+            errors = " ".join(verify.check_sweep(SWEEP, wrong, metrics))
+            self.assertIn("contradictory", errors, (index, name))
+
+    def test_clean_installs_must_each_support_the_summary(self):
+        def install(run, **changes):
+            figures = {"startup_ms": 100.0, "restart_ms": 90.0, "idle_rss_mib": 30.0, "binary_bytes": 9}
+            return {"run": run, "error": None, "networks": ["lo"]} | figures | changes
+
+        def check(installs, **changes):
+            summary = {
+                "clean_install_failures": 0,
+                "clean_install_runs": 3,
+                "restarts": 3,
+                "startup_ms": 120.0,
+                "idle_rss_mib": 31.0,
+                "binary_bytes": 9,
+            }
+            workload = {"clean_installs": 3, "network_after_dependency_fetch": False}
+            return verify.check_installs(workload, installs, summary | changes)
+
+        installs = [install(0, restart_ms=120.0), install(1, idle_rss_mib=31.0), install(2)]
+        self.assertEqual(check(installs), [])
+        self.assertTrue(check([]))
+        self.assertTrue(check(installs[:2]))
+        self.assertTrue(check([*installs[:2], install(1)]))
+        self.assertTrue(check([*installs[:2], install(2, error="build failed")]))
+        for networks in ([], ["eth0", "lo"]):
+            self.assertIn("network", check([*installs[:2], install(2, networks=networks)])[0])
+        self.assertTrue(check(installs, startup_ms=100.0))
+        self.assertTrue(check(installs, idle_rss_mib=30.0))
+        self.assertTrue(check(installs, restarts=4))
+        for name in ("startup_ms", "restart_ms", "idle_rss_mib", "binary_bytes"):
+            for value in (None, 0, -1, True, "5", float("nan"), float("inf")):
+                self.assertTrue(check([*installs[:2], install(2, **{name: value})]), (name, value))
+
+    @unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")
+    def test_the_sandbox_has_no_network_and_hides_the_original_checkout(self):
+        code = "import os, socket; print(socket.if_nameindex(), os.getcwd(), os.path.exists({!r}))"
+        code = code.format(str(clean_install.CHECKOUT / "Cargo.toml"))
+        folder = Path.cwd().resolve()
+        command = [*clean_install.sandbox(folder), "python3", "-c", code]
+        run = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(run.stdout, f"[(1, 'lo')] {folder} False\n", run.stderr)
+
+    def test_clean_installs_ignore_compiler_wrappers(self):
+        self.write("Cargo.toml", '[package]\nname = "x"\nedition = "2024"\n[workspace]\n')
+        self.write("src/main.rs", "fn main() {}")
+        # Any use of these missing programs fails the build.
+        names = ("rustc-wrapper", "rustc-workspace-wrapper")
+        self.write(".cargo/config.toml", "[build]\n" + "".join(f'{n} = "/none"\n' for n in names))
+        inherited = {"RUSTC_WRAPPER": "/none", "CARGO_BUILD_RUSTC_WRAPPER": "/none", "X_API_KEY": "x"}
+        with unittest.mock.patch.dict(os.environ, inherited):
+            env = clean_install.clean_environment()
+        self.assertNotIn("X_API_KEY", env)
+        subprocess.run(["cargo", "check", "-q"], env=env, check=True)
+        broken = subprocess.run(["cargo", "check", "-q"], capture_output=True)
+        self.assertNotEqual(broken.returncode, 0)
+
+    def test_regressions_against_the_accepted_baseline_block(self):
+        def check(changes=None, commit="old"):
+            results = [result | {n: result[n] * f for n, f in (changes or {}).items()} for result in self.sweep()]
+            report = {"results": results, "baseline_commit": commit, "baseline_results": self.sweep()}
+            return verify.check_regression(SWEEP, [report], results, "old")
+
+        self.assertEqual(check(), [])
+        self.assertEqual(check({"p95_ms": 1.09, "attempts_per_second": 0.96}), [])
+        self.assertIn("no paired", check(commit="other")[0])
+        for name, factor in (
+            ("p95_ms", 1.11),
+            ("peak_rss_kib", 1.11),
+            ("attempts_per_second", 0.94),
+            ("logical_events_per_second", 0.94),
+        ):
+            self.assertIn(f"{name} regressed", check({name: factor})[0])
+
+    def test_baseline_runs_must_be_paired_within_one_report(self):
+        def check(*reports):
+            results = [result for report in reports for result in report["results"]]
+            return " ".join(verify.check_regression(SWEEP, list(reports), results, "old"))
+
+        def report(results, baseline, commit="old"):
+            return {"results": results, "baseline_commit": commit, "baseline_results": baseline}
+
+        sweep = self.sweep()
+        self.assertEqual(check(report(sweep, sweep)), "")
+        self.assertEqual(check(report(sweep[:5], sweep[:5]), report(sweep[5:], sweep[5:])), "")
+        # Measured apart, whether in separate reports or in swapped halves.
+        self.assertIn("not paired", check(report(sweep, [], None), report([], sweep)))
+        self.assertIn("not paired", check(report(sweep[:5], sweep[5:]), report(sweep[5:], sweep[:5])))
+        # Paired runs must also carry the same load.
+        lighter = self.sweep()
+        lighter[0]["variant"]["requests"] = 200
+        self.assertIn("not paired", check(report(sweep, lighter)))
+
+    def test_evidence_for_other_inputs_is_refused_without_reading_history(self):
+        self.add_evidence()
+        self.write("code.rs", "two")
+        self.commit()
+        with unittest.mock.patch.object(verify, "check_tested_commit") as history:
+            errors = verify.check_evidence("HEAD", merged=True)
+        self.assertIn("different inputs", errors[0])
+        history.assert_not_called()
+
+    def test_the_newest_accepted_evidence_is_the_baseline(self):
+        self.assertIsNone(verify.accepted_baseline("HEAD", "V1"))
+        self.add_evidence()
+        self.write("code.rs", "two")
+        newest = self.commit()
+        self.add_evidence()
+        self.write("code.rs", "three")
+        self.commit()
+        self.add_evidence(decision="FAIL")
+        self.assertEqual(verify.accepted_baseline("HEAD", "V1"), newest)
+
+    def test_evidence_edited_after_testing_blocks_even_on_the_same_branch(self):
+        folder = self.add_evidence(decision="FAIL")
+        good = Path(f"{folder}/manifest.json").read_text().replace("FAIL", "PASS")
+        self.write(f"{folder}/manifest.json", good)
+        self.commit()
+        self.assertIn("edited or deleted", verify.check_evidence("HEAD")[0])
+
+    def test_after_a_revert_the_restored_inputs_are_the_baseline(self):
+        first = self.git("rev-parse", "HEAD")
+        self.add_evidence()
+        self.write("code.rs", "two")
+        second = self.commit()
+        self.add_evidence()
+        self.assertEqual(verify.accepted_baseline("HEAD", "V1"), second)
+        self.write("code.rs", "one")
+        self.commit()
+        self.assertEqual(verify.accepted_baseline("HEAD", "V1"), first)
+
+    def test_the_latest_of_several_results_for_the_same_inputs_is_the_baseline(self):
+        # Repeated, so an order based on commit hashes cannot pass by luck.
+        for _ in range(8):
+            tested = self.git("rev-parse", "HEAD")
+            self.add_evidence()
+            self.assertEqual(verify.accepted_baseline("HEAD", "V1"), tested)
+
+    def test_edited_evidence_for_an_intermediate_revision_blocks(self):
+        folder = self.add_evidence(decision="FAIL")
+        good = Path(f"{folder}/manifest.json").read_text().replace("FAIL", "PASS")
+        self.write(f"{folder}/manifest.json", good)
+        self.commit()
+        self.write("code.rs", "two")
+        self.commit()
+        self.add_evidence()
+        self.assertIn("edited or deleted", " ".join(verify.check_evidence("HEAD", self.base)))
+
+    def test_new_results_are_compared_with_the_accepted_baseline(self):
+        self.add_evidence()
+        published = self.git("rev-parse", "HEAD")
+        self.write("code.rs", "two")
+        self.commit()
+        self.add_evidence()
+        seen = []
+
+        def record(ref, folder, names, workload, metrics, baseline):
+            seen.append(baseline)
+            return []
+
+        with unittest.mock.patch.object(verify, "check_raw", record):
+            verify.check_new_results("HEAD", verify.tree("HEAD"), verify.tree(published), published)
+        self.assertEqual(seen, [verify.accepted_baseline(published, "V1")])
+        self.assertIsNotNone(seen[0])
+
+    def test_passing_evidence_waits_for_its_own_phase(self):
+        self.write("verification/steps.toml", STEPS.format(1) + STEP_2)
+        self.commit()
+        folder = self.add_evidence()
+        self.assertEqual(verify.check_evidence("HEAD", self.base), [])
+        # Merged early, V2's result would match no accepted inputs later on.
+        for step in ("V2", "V9"):
+            moved = Path(folder.replace("V1", step))
+            moved.parent.mkdir(parents=True)
+            self.git("mv", folder, str(moved))
+            self.commit()
+            errors = " ".join(verify.check_new_results("HEAD", verify.tree("HEAD"), {}, None))
+            self.assertIn(f"{step} is not open", errors)
+            self.git("reset", "-q", "--hard", "HEAD~1")
+
+    def test_a_result_for_an_intermediate_revision_is_not_the_baseline(self):
+        self.git("switch", "-q", "-c", "work")
+        self.write("code.rs", "intermediate")
+        first = self.commit()
+        self.add_evidence()
+        self.write("code.rs", "final")
+        final = self.commit()
+        self.add_evidence()
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--squash", "work")
+        self.commit()
+        self.assertNotEqual(first, final)
+        self.assertEqual(verify.accepted_baseline("HEAD", "V1"), final)
+
+    def test_provenance_needs_a_clean_checkout(self):
+        self.assertEqual(verify.provenance(), verify.input_digest("HEAD"))
+        self.write("code.rs", "edited")
+        self.assertEqual(verify.provenance(), "uncommitted")
+
+    def test_a_metric_reported_twice_blocks(self):
+        self.add_evidence({"raw-other.json": '{"metrics": {"p95_ms": 50}}'})
+        self.assertIn("more than once", " ".join(verify.check_evidence("HEAD")))
+
+    def test_inputs_changed_and_reverted_after_testing_block(self):
+        self.add_evidence()
+        self.write("code.rs", "two")
+        self.commit()
+        self.write("code.rs", "one")
+        self.commit()
+        self.assertIn("changed more than evidence", verify.check_evidence("HEAD")[0])
+
+    def test_published_evidence_still_applies_after_a_change_is_reverted(self):
+        self.add_evidence()
+        published = self.git("rev-parse", "HEAD")
+        self.write("code.rs", "two")
+        self.commit()
+        self.assertNotEqual(verify.check_evidence("HEAD", published), [])
+        self.write("code.rs", "one")
+        self.commit()
+        self.assertEqual(verify.check_evidence("HEAD", published), [])
+
+    def test_intermediate_evidence_is_judged_by_the_requirements_it_was_tested_on(self):
+        self.add_evidence()
+        self.write("verification/V1/cases.md", "| V1-01 |\n| V1-02 |\n| V1-03 |\n")
+        self.commit()
+        both = " ".join(verify.check_evidence("HEAD", self.base))
+        self.assertNotIn("invalid new evidence", both)
+        self.assertIn("BLOCKED", both)
+        # The current result must still meet the current requirements.
+        head = self.git("rev-parse", "HEAD")
+        self.add_evidence()
+        self.assertIn("V1-03", " ".join(verify.check_evidence("HEAD", self.base)))
+        self.git("reset", "-q", "--hard", head)
+        self.add_evidence({"tests.xml": '<testsuites><testcase name="v1_01_02_03"/></testsuites>'})
+        self.assertEqual(verify.check_evidence("HEAD", self.base), [])
+
+    def test_mode_change_is_an_input_change(self):
+        before = verify.input_digest("HEAD")
+        os.chmod("code.rs", 0o755)
+        self.commit()
+        self.assertNotEqual(before, verify.input_digest("HEAD"))
+
+    def test_squash_commit_with_the_same_tree_still_passes(self):
+        self.git("switch", "-q", "-c", "work")
+        self.write("code.rs", "two")
+        self.commit()
+        self.add_evidence()
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--squash", "work")
+        self.commit()
+        self.assertEqual(verify.check_evidence("HEAD", merged=True), [])
+        self.assertIn("not part of this branch", verify.check_evidence("HEAD")[0])
+
+    def test_tested_commit_must_exist_with_the_recorded_inputs(self):
+        self.write("code.rs", "two")
+        self.commit()
+        folder = self.add_evidence()
+        for wrong, reason in ((self.base, "different inputs from"), ("main", "full commit id")):
+            with self.subTest(wrong):
+                moved = f"verification/V1/results/{wrong}"
+                self.git("mv", folder, moved)
+                manifest = json.loads(Path(f"{moved}/manifest.json").read_text())
+                manifest["commit"] = wrong
+                self.write(f"{moved}/manifest.json", json.dumps(manifest))
+                self.commit()
+                self.assertIn(reason, verify.check_evidence("HEAD")[0])
+                folder = moved
+
+    def test_only_published_evidence_may_name_a_missing_commit(self):
+        self.git("switch", "-q", "-c", "work")
+        self.write("code.rs", "two")
+        self.commit()
+        self.add_evidence()
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--squash", "work")
+        self.commit()
+        self.write("verification/steps.toml", STEPS.format(2) + STEP_2)
+        head = self.commit()
+        self.assertIn("not part of this branch", verify.check_evidence(head, self.base)[0])
+        # V1 is accepted; only the new phase's step is open.
+        self.assertEqual(verify.check_evidence(head, base=head), ["V2: BLOCKED, no evidence"])
+
+    def test_closed_phases_verify_in_a_fresh_clone_without_the_squashed_commits(self):
+        self.git("switch", "-q", "-c", "work")
+        self.write("code.rs", "two")
+        tested = self.commit()
+        self.add_evidence()
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--squash", "work")
+        self.commit()
+        with tempfile.TemporaryDirectory() as clone:
+            self.git("clone", "-q", "--single-branch", f"file://{os.getcwd()}", clone)
+            os.chdir(clone)
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.git("cat-file", "-e", tested)
+            self.assertEqual(verify.check_evidence("HEAD", merged=True), [])
+            base = self.git("rev-parse", "HEAD")
+            self.write("verification/steps.toml", STEPS.format(2) + STEP_2)
+            self.write("code.rs", "phase two")
+            head = self.commit()
+            self.assertEqual(verify.check_history(base, head), [])
+            self.assertEqual(verify.check_evidence(head, base), ["V2: BLOCKED, no evidence"])
+
+    def test_a_phase_advances_only_after_the_base_closed_it(self):
+        def advance(steps):
+            self.write("verification/steps.toml", steps)
+            return verify.check_history(base, self.commit())
+
+        base = self.base
+        self.assertIn("phase 1 is not closed: V1", advance(STEPS.format(2) + STEP_2)[0])
+        self.git("reset", "-q", "--hard", self.base)
+        self.add_evidence()
+        base = self.git("rev-parse", "HEAD")
+        self.write("code.rs", "phase two")
+        self.assertEqual(advance(STEPS.format(2) + STEP_2), [])
+        self.assertIn("only one", advance(STEPS.format(3) + STEP_2)[0])
+        # Inputs that changed on the base without new evidence are not closed.
+        self.git("reset", "-q", "--hard", base)
+        self.write("code.rs", "unmeasured")
+        base = self.commit()
+        self.assertIn("different inputs", advance(STEPS.format(2) + STEP_2)[0])
+
+    def test_a_closed_step_meets_the_current_requirements_before_and_after_merge(self):
+        self.write("verification/steps.toml", STEPS.format(2) + STEP_2)
+        self.commit()
+        self.add_evidence()
+        self.assertEqual(verify.check_evidence("HEAD", self.base), ["V2: BLOCKED, no evidence"])
+        self.write("verification/V1/cases.md", "| V1-01 |\n| V1-02 |\n| V1-03 |\n")
+        self.commit()
+        for merged in (False, True):
+            self.assertIn("V1-03", " ".join(verify.check_evidence("HEAD", self.base, merged)))
+
+    def test_a_phase_without_steps_blocks(self):
+        self.add_evidence()
+        self.write("verification/steps.toml", STEPS.format(2))
+        self.assertIn("phase 2 has no steps", verify.check_evidence(self.commit()))
+
+    def test_invalid_evidence_cannot_ride_along_with_valid_evidence(self):
+        folder = self.add_evidence()
+        fake = f"verification/V1/results/{'0' * 40}"
+        for name, text in ARTIFACTS.items():
+            self.write(f"{fake}/{name}", text)
+        manifest = json.loads(Path(f"{folder}/manifest.json").read_text())
+        self.write(f"{fake}/manifest.json", json.dumps(manifest | {"commit": "0" * 40}))
+        self.commit()
+        self.assertIn("invalid new evidence", verify.check_evidence("HEAD", self.base)[0])
+
+    def test_recorded_failures_must_be_genuine_beside_valid_evidence(self):
+        def errors(damage=None, **changes):
+            self.git("reset", "-q", "--hard", self.base)
+            folder = self.add_evidence(**{"decision": "FAIL", "performance": "shared"} | changes)
+            if damage:
+                damage(folder)
+                self.git("add", "-A")
+                self.git("commit", "-q", "--amend", "-m", "x")
+            self.write("code.rs", "two")
+            self.commit()
+            self.add_evidence()
+            return " ".join(verify.check_evidence("HEAD", self.base))
+
+        self.assertEqual(errors(), "")
+        self.assertIn("checksum", errors(lambda folder: self.write(f"{folder}/review.md", "x")))
+        self.assertIn("files do not match", errors(lambda folder: os.remove(f"{folder}/tests.xml")))
+        self.assertIn("missing artifacts", errors(files={}))
+
+        def drop_raw_report(folder):
+            manifest = json.loads(Path(f"{folder}/manifest.json").read_text())
+            del manifest["files"]["raw-metrics.json"]
+            os.remove(f"{folder}/raw-metrics.json")
+            self.write(f"{folder}/manifest.json", json.dumps(manifest))
+
+        self.assertIn("no raw measurement report", errors(drop_raw_report))
+        self.assertIn("tested commit", errors(commit="0" * 40))
+        self.assertIn("different inputs", errors(input_digest="0"))
+        for malformed in ({"files": None}, {"performance": None}, {"commit": 1}):
+            self.assertIn("malformed", errors(**malformed), malformed)
+
+    def test_failed_shared_or_incomplete_evidence_blocks(self):
+        for changes in ({"decision": "FAIL"}, {"performance": "shared"}, {"files": {}}):
+            with self.subTest(changes):
+                self.git("reset", "-q", "--hard", self.base)
+                self.add_evidence(**changes)
+                self.assertNotEqual(verify.check_evidence("HEAD"), [])
+
+    def test_tampered_or_executable_evidence_blocks(self):
+        folder = self.add_evidence()
+        os.chmod(f"{folder}/review.md", 0o755)
+        self.commit()
+        self.assertIn("non-executable", verify.check_evidence("HEAD")[0])
+        os.chmod(f"{folder}/review.md", 0o644)
+        self.write(f"{folder}/review.md", "edited")
+        self.commit()
+        self.assertIn("checksum mismatch", verify.check_evidence("HEAD")[0])
+
+    def test_published_evidence_cannot_be_edited_or_deleted(self):
+        folder = self.add_evidence()
+        published = self.git("rev-parse", "HEAD")
+        self.write(f"{folder}/review.md", "edited")
+        self.assertIn("changed or removed", verify.check_history(published, self.commit())[0])
+        self.git("rm", "-q", "-r", folder)
+        self.assertEqual(len(verify.check_history(published, self.commit())), len(ARTIFACTS) + 1)
+
+    def test_the_local_check_also_protects_published_evidence(self):
+        def local():
+            argv = ["verify.py", "evidence", "--base", published]
+            silent = open(os.devnull, "w")
+            self.addCleanup(silent.close)
+            with (
+                unittest.mock.patch("sys.argv", argv),
+                unittest.mock.patch("sys.stdout", silent),
+                unittest.mock.patch("sys.stderr", silent),
+            ):
+                return verify.main()
+
+        old = self.add_evidence()
+        published = self.git("rev-parse", "HEAD")
+        self.assertEqual(local(), 0)
+        # Deleted before the new result was measured, so only the base shows it.
+        self.git("rm", "-q", "-r", old)
+        self.write("code.rs", "two")
+        self.commit()
+        self.add_evidence()
+        self.assertEqual(local(), 1)
+
+    def test_files_cannot_be_added_to_published_evidence(self):
+        folder = self.add_evidence()
+        published = self.git("rev-parse", "HEAD")
+        self.write(f"{folder}/extra.txt", "x")
+        self.assertIn("added to published", verify.check_history(published, self.commit())[0])
+
+    def test_steps_cannot_be_removed_moved_or_added_to_a_closed_phase(self):
+        def history(steps):
+            self.write("verification/steps.toml", steps)
+            return " ".join(verify.check_history(self.base, self.commit()))
+
+        first = STEPS.format(1)
+        self.assertEqual(history(first + STEP_2), "")
+        self.assertIn("moved", history(first.replace('"V1"\nphase = 1', '"V1"\nphase = 2')))
+        self.assertIn("removed", history(first.replace('"V1"', '"V9"')))
+        for broken in (
+            first.replace('"V1"\nphase = 1', '"V1"\nphase = 0'),
+            first + STEP_2.replace("= 2", "= 1.5"),
+            first + STEP_2.replace("V2", "V1"),
+        ):
+            with self.assertRaises(verify.GateError):
+                history(broken)
+        late = STEPS.format(2) + STEP_2 + STEP_2.replace("V2", "V3").replace("= 2", "= 1")
+        self.assertIn("closed phase: V3", history(late))
+
+    def test_branch_must_contain_its_base(self):
+        self.git("switch", "-q", "-c", "work")
+        self.write("a", "a")
+        head = self.commit()
+        self.git("switch", "-q", "main")
+        self.write("b", "b")
+        self.assertIn("not up to date", verify.check_history(self.commit(), head)[0])
+
+    def test_sensitive_changes_use_the_base_list(self):
+        self.write("scripts/verify/verify.py", "pass")
+        self.write(".github/sensitive-paths", "")
+        self.assertEqual(
+            verify.sensitive_changes(self.base, self.commit()), ["scripts/verify/verify.py"]
+        )
+
+    def test_only_a_second_person_approving_the_head_counts(self):
+        def review(login="b", state="APPROVED", commit="h", kind="User"):
+            user = {"login": login, "type": kind}
+            return {"user": user, "state": state, "commit_id": commit}
+
+        def blocked(*reviews, role="write"):
+            permissions = {"a": "admin", "b": role}
+            return bool(verify.check_approval(["x"], list(reviews), permissions, "a", "h"))
+
+        self.assertFalse(blocked(review()))
+        self.assertTrue(blocked())
+        self.assertTrue(blocked(review(login="a")))
+        self.assertTrue(blocked(review(commit="old")))
+        self.assertTrue(blocked(review(kind="Bot")))
+        self.assertTrue(blocked(review(), role="read"))
+        self.assertTrue(blocked(review(login="unknown")))
+        self.assertTrue(blocked(review(), review(state="CHANGES_REQUESTED")))
+        self.assertEqual(verify.check_approval([], [], {}, "a", "h"), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

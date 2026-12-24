@@ -1,0 +1,150 @@
+//! The data directory's lock and `FORMAT` file. Both are checked before `RocksDB`
+//! opens, so an unsupported store is refused without changing its files.
+
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::StoreError;
+use crate::wal::LiveLog;
+
+pub const FORMAT_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Format {
+    pub version: u32,
+    pub store_id: Uuid,
+    /// False until the database first opens completely. No write can have been
+    /// acknowledged before then, so only then may the database be created.
+    pub initialized: bool,
+    /// The newest write-ahead log that holds an acknowledged write. `RocksDB`
+    /// does not notice when the log it was writing to disappears.
+    pub newest_log: u64,
+}
+
+/// A data directory that this process owns until the value is dropped.
+pub struct DataDir {
+    path: PathBuf,
+    format: Format,
+    _lock: File,
+}
+
+impl DataDir {
+    /// Locks the directory, then reads its format or creates a new one.
+    pub fn open(path: &Path) -> Result<Self, StoreError> {
+        let path = &std::path::absolute(path)?;
+        let file = path.join("FORMAT");
+        if file.try_exists()? {
+            // Refuses an unsupported store before the lock file is created. The
+            // format is read again below, once no other process can change it.
+            read(&file)?;
+        }
+        create_private(path)?;
+        let lock =
+            OpenOptions::new().create(true).truncate(false).write(true).open(path.join("LOCK"))?;
+        lock.try_lock().map_err(|error| match error {
+            TryLockError::WouldBlock => StoreError::Locked,
+            TryLockError::Error(error) => StoreError::Io(error),
+        })?;
+        let format = if file.try_exists()? {
+            read(&file)?
+        } else if path.join("db").try_exists()? {
+            return Err(StoreError::Inconsistent("database exists without a FORMAT file"));
+        } else {
+            let format = Format {
+                version: FORMAT_VERSION,
+                store_id: Uuid::now_v7(),
+                initialized: false,
+                newest_log: 0,
+            };
+            write(path, format)?;
+            format
+        };
+        // An earlier start may have crashed after making a change but before
+        // syncing it, so finish that before anything can be acknowledged.
+        sync(path)?;
+        if !format.initialized {
+            sync_ancestors(path)?;
+        }
+        Ok(Self { path: path.to_owned(), format, _lock: lock })
+    }
+
+    pub const fn format(&self) -> Format {
+        self.format
+    }
+
+    pub fn database(&self) -> PathBuf {
+        self.path.join("db")
+    }
+
+    /// Records that the database exists and must never be created again.
+    pub fn mark_initialized(&mut self) -> Result<(), StoreError> {
+        self.update(Format { initialized: true, ..self.format })
+    }
+
+    /// Records which log holds the write just made. Call it before
+    /// acknowledging the write.
+    pub fn record_write(&mut self, log: &mut LiveLog) -> Result<(), StoreError> {
+        log.follow(&self.database())?;
+        self.update(Format { newest_log: log.number, ..self.format })
+    }
+
+    fn update(&mut self, format: Format) -> Result<(), StoreError> {
+        if format != self.format {
+            write(&self.path, format)?;
+            self.format = format;
+        }
+        Ok(())
+    }
+}
+
+/// Creates any missing folders so that only this user can open them.
+pub fn create_private(path: &Path) -> Result<(), StoreError> {
+    Ok(DirBuilder::new().recursive(true).mode(0o700).create(path)?)
+}
+
+fn read(file: &Path) -> Result<Format, StoreError> {
+    #[derive(Deserialize)]
+    struct Version {
+        version: u32,
+    }
+    let bytes = fs::read(file)?;
+    // Read alone first: other fields may differ in a newer format.
+    let Version { version } = serde_json::from_slice(&bytes).map_err(|_| StoreError::Corrupt)?;
+    if version != FORMAT_VERSION {
+        return Err(StoreError::UnsupportedFormat { found: version, supported: FORMAT_VERSION });
+    }
+    serde_json::from_slice(&bytes).map_err(|_| StoreError::Corrupt)
+}
+
+fn write(directory: &Path, format: Format) -> Result<(), StoreError> {
+    let temporary = directory.join("FORMAT.tmp");
+    let mut file = File::create(&temporary)?;
+    file.write_all(&serde_json::to_vec(&format).map_err(|_| StoreError::Corrupt)?)?;
+    file.sync_all()?;
+    fs::rename(temporary, directory.join("FORMAT"))?;
+    sync(directory)
+}
+
+fn sync(directory: &Path) -> Result<(), StoreError> {
+    Ok(File::open(directory)?.sync_all()?)
+}
+
+/// Syncs every folder above `path`. Without that, a power loss could remove a
+/// new folder along with everything synced inside it. Which ones an interrupted
+/// start created is unknown, so none can be skipped.
+fn sync_ancestors(path: &Path) -> Result<(), StoreError> {
+    for folder in path.ancestors().skip(1) {
+        match sync(folder) {
+            // A folder this user cannot read, such as another user's home, was
+            // set up by someone else.
+            Err(StoreError::Io(error)) if error.kind() == ErrorKind::PermissionDenied => {}
+            result => result?,
+        }
+    }
+    Ok(())
+}

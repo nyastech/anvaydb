@@ -1,0 +1,649 @@
+#!/usr/bin/env python3
+"""Merge gate for verification evidence. Reads Git objects only and never runs
+code from the revision it checks. See verification/README.md."""
+
+import argparse
+import fnmatch
+import hashlib
+import json
+import math
+import re
+import statistics
+import subprocess
+import sys
+import tomllib
+import xml.etree.ElementTree as ElementTree
+
+COMMIT = re.compile(r"[0-9a-f]{40}")
+RESULTS = re.compile(r"^verification/[^/]+/results/")
+REQUIRED = {"tests.xml", "metrics.json", "review.md"}
+RAW_REPORT = re.compile(r"raw-.+\.json")
+
+
+MEASURED = (
+    "p50_ms",
+    "p95_ms",
+    "p99_ms",
+    "attempts_per_second",
+    "logical_events_per_second",
+    "wal_bytes",
+    "peak_rss_kib",
+)
+
+
+class GateError(Exception):
+    pass
+
+
+def git(*args: str, data: bytes | None = None) -> bytes:
+    done = subprocess.run(["git", *args], input=data, capture_output=True, check=False)
+    if done.returncode != 0:
+        raise GateError(f"git {args[0]} failed: {done.stderr.decode(errors='replace').strip()}")
+    return done.stdout
+
+
+def tree(ref: str) -> dict[str, tuple[str, str]]:
+    """Maps each tracked path to its mode and object id."""
+    files = {}
+    for entry in git("ls-tree", "-r", "-z", "--full-tree", ref).split(b"\0"):
+        if entry:
+            meta, path = entry.split(b"\t", 1)
+            mode, _kind, oid = meta.decode().split()
+            files[path.decode("utf-8", "surrogateescape")] = (mode, oid)
+    return files
+
+
+def show(ref: str, path: str) -> bytes:
+    return git("cat-file", "blob", f"{ref}:{path}")
+
+
+def input_digest(ref: str) -> str:
+    """SHA-256 over the path, mode and content of every non-result file."""
+    digest = hashlib.sha256()
+    for path, (mode, oid) in sorted(tree(ref).items()):
+        if RESULTS.match(path):
+            continue
+        content = oid.encode() if mode == "160000" else git("cat-file", "blob", oid)
+        name = path.encode("utf-8", "surrogateescape")
+        for part in (name, mode.encode(), hashlib.sha256(content).digest()):
+            digest.update(len(part).to_bytes(8, "big") + part)
+    return digest.hexdigest()
+
+
+def load_steps(ref: str) -> tuple[int, dict[str, int]]:
+    data = tomllib.loads(show(ref, "verification/steps.toml").decode())
+    current, steps = data["current_phase"], {step["id"]: step["phase"] for step in data["step"]}
+    if len(steps) != len(data["step"]) or not all(map(is_count, [current, *steps.values()])):
+        raise GateError("steps.toml needs unique step ids and positive whole phases")
+    return current, steps
+
+
+def check_history(base: str, head: str) -> list[str]:
+    """Evidence is append-only, and steps cannot be dropped or moved."""
+    errors = []
+    if git("merge-base", base, head).strip() != git("rev-parse", f"{base}^{{commit}}").strip():
+        errors.append("head is not up to date with base")
+    old, new = tree(base), tree(head)
+    for path in old:
+        if RESULTS.match(path) and new.get(path) != old[path]:
+            errors.append(f"published evidence changed or removed: {path}")
+    for path in new.keys() - old.keys():
+        if RESULTS.match(path) and "/".join(path.split("/")[:4]) + "/manifest.json" in old:
+            errors.append(f"file added to published evidence: {path}")
+    if "verification/steps.toml" in old:
+        old_phase, old_steps = load_steps(base)
+        new_phase, new_steps = load_steps(head)
+        if new_phase < old_phase:
+            errors.append("current_phase moved backwards")
+        if new_phase > old_phase + 1:
+            errors.append("current_phase may advance by only one")
+        if new_phase > old_phase:
+            # Later work changes the inputs, so the closing phase is judged on
+            # what was accepted: the base branch.
+            open_steps = check_evidence(base, merged=True)
+            errors += [f"phase {old_phase} is not closed: {error}" for error in open_steps]
+        for step, phase in old_steps.items():
+            if new_steps.get(step) != phase:
+                errors.append(f"step removed or moved to another phase: {step}")
+        for step in new_steps.keys() - old_steps.keys():
+            # Steps of closed phases may use old evidence, so none can be added.
+            if new_steps[step] < new_phase:
+                errors.append(f"new step in a closed phase: {step}")
+    return errors
+
+
+def covered_cases(step: str, junit: bytes) -> set[str]:
+    """Case ids of passing tests. Raises GateError if any test failed."""
+    if b"<!" in junit.replace(b"<![CDATA[", b""):
+        raise GateError("tests.xml may not declare a document type or entities")
+    cases, failed = set(), []
+    for case in ElementTree.fromstring(junit).iter("testcase"):
+        name = case.get("name", "")
+        if case.find("failure") is not None or case.find("error") is not None:
+            failed.append(name)
+        elif case.find("skipped") is None:
+            for group in re.findall(rf"{step.lower()}((?:_\d\d)+)(?!\d)", name.lower()):
+                cases.update(f"{step}-{number}" for number in group.strip("_").split("_"))
+    if failed:
+        raise GateError(f"failed tests: {', '.join(failed)}")
+    return cases
+
+
+def is_count(value: object) -> bool:
+    return type(value) is int and value > 0
+
+
+def check_sweep(workload: dict, results: list, metrics: dict) -> list[str]:
+    """Every run of every variant must be there and support the summary."""
+    reference, runs = workload["reference"], range(workload["runs"])
+    requests, warmup = workload["requests_per_variant"], workload["warmup_requests"]
+    paced = (reference["clients"], reference["writes_per_second"], 0)
+    variants = [paced] + [
+        (clients, 0, round(ratio * 100))
+        for clients in workload["clients"]
+        for ratio in workload["duplicate_ratios"]
+    ]
+    found, errors = {}, []
+    for result in results:
+        variant = result["variant"]
+        key = (variant["clients"], variant["writes_per_second"], variant["duplicate_percent"])
+        found.setdefault((key, result["run"]), []).append(result)
+        minimum = reference["minimum_requests"] if key == paced else requests
+        if not is_count(variant["requests"]) or not is_count(variant["warmup"]):
+            return [*errors, f"request counts must be whole numbers for variant {key}"]
+        if variant["requests"] < minimum or variant["warmup"] < warmup:
+            errors.append(f"too few requests for variant {key}")
+        for name in MEASURED:
+            value = result[name]
+            # WAL bytes are null when the log rotated, which is inconclusive.
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                errors.append(f"unusable {name} for variant {key}")
+        if not errors:
+            unique = result["attempts_per_second"] * (1 - key[2] / 100)
+            ordered = result["p50_ms"] <= result["p95_ms"] <= result["p99_ms"]
+            if not ordered or not math.isclose(
+                result["logical_events_per_second"], unique, rel_tol=0.01
+            ):
+                errors.append(f"contradictory measurements for variant {key}")
+            # Request n of a paced run is never sent before (n - 1) / rate seconds.
+            count, rate = variant["requests"], key[1]
+            if rate and result["attempts_per_second"] * (count - 1) > rate * count:
+                errors.append(f"faster than the paced load for variant {key}")
+    if set(found) != {(key, run) for key in variants for run in runs} or len(found) != len(results):
+        return [*errors, "raw report does not hold each variant and run exactly once"]
+    median = statistics.median_low([found[paced, run][0]["p95_ms"] for run in runs])
+    if not math.isclose(median, metrics["reference_p95_ms"], rel_tol=1e-9):
+        errors.append("reference_p95_ms does not match the raw report")
+    fewest = min(found[paced, run][0]["variant"]["requests"] for run in runs)
+    if metrics["reference_requests"] != fewest:
+        errors.append("reference_requests does not match the raw report")
+    if metrics["sweep_measurements"] != len(results) or metrics["runs"] != len(runs):
+        errors.append("run counts do not match the raw report")
+    return errors
+
+
+def check_installs(workload: dict, installs: list, metrics: dict) -> list[str]:
+    """Every clean install must be there, have worked and support the summary."""
+    if sorted(install["run"] for install in installs) != list(range(workload["clean_installs"])):
+        return ["raw report does not hold each clean install exactly once"]
+    for install in installs:
+        if install["error"] is not None:
+            return [f"clean install {install['run']} failed"]
+        if not workload["network_after_dependency_fetch"] and install["networks"] != ["lo"]:
+            return [f"clean install {install['run']} was not cut off from the network"]
+        for name in ("startup_ms", "restart_ms", "idle_rss_mib", "binary_bytes"):
+            value = install[name]
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                return [f"unusable {name} for clean install {install['run']}"]
+    summary = {
+        "clean_install_failures": 0,
+        "clean_install_runs": len(installs),
+        "restarts": len(installs),
+        "startup_ms": max(max(i["startup_ms"], i["restart_ms"]) for i in installs),
+        "idle_rss_mib": max(i["idle_rss_mib"] for i in installs),
+        "binary_bytes": max(i["binary_bytes"] for i in installs),
+    }
+    wrong = [name for name, value in summary.items() if metrics[name] != value]
+    return [f"{name} does not match the raw report" for name in wrong]
+
+
+def variant_median(results: list, variant: tuple, name: str) -> float:
+    return statistics.median(
+        result[name]
+        for result in results
+        if (
+            result["variant"]["clients"],
+            result["variant"]["writes_per_second"],
+            result["variant"]["duplicate_percent"],
+        )
+        == variant
+    )
+
+
+def measurement_keys(results: list) -> list[str]:
+    """Which run and load each measurement is for, in a comparable form."""
+    return sorted(json.dumps([r["run"], r["variant"]], sort_keys=True) for r in results)
+
+
+def check_regression(workload: dict, reports: list, results: list, baseline: str) -> list[str]:
+    """Compares with paired runs of the last accepted commit. The limits are the
+    project's defaults: 10% for p95 and memory, and 5% for throughput."""
+    earlier = [
+        result
+        for report in reports
+        if report.get("baseline_commit") == baseline
+        for result in report["baseline_results"]
+    ]
+    if not earlier:
+        return [f"no paired measurements of the accepted baseline {baseline}"]
+    # One report comes from one benchmark process, which alternates the servers.
+    for report in reports:
+        ours, theirs = (report.get(name, []) for name in ("results", "baseline_results"))
+        if (ours or theirs) and (
+            report.get("baseline_commit") != baseline
+            or measurement_keys(ours) != measurement_keys(theirs)
+        ):
+            return ["measurements are not paired with the baseline in the same report"]
+    reference = workload["reference"]
+    paced = (reference["clients"], reference["writes_per_second"], 0)
+    medians = [
+        result["p95_ms"]
+        for result in earlier
+        if result["variant"]["writes_per_second"] == reference["writes_per_second"]
+    ]
+    summary = {
+        "reference_p95_ms": statistics.median_low(medians or [math.nan]),
+        "reference_requests": min(
+            (r["variant"]["requests"] for r in earlier if r["variant"]["writes_per_second"]),
+            default=0,
+        ),
+        "sweep_measurements": len(earlier),
+        "runs": workload["runs"],
+    }
+    if errors := check_sweep(workload, earlier, summary):
+        return [f"baseline: {error}" for error in errors]
+    variants = {paced} | {
+        (clients, 0, round(ratio * 100))
+        for clients in workload["clients"]
+        for ratio in workload["duplicate_ratios"]
+    }
+    for variant in sorted(variants):
+        for name, limit in (("p95_ms", 1.10), ("peak_rss_kib", 1.10)):
+            if variant_median(results, variant, name) > limit * variant_median(earlier, variant, name):
+                errors.append(f"{name} regressed for variant {variant}")
+        for name in ("attempts_per_second", "logical_events_per_second"):
+            if variant_median(results, variant, name) < 0.95 * variant_median(earlier, variant, name):
+                errors.append(f"{name} regressed for variant {variant}")
+    return errors
+
+
+def accepted_baseline(base: str, step: str) -> str | None:
+    """The tested commit of the evidence for the newest inputs accepted on base.
+
+    One merge can add results for several revisions. Only the one matching the
+    merged inputs was accepted. After a revert, that is the older evidence for
+    the inputs base holds now."""
+    pattern = f":(glob)verification/{step}/results/*/manifest.json"
+    log = git("log", "--diff-filter=A", "--format=commit %H", "--name-only", base, "--", pattern)
+    merge, passed = "", []
+    for line in filter(None, log.decode().splitlines()):
+        if line.startswith("commit "):
+            merge = line.removeprefix("commit ")
+            continue
+        manifest = json.loads(show(base, line))
+        if manifest["decision"] == "PASS":
+            passed.append((merge, manifest))
+    # Newest first. The inputs base holds now come before any it held earlier.
+    current = input_digest(base)
+    for merge, manifest in passed:
+        if manifest["input_digest"] == current:
+            return manifest["commit"]
+    for merge, manifest in passed:
+        if manifest["input_digest"] == input_digest(merge):
+            return manifest["commit"]
+    if passed:
+        raise GateError(f"{step} has published results, but none match the inputs merged with them")
+    return None
+
+
+def check_decisions(decisions: list, metrics: dict) -> list[str]:
+    """Recomputes the policy summary. Each decision is the expected answer, the
+    given one (null after a storage failure) and the nanoseconds it took."""
+    for expected, actual, time in decisions:
+        if type(expected) is not bool or type(actual) not in (bool, type(None)) or not is_count(time):
+            return ["raw report holds an unusable decision"]
+    allowed = sum(expected for expected, _, _ in decisions)
+    if not len(decisions) <= 10 * allowed <= 9 * len(decisions) or not decisions:
+        return ["raw report does not test both allowed and denied access"]
+    p95 = sorted(time for _, _, time in decisions)[math.ceil(len(decisions) * 95 / 100) - 1]
+    if (
+        metrics["policy_decisions"] != len(decisions)
+        or metrics["policy_mismatches"] != sum(actual is not expected for expected, actual, _ in decisions)
+        or not math.isclose(metrics["check_p95_ms"], p95 / 1e6, rel_tol=1e-9)
+    ):
+        return ["policy metrics do not match the raw report"]
+    return []
+
+
+def check_raw(
+    ref: str, folder: str, names: list[str], workload: dict, metrics: dict, baseline: str | None
+) -> list[str]:
+    """metrics.json must be exactly what the raw reports say."""
+    combined, results, installs, decisions = {}, [], [], []
+    reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
+    for report in reports:
+        if report.get("error") is not None:
+            return [f"the run failed: {report['error']}"]
+        if repeated := combined.keys() & report["metrics"].keys():
+            return [f"metrics reported more than once: {', '.join(sorted(repeated))}"]
+        combined |= report["metrics"]
+        results += report.get("results", [])
+        installs += report.get("installs", [])
+        decisions += report.get("decisions", [])
+    if not names or combined != metrics:
+        return ["metrics.json does not match the raw reports"]
+    if "clean_installs" in workload:
+        return check_installs(workload, installs, metrics)
+    if "decisions" in workload:
+        return check_decisions(decisions, metrics)
+    if "reference" not in workload:
+        return []
+    errors = check_sweep(workload, results, metrics)
+    if baseline and not errors:
+        errors = check_regression(workload, reports, results, baseline)
+    return errors
+
+
+def check_outcomes(
+    ref: str, rules: str, step: str, folder: str, names: set[str], baseline: str | None
+) -> list[str]:
+    """The artifacts must show every case and limit defined at `rules` is met."""
+    try:
+        required = set(re.findall(rf"\b{step}-\d\d\b", show(rules, f"verification/{step}/cases.md").decode()))
+        workload = tomllib.loads(show(rules, f"verification/{step}/workload.toml").decode())
+        gates = workload["gate"]
+        accepted = show(rules, f"verification/{step}/acceptance.md").strip()
+        covered = covered_cases(step, show(ref, f"{folder}/tests.xml"))
+        metrics = json.loads(show(ref, f"{folder}/metrics.json"))["metrics"]
+        review = show(ref, f"{folder}/review.md").decode()
+        raw = sorted(name for name in names if RAW_REPORT.fullmatch(name))
+        errors = check_raw(ref, folder, raw, workload, metrics, baseline)
+    except (GateError, ElementTree.ParseError, ValueError, KeyError, TypeError) as error:
+        return [f"unusable artifacts: {error}"]
+    if not required or not gates or not accepted:
+        errors.append("step defines no cases, no limits or no acceptance criteria")
+    if missing := required - covered:
+        errors.append(f"cases without a passing test: {', '.join(sorted(missing))}")
+    for gate in gates:
+        value = metrics.get(gate["metric"])
+        number = isinstance(value, (int, float)) and not isinstance(value, bool)
+        # Every metric is a count, a size or a time, so none can be negative.
+        low, high = gate.get("min", 0), gate.get("max", float("inf"))
+        if not number or not math.isfinite(value) or not low <= value <= high:
+            errors.append(f"limit not met: {gate['metric']} is {value}")
+    if "Decision: PASS" not in review.splitlines():
+        errors.append("review.md has no PASS decision")
+    return errors
+
+
+def inputs(ref: str) -> dict[str, tuple[str, str]]:
+    return {path: entry for path, entry in tree(ref).items() if not RESULTS.match(path)}
+
+
+def check_append_only(tested: str, ref: str) -> list[str]:
+    """No commit after the tested one may edit or delete a result file."""
+    for line in git("rev-list", "--parents", f"{tested}..{ref}").decode().splitlines():
+        commit, *parents = line.split()
+        after = tree(commit)
+        for parent in parents:
+            for path, entry in tree(parent).items():
+                if RESULTS.match(path) and after.get(path) != entry:
+                    return [f"evidence was edited or deleted after testing: {path}"]
+    return []
+
+
+def check_tested_commit(
+    ref: str, tested: str, recorded: str, merged: bool, current: bool
+) -> list[str]:
+    """The tested commit must be in this history with the recorded inputs."""
+    if not isinstance(tested, str) or not COMMIT.fullmatch(tested):
+        return ["tested commit is not a full commit id"]
+    try:
+        git("merge-base", "--is-ancestor", tested, ref)
+    except GateError:
+        # A squash merge drops the branch commits. The pull request gate checked
+        # them, and the digest still ties the evidence to this tree.
+        return [] if merged else ["tested commit is not part of this branch"]
+    if input_digest(tested) != recorded:
+        return ["tested commit has different inputs from the evidence"]
+    expected = inputs(tested)
+    # Published evidence applies to any tree with the same inputs (decision 0002).
+    if current and not merged and any(
+        inputs(commit) != expected
+        for commit in git("rev-list", f"{tested}..{ref}").decode().split()
+    ):
+        return ["a commit after the tested one changed more than evidence"]
+    # Evidence for an earlier revision is published too, so it gets the same check.
+    return check_append_only(tested, ref)
+
+
+def check_integrity(ref: str, folder: str, files: dict, manifest: dict, merged: bool, current: bool) -> list[str]:
+    """Reasons a result, whatever its decision, is not a whole and genuine record."""
+    tested, checksums = manifest["commit"], manifest["files"]
+    errors = check_tested_commit(ref, tested, manifest["input_digest"], merged, current)
+    if folder.rsplit("/", 1)[1] != tested:
+        errors.append("folder does not match the tested commit")
+    if missing := REQUIRED - set(checksums):
+        errors.append(f"missing artifacts: {', '.join(sorted(missing))}")
+    if not any(RAW_REPORT.fullmatch(name) for name in checksums):
+        errors.append("missing artifacts: no raw measurement report")
+    present = {path[len(folder) + 1 :] for path in files if path.startswith(f"{folder}/")}
+    if present != set(checksums) | {"manifest.json"}:
+        errors.append("files do not match the manifest")
+    for name in present & set(checksums):
+        if hashlib.sha256(show(ref, f"{folder}/{name}")).hexdigest() != checksums[name]:
+            errors.append(f"checksum mismatch: {name}")
+    return errors
+
+
+def load_manifest(ref: str, folder: str) -> dict:
+    """Raises GateError unless every field the gate relies on is there."""
+    try:
+        manifest = json.loads(show(ref, f"{folder}/manifest.json"))
+        if isinstance(manifest["files"], dict) and all(
+            isinstance(manifest[name], str) for name in ("decision", "commit", "input_digest", "performance")
+        ):
+            return manifest
+    except (GateError, ValueError, KeyError, TypeError):
+        pass
+    raise GateError("manifest is missing or malformed")
+
+
+def check_result(
+    ref: str,
+    folder: str,
+    files: dict,
+    digest: str | None,
+    merged: bool,
+    baseline: str | None = None,
+    historical: bool = False,
+) -> list[str]:
+    """Returns the reasons one result folder is not valid PASS evidence. As a
+    historical record it answers to the requirements of its tested commit, but
+    to satisfy a step it must meet the current ones."""
+    try:
+        manifest = load_manifest(ref, folder)
+    except GateError as error:
+        return [str(error)]
+    if digest is not None and manifest["input_digest"] != digest:
+        # Checked first, so old evidence costs no further reads as it piles up.
+        return ["evidence is for different inputs"]
+    errors = []
+    if manifest["decision"] != "PASS":
+        errors.append(f"decision is {manifest['decision']}")
+    if manifest["performance"] != "isolated":
+        errors.append("performance was not measured on an isolated runner")
+    errors += check_integrity(ref, folder, files, manifest, merged, digest is not None)
+    rules = manifest["commit"] if historical else ref
+    names = {*manifest["files"], "manifest.json"}
+    return errors or check_outcomes(ref, rules, folder.split("/")[1], folder, names, baseline)
+
+
+def check_new_results(ref: str, files: dict, published: dict, base: str | None) -> list[str]:
+    """Everything published later counts as checked, so nothing unchecked may
+    get in, even beside a valid result. A failure needs only a genuine record."""
+    errors = []
+    current, steps = load_steps(ref)
+    folders = {"/".join(path.split("/")[:4]) for path in files if RESULTS.match(path)}
+    for folder in sorted(folders):
+        if f"{folder}/manifest.json" in published:
+            continue
+        try:
+            manifest = load_manifest(ref, folder)
+        except GateError as error:
+            errors.append(f"invalid new evidence in {folder}: {error}")
+            continue
+        if manifest["decision"] in {"FAIL", "BLOCKED"}:
+            if reasons := check_integrity(ref, folder, files, manifest, False, False):
+                errors.append(f"invalid new evidence in {folder}: {', '.join(reasons)}")
+            continue
+        step = folder.split("/")[1]
+        if steps.get(step, math.inf) > current:
+            # Nothing would accept it now, and later it would match no inputs.
+            errors.append(f"invalid new evidence in {folder}: {step} is not open in this phase")
+            continue
+        # It could become the next baseline, so it must meet the current one.
+        baseline = accepted_baseline(base, step) if base else None
+        if reasons := check_result(ref, folder, files, None, False, baseline, True):
+            errors.append(f"invalid new evidence in {folder}: {', '.join(reasons)}")
+    return errors
+
+
+def check_evidence(ref: str, base: str | None = None, merged: bool = False) -> list[str]:
+    files, errors = tree(ref), []
+    published = tree(base) if base else {}
+    for path, (mode, _oid) in files.items():
+        if RESULTS.match(path) and mode != "100644":
+            errors.append(f"evidence must be a regular, non-executable file: {path}")
+    if not merged:
+        errors += check_new_results(ref, files, published, base)
+    current, steps = load_steps(ref)
+    if current not in steps.values():
+        errors.append(f"phase {current} has no steps")
+    digest = input_digest(ref)
+    for step, phase in steps.items():
+        if phase > current:
+            continue
+        prefix = f"verification/{step}/results/"
+        folders = sorted({
+            prefix + path[len(prefix) :].split("/", 1)[0]
+            for path in files
+            if path.startswith(prefix)
+        })
+        wanted = digest if phase == current else None
+        # Squash merges drop tested commits, so only evidence that already passed
+        # the gate on the base branch may name a commit that is gone.
+        baseline = accepted_baseline(base, step) if base else None
+        reasons = {
+            folder: check_result(
+                ref,
+                folder,
+                files,
+                wanted,
+                merged or f"{folder}/manifest.json" in published,
+                # Published evidence was compared when it was new.
+                None if f"{folder}/manifest.json" in published else baseline,
+            )
+            for folder in folders
+        }
+        if not folders:
+            errors.append(f"{step}: BLOCKED, no evidence")
+        elif all(reasons.values()):
+            detail = "; ".join(f"{f.rsplit('/', 1)[1][:12]}: {', '.join(r)}" for f, r in reasons.items())
+            errors.append(f"{step}: BLOCKED, {detail}")
+    return errors
+
+
+def sensitive_changes(base: str, head: str) -> list[str]:
+    """Changed paths matching the base branch's own list."""
+    old, new = tree(base), tree(head)
+    changed = {path for path in old.keys() | new.keys() if old.get(path) != new.get(path)}
+    if ".github/sensitive-paths" not in old:
+        return sorted(changed)
+    lines = show(base, ".github/sensitive-paths").decode().splitlines()
+    patterns = [line for line in lines if line and not line.startswith("#")]
+    return sorted(p for p in changed if any(fnmatch.fnmatchcase(p, pat) for pat in patterns))
+
+
+def check_approval(
+    changed: list[str], reviews: list, permissions: dict, author: str, head: str
+) -> list[str]:
+    """A writer other than the author must have approved exactly this head."""
+    latest = {}
+    for review in reviews:
+        if review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
+            latest[review["user"]["login"]] = review
+    approved = any(
+        review["state"] == "APPROVED"
+        and review["commit_id"] == head
+        and login != author
+        and review["user"]["type"] == "User"
+        and permissions.get(login) in {"admin", "write"}
+        for login, review in latest.items()
+    )
+    if not changed or approved:
+        return []
+    return [f"independent approval of the latest commit is required for: {', '.join(changed)}"]
+
+
+def provenance() -> str:
+    """The input digest of this checkout, or a marker that nothing can match."""
+    return "uncommitted" if git("status", "--porcelain").strip() else input_digest("HEAD")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("digest").add_argument("--ref", default="HEAD")
+    commands.add_parser("provenance", help="digest of a clean checkout, else 'uncommitted'")
+    evidence = commands.add_parser("evidence")
+    evidence.add_argument("--ref", default="HEAD")
+    evidence.add_argument("--base", help="branch whose evidence already passed the gate")
+    evidence.add_argument("--merged", action="store_true", help="ref is a squash merge on main")
+    gate = commands.add_parser("gate")
+    gate.add_argument("--base", required=True)
+    gate.add_argument("--head", required=True)
+    gate.add_argument("--author", required=True)
+    gate.add_argument("--reviews", required=True, help="JSON file from the reviews API")
+    gate.add_argument("--permissions", required=True, help="JSON map of login to permission")
+    args = parser.parse_args()
+    try:
+        if args.command == "digest":
+            print(input_digest(args.ref))
+            return 0
+        if args.command == "provenance":
+            print(provenance())
+            return 0
+        if args.command == "evidence":
+            errors = check_evidence(args.ref, args.base, args.merged)
+            if args.base and not args.merged:
+                errors = check_history(args.base, args.ref) + errors
+        else:
+            head = git("rev-parse", f"{args.head}^{{commit}}").decode().strip()
+            with open(args.reviews, encoding="utf-8") as handle:
+                reviews = json.load(handle)
+            with open(args.permissions, encoding="utf-8") as handle:
+                permissions = json.load(handle)
+            changed = sensitive_changes(args.base, head)
+            errors = check_history(args.base, head) + check_evidence(head, args.base)
+            errors += check_approval(changed, reviews, permissions, args.author, head)
+    except (GateError, KeyError, ValueError) as error:
+        errors = [f"cannot verify: {error}"]
+    for error in errors:
+        print(f"[ERROR] {error}", file=sys.stderr)
+    print("[OK] Verification gate passed" if not errors else "[BLOCKED] Verification gate")
+    return 1 if errors else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,78 @@
+# Always runs from main. The pull request is fetched as Git objects and is never
+# checked out or executed, so it cannot change its own gate.
+name: Gate
+
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
+  # Reviews judge the pull request again. A pull request could remove this signal,
+  # so branch protection also enforces approval: docs/decisions/0003.
+  workflow_run:
+    workflows: [Review changed]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  REPO: ${{ github.repository }}
+  HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+
+concurrency:
+  group: gate-${{ github.event.pull_request.head.sha || github.event.workflow_run.head_sha }}
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    name: Verification gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # Withdraws any earlier success until this run decides.
+      - name: Mark the commit as pending
+        run: |
+          gh api "repos/${REPO}/statuses/${HEAD_SHA}" -f state=pending \
+            -f context=anvay/verification-gate --silent
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify evidence, history and approval
+        run: |
+          set -euo pipefail
+          # The status belongs to a commit, so exactly one pull request may use it.
+          pr="$(gh api --paginate "repos/${REPO}/pulls?state=open&base=main&per_page=100" \
+            --jq ".[] | select(.head.sha == \"${HEAD_SHA}\") | .number")"
+          [[ "${pr}" =~ ^[0-9]+$ ]]
+          # Only this fetch gets the token; checkout keeps none on disk.
+          git -c credential.helper='!gh auth git-credential' \
+            fetch --no-tags origin "refs/pull/${pr}/head:refs/gate/head"
+          # The branch may have moved since this event. Only this commit is judged.
+          test "$(git rev-parse refs/gate/head)" = "${HEAD_SHA}"
+          author="$(gh api "repos/${REPO}/pulls/${pr}" --jq .user.login)"
+          gh api --paginate --slurp "repos/${REPO}/pulls/${pr}/reviews" |
+            jq 'add // []' >"${RUNNER_TEMP}/reviews.json"
+          # Effective permission, not the reviewer's association with the organization.
+          jq -r '.[] | select(.user.type == "User") | .user.login' "${RUNNER_TEMP}/reviews.json" |
+            sort -u | while read -r login; do
+              gh api "repos/${REPO}/collaborators/${login}/permission" \
+                --jq '{(.user.login): .permission}'
+            done | jq -s 'add // {}' >"${RUNNER_TEMP}/permissions.json"
+          python3 scripts/verify/verify.py gate --base HEAD --head refs/gate/head \
+            --author "${author}" --reviews "${RUNNER_TEMP}/reviews.json" \
+            --permissions "${RUNNER_TEMP}/permissions.json"
+      # Branch protection requires this status, not the job, because the job
+      # belongs to main rather than to the pull request's commit.
+      - name: Report the result on the verified commit
+        if: always()
+        env:
+          OUTCOME: ${{ job.status == 'success' && 'success' || 'failure' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh api "repos/${REPO}/statuses/${HEAD_SHA}" -f state="${OUTCOME}" \
+            -f context=anvay/verification-gate -f target_url="${RUN_URL}" --silent

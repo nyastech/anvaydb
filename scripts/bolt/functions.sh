@@ -1,0 +1,179 @@
+# shellcheck shell=bash
+
+CARGO_DENY_VERSION="0.22.3"
+CARGO_NEXTEST_VERSION="0.9.152"
+
+setup() {
+    echo "[INFO] Installing build dependencies..."
+    if [ "$(uname -s)" = "Linux" ]; then
+        sudo apt-get update -y
+        sudo apt-get install -y bubblewrap build-essential clang curl libclang-dev pkg-config shellcheck
+    fi
+    rustup toolchain install nightly --profile minimal --component rustfmt
+    cargo nextest --version >/dev/null 2>&1 ||
+        cargo install --locked cargo-nextest --version "${CARGO_NEXTEST_VERSION}"
+    cargo deny --version >/dev/null 2>&1 ||
+        cargo install --locked cargo-deny --version "${CARGO_DENY_VERSION}"
+    echo "[OK] Setup completed!"
+}
+
+format() {
+    cargo +nightly fmt --all
+    echo "[OK] Format applied!"
+}
+
+fix() {
+    cargo clippy --fix --workspace --all-targets --allow-dirty --allow-staged -- -D warnings
+    format
+}
+
+check_rust_file_line_counts() {
+    local max_lines=500 failed=0 file lines
+    while IFS= read -r file; do
+        [ -f "${file}" ] || continue
+        lines="$(wc -l <"${file}")"
+        if [ "${lines}" -gt "${max_lines}" ]; then
+            echo "[ERROR] ${file} has ${lines} lines (limit ${max_lines})"
+            failed=1
+        fi
+    done < <(git ls-files --cached --others --exclude-standard '*.rs')
+    return "${failed}"
+}
+
+# Checks that need no build share no lock, so they run side by side. Every one
+# is waited for, and any failure fails the command.
+check_static() {
+    local failed=0 pid
+    local pids=()
+    check_rust_file_line_counts &
+    pids+=("$!")
+    cargo +nightly fmt --all -- --check &
+    pids+=("$!")
+    shellcheck -x bolt bolt.sh scripts/bolt/*.sh &
+    pids+=("$!")
+    cargo deny --log-level error check &
+    pids+=("$!")
+    (cd scripts/verify && python3 -m unittest -q test_verify) &
+    pids+=("$!")
+    for pid in "${pids[@]}"; do
+        wait "${pid}" || failed=1
+    done
+    return "${failed}"
+}
+
+check() {
+    echo "[INFO] Checking file sizes, formatting, scripts and dependencies..."
+    check_static
+    echo "[INFO] Running clippy lints..."
+    cargo clippy --workspace --all-targets --locked -- -D warnings
+    echo "[OK] Checks passed!"
+}
+
+build() {
+    cargo build --workspace --release --locked
+    echo "[OK] Build completed!"
+}
+
+# Which inputs a measurement comes from. Taken before it runs.
+provenance() {
+    python3 scripts/verify/verify.py provenance
+}
+
+# Drops old stamps and results first, so a failed run leaves neither behind.
+unstamp() {
+    local file
+    for file in "$@"; do rm -f "${file}" "${file}.digest"; done
+}
+
+# Writes FILE.digest beside each result: the inputs it came from and its own
+# checksum. A change of inputs meanwhile leaves a stamp that matches nothing.
+# Failed runs are stamped too, so that a failure can be recorded as evidence.
+stamp() {
+    local digest="$1" file
+    shift
+    if [ "$(provenance)" != "${digest}" ]; then digest="changed-while-running"; fi
+    for file in "$@"; do
+        [ -f "${file}" ] || continue
+        echo "${digest} $(sha256sum <"${file}" | cut -d" " -f1)" >"${file}.digest"
+    done
+}
+
+run_tests() {
+    local digest status=0 results=(target/nextest/default/tests.xml target/tmp/v02a-metrics.json)
+    unstamp "${results[@]}"
+    digest="$(provenance)"
+    cargo nextest run --workspace --locked --no-fail-fast || status=$?
+    if [ "${status}" -ne 0 ]; then
+        stamp "${digest}" "${results[@]}"
+        return "${status}"
+    fi
+    # The report does not cover these, so if they fail it is left unusable.
+    cargo test --workspace --locked --doc
+    stamp "${digest}" "${results[@]}"
+    echo "[OK] Testing completed!"
+}
+
+# Builds a commit's server from a fresh copy of its files.
+build_baseline() {
+    rm -rf target/baseline/source target/baseline/build/release/anvaydb
+    mkdir -p target/baseline/source
+    # New timestamps (-m) make Cargo rebuild the server for every commit.
+    git archive "$1" | tar -x -m -C target/baseline/source
+    (cd target/baseline/source && cargo build --release --locked -p anvay-api --target-dir ../build)
+}
+
+# A short development run by default. Pass --full for the acceptance workload,
+# which counts only on an isolated runner. BASELINE=<commit> also builds that
+# commit and measures it in turn, so the report cannot name the wrong binary.
+bench() {
+    if [ "$#" -gt 1 ] || [ "${1:---full}" != --full ]; then
+        echo "[ERROR] usage: [BASELINE=<commit>] ./bolt bench [--full]" >&2
+        return 2
+    fi
+    local digest status=0 report=target/v03a-metrics.json
+    unstamp "${report}"
+    digest="$(provenance)"
+    # Never measure an older build, whatever Cargo is configured to do.
+    rm -f target/release/{anvaydb,capture-bench}
+    cargo build --release --locked -p anvay-api -p capture-bench
+    local options=(--server target/release/anvaydb "$@") commit
+    if [ -n "${BASELINE:-}" ]; then
+        commit="$(git rev-parse --verify "${BASELINE}^{commit}")"
+        build_baseline "${commit}"
+        options+=(--baseline-server target/baseline/build/release/anvaydb --baseline-commit "${commit}")
+    fi
+    ./target/release/capture-bench "${options[@]}" >"${report}" || status=$?
+    # A failed run reports what it measured. Without a report there is nothing to stamp.
+    if [ ! -s "${report}" ]; then rm -f "${report}"; fi
+    stamp "${digest}" "${report}"
+    if [ "${status}" -ne 0 ]; then return "${status}"; fi
+    echo "[OK] Benchmark written to ${report}"
+}
+
+# V01a-01. Reuses compiled dependencies unless CLEAN=1, as acceptance requires.
+clean_install() {
+    local cache=(--dependency-cache target)
+    if [ "${CLEAN:-0}" = 1 ]; then cache=(); fi
+    local digest status=0 results=(target/clean-install/tests.xml target/clean-install/metrics.json)
+    unstamp "${results[@]}"
+    digest="$(provenance)"
+    python3 scripts/verify/clean_install.py --output target/clean-install "${cache[@]}" "$@" ||
+        status=$?
+    stamp "${digest}" "${results[@]}"
+    return "${status}"
+}
+
+# Blocks until every step due in this phase has PASS evidence for these inputs.
+verify() {
+    python3 scripts/verify/verify.py evidence --base origin/main "$@"
+}
+
+all() {
+    check
+    run_tests
+    bench "$@"
+}
+
+help() {
+    echo "Usage: ./bolt <setup|format|check|fix|build|test|bench|clean_install|verify|all>"
+}

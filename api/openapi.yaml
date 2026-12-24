@@ -1,0 +1,142 @@
+openapi: 3.1.0
+info:
+  title: AnvayDB
+  version: 0.0.1
+  license: { name: Apache-2.0, identifier: Apache-2.0 }
+security:
+  - bearer: []
+paths:
+  /v1/admin/ready:
+    get:
+      summary: Report whether the storage format and durable write path work
+      security: []
+      responses:
+        "200": { description: Ready, content: { application/json: { schema: { $ref: "#/components/schemas/Readiness" } } } }
+        "503": { description: Not ready, content: { application/json: { schema: { $ref: "#/components/schemas/Readiness" } } } }
+  /v1/experience:
+    post:
+      summary: Store one event durably
+      description: >
+        Returns 202 only after the event is on disk. Repeating an identical
+        request with the same idempotency key returns the original event.
+        Without a key, every request creates a new event.
+      parameters:
+        - { name: wait, in: query, schema: { type: string, enum: [captured], default: captured } }
+        - { $ref: "#/components/parameters/Actor" }
+      requestBody:
+        required: true
+        description: At most 1 MiB.
+        content: { application/json: { schema: { $ref: "#/components/schemas/Capture" } } }
+      responses:
+        "202":
+          description: Stored, or replayed from an earlier identical request
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [event_id, status, replayed]
+                properties:
+                  event_id: { type: string, format: uuid }
+                  status: { const: captured }
+                  replayed: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409":
+          description: >
+            PAYLOAD_MISMATCH. The key was used with a different payload, and
+            details.existing_event_id names the original event. Or
+            IDEMPOTENCY_KEY_TAKEN: another actor used the key in this scope.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "408": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "503":
+          description: >
+            SERVER_BUSY: too many captures were waiting, and nothing was stored.
+            Or STORAGE_UNAVAILABLE: the outcome is unknown, so retry with the
+            same idempotency key.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  /v1/events/{event_id}:
+    get:
+      summary: Read one event
+      description: Returns the same 404 for a missing event and one the caller may not see.
+      parameters:
+        - { name: event_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { $ref: "#/components/parameters/Actor" }
+      responses:
+        "200": { description: The event, content: { application/json: { schema: { $ref: "#/components/schemas/Event" } } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    bearer: { type: http, scheme: bearer }
+  parameters:
+    Actor:
+      name: X-Cortex-Actor
+      in: header
+      description: Optional. Must equal the credential's actor; it never changes identity. Encoded as UTF-8.
+      schema: { type: string, examples: ["agent:prospector"] }
+  responses:
+    Unauthenticated:
+      description: Valid credentials are required
+      headers: { WWW-Authenticate: { schema: { const: Bearer } } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+    Error:
+      description: Request refused
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  schemas:
+    Readiness:
+      type: object
+      required: [status]
+      properties: { status: { enum: [ready, not_ready] } }
+    Error:
+      type: object
+      required: [error_code, message, details]
+      properties:
+        error_code:
+          enum: [INVALID_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, PAYLOAD_MISMATCH, IDEMPOTENCY_KEY_TAKEN, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, REQUEST_TIMEOUT, SERVER_BUSY, STORAGE_UNAVAILABLE]
+        message: { type: string }
+        details: { type: object }
+    Content:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [kind, text]
+          properties: { kind: { const: text }, text: { type: string, minLength: 1 } }
+        - type: object
+          additionalProperties: false
+          required: [kind, data]
+          properties: { kind: { const: json }, data: { description: Any non-empty JSON value nesting at most 64 levels. The whole body may hold at most 10,000 objects and arrays. Numbers that a 64-bit integer or double cannot hold exactly are refused. } }
+    Context:
+      type: object
+      additionalProperties: false
+      required: [observed_at]
+      properties:
+        observed_at: { type: string, format: date-time, description: At most microsecond precision }
+        labels: { type: array, maxItems: 16, items: { type: string, minLength: 1, maxLength: 480, description: At most 480 bytes in UTF-8 } }
+    Modality: { enum: [observation, feedback] }
+    Scope: { type: string, maxLength: 512, description: At most 512 bytes in UTF-8 and 16 segments, examples: ["org:demo/dept:sales/agent:prospector"] }
+    Capture:
+      type: object
+      additionalProperties: false
+      required: [scope, modality, content, context]
+      properties:
+        scope: { $ref: "#/components/schemas/Scope" }
+        modality: { $ref: "#/components/schemas/Modality" }
+        content: { $ref: "#/components/schemas/Content" }
+        context: { $ref: "#/components/schemas/Context" }
+        idempotency_key: { type: string, minLength: 1, maxLength: 256, description: At most 256 bytes in UTF-8. Unique within a scope }
+    Event:
+      type: object
+      required: [id, scope, actor, modality, content, context, recorded_at]
+      properties:
+        id: { type: string, format: uuid }
+        scope: { $ref: "#/components/schemas/Scope" }
+        actor: { type: string }
+        modality: { $ref: "#/components/schemas/Modality" }
+        content: { $ref: "#/components/schemas/Content" }
+        context: { $ref: "#/components/schemas/Context" }
+        recorded_at: { type: string, format: date-time }

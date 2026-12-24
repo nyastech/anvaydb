@@ -1,0 +1,89 @@
+//! HTTP routes for `AnvayDB`.
+
+mod auth;
+mod containers;
+mod error;
+mod events;
+mod numbers;
+mod object;
+mod ready;
+
+use std::sync::Arc;
+
+use anvay_storage::{Store, StoreError};
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::http::HeaderValue;
+use axum::http::header::CACHE_CONTROL;
+use axum::middleware::map_response;
+use axum::response::Response;
+use axum::routing::{get, post};
+use tokio::sync::Semaphore;
+
+use crate::error::ApiError;
+use crate::ready::Readiness;
+
+/// Largest accepted request body.
+pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+/// Storage calls block, so only this many run at once. The rest wait.
+const MAX_STORAGE_CALLS: usize = 64;
+
+/// Captures whose bodies may be in memory at once. Writes are serialized, so
+/// more would only use memory. The rest wait before their bodies are read.
+const MAX_CAPTURES: usize = 16;
+/// Lookups that may decode an event at once, which can take over 30 times its
+/// stored size. Decoding keeps a processor busy, so more would not be faster.
+const MAX_LOOKUPS: usize = 16;
+
+#[derive(Clone)]
+struct AppState {
+    store: Arc<Store>,
+    storage_calls: Arc<Semaphore>,
+    captures: Arc<Semaphore>,
+    lookups: Arc<Semaphore>,
+    readiness: Readiness,
+}
+
+impl AppState {
+    /// Runs a blocking storage call off the async threads.
+    async fn storage<T: Send + 'static>(
+        &self, call: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
+    ) -> Result<T, ApiError> {
+        let permit = Arc::clone(&self.storage_calls)
+            .acquire_owned()
+            .await
+            .map_err(|_| ApiError::unavailable())?;
+        let store = Arc::clone(&self.store);
+        tokio::task::spawn_blocking(move || {
+            // Held by the call itself: a disconnected client must not free it early.
+            let _permit = permit;
+            call(&store)
+        })
+        .await
+        .map_err(|_| ApiError::unavailable())?
+        .map_err(ApiError::from)
+    }
+}
+
+/// A cached copy would skip the access check, even after access was revoked.
+async fn forbid_caching(mut response: Response) -> Response {
+    response.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+pub fn router(store: Arc<Store>) -> Router {
+    let state = AppState {
+        store,
+        storage_calls: Arc::new(Semaphore::new(MAX_STORAGE_CALLS)),
+        captures: Arc::new(Semaphore::new(MAX_CAPTURES)),
+        lookups: Arc::new(Semaphore::new(MAX_LOOKUPS)),
+        readiness: Readiness::default(),
+    };
+    Router::new()
+        .route("/v1/admin/ready", get(ready::ready))
+        .route("/v1/experience", post(events::capture))
+        .route("/v1/events/{event_id}", get(events::lookup))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(map_response(forbid_caching))
+        .with_state(state)
+}

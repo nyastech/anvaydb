@@ -1,0 +1,226 @@
+//! Slow and expensive requests must not hold up the others.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod support;
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use anvay_core::{Action, Grant, Principal, ScopePath};
+use anvay_storage::{Options, Store};
+use reqwest::Client;
+use serde_json::json;
+use support::{ACTOR, SCOPE, Server, TOKEN, assert_error, body, capture, event_id, lookup, serve};
+use tokio::task::JoinSet;
+
+/// Starts one upload per capture slot, each promising a body that never comes.
+fn stall_every_slot(address: &str) -> Vec<TcpStream> {
+    let head = format!(
+        "POST /v1/experience HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {TOKEN}\r\n\
+         Content-Type: application/json\r\nContent-Length: 100\r\n\r\n"
+    );
+    let mut uploads: Vec<_> = (0..16).map(|_| TcpStream::connect(address).unwrap()).collect();
+    for upload in &mut uploads {
+        upload.write_all(head.as_bytes()).unwrap();
+    }
+    uploads
+}
+
+#[tokio::test]
+async fn stalled_uploads_delay_captures_only_for_a_limited_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let address = server.base.trim_start_matches("http://");
+    let first = stall_every_slot(address);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let payload = body("k", "a");
+    let mut waiting = Box::pin(capture(&server.base, TOKEN, &payload));
+    assert!(tokio::time::timeout(Duration::from_secs(1), &mut waiting).await.is_err());
+    // Behind two rounds of stalled uploads, a capture is refused, not queued on.
+    let _second = stall_every_slot(address);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let payload = body("late", "a");
+    let started = Instant::now();
+    let refused = async {
+        let response = capture(&server.base, TOKEN, &payload).await;
+        assert_error(response, 503, "SERVER_BUSY").await;
+        assert!(started.elapsed() < Duration::from_secs(17), "{:?}", started.elapsed());
+    };
+    // Reads have their own limit, so they are not held back.
+    assert_eq!(lookup(&server.base, TOKEN, "none").await.status(), 404);
+    let accepted = async { event_id(waiting.await).await };
+    tokio::join!(accepted, refused);
+    for mut stream in first {
+        let mut status = [0; 12];
+        stream.read_exact(&mut status).unwrap();
+        assert_eq!(&status, b"HTTP/1.1 408");
+    }
+}
+
+#[tokio::test]
+async fn a_client_that_stops_reading_cannot_prevent_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let large = body("k", &"a".repeat(1_000_000));
+    let id = event_id(capture(&server.base, TOKEN, &large).await).await;
+    let address = server.base.trim_start_matches("http://");
+    let mut idle = TcpStream::connect(address).unwrap();
+    // Many replies, because the operating system buffers the first few.
+    let lookup = format!(
+        "GET /v1/events/{id} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
+    );
+    idle.write_all(lookup.repeat(40).as_bytes()).unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let status = server.terminate(Duration::from_secs(15));
+    assert!(status.expect("the server is still running").success());
+    // The replacement can open the store, and the event is still there.
+    let server = Server::start(dir.path());
+    assert_eq!(support::lookup(&server.base, TOKEN, &id).await.status(), 200);
+}
+
+fn store_with_access(dir: &std::path::Path) -> Store {
+    let store = Store::open(dir, Options::default()).unwrap();
+    let tenant = store.create_tenant().unwrap();
+    let principal = Principal::parse(ACTOR).unwrap();
+    store.add_credential(tenant, &principal, TOKEN, None).unwrap();
+    for action in [Action::Capture, Action::Lookup] {
+        let (principal, scope) = (principal.clone(), ScopePath::parse(SCOPE).unwrap());
+        let grant = Grant { principal, scope, action, expires_at: None, revoked: false };
+        store.put_grant(tenant, &grant).unwrap();
+    }
+    store
+}
+
+/// This test has one async thread, which the server shares with a ticker. Work
+/// done on that thread shows up as a gap between ticks.
+#[tokio::test]
+async fn large_bodies_are_processed_off_the_async_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = serve(store_with_access(dir.path())).await;
+    let numbers = vec!["1"; 400_000].join(",");
+    let sent = body("k", "").to_string();
+    let text = r#"{"kind":"text","text":""}"#;
+    assert!(sent.contains(text), "{sent}");
+    let sent = sent.replace(text, &format!(r#"{{"kind":"json","data":[{numbers}]}}"#));
+
+    let gap = Arc::new(AtomicU64::new(0));
+    let ticker = {
+        let gap = Arc::clone(&gap);
+        tokio::spawn(async move {
+            loop {
+                let before = Instant::now();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                let passed = u64::try_from(before.elapsed().as_millis()).unwrap();
+                gap.fetch_max(passed, Ordering::Relaxed);
+            }
+        })
+    };
+    let url = format!("{base}/v1/experience");
+    let post = Client::new()
+        .post(url)
+        .bearer_auth(TOKEN)
+        .header("Content-Type", "application/json")
+        .body(sent);
+    let started = Instant::now();
+    let id = event_id(post.send().await.unwrap()).await;
+    let (writing, write_gap) = (started.elapsed(), gap.swap(0, Ordering::Relaxed));
+    let started = Instant::now();
+    let found = lookup(&base, TOKEN, &id).await;
+    assert_eq!(found.headers()["content-type"], "application/json");
+    // A cached copy would still be readable after access is revoked.
+    assert_eq!(found.headers()["cache-control"], "no-store");
+    assert!(found.bytes().await.unwrap().len() > 800_000);
+    let (reading, read_gap) = (started.elapsed(), gap.load(Ordering::Relaxed));
+    ticker.abort();
+    for (name, total, gap) in [("write", writing, write_gap), ("read", reading, read_gap)] {
+        assert!(u128::from(gap) * 4 < total.as_millis(), "{name}: {gap} ms of {total:?}");
+    }
+}
+
+/// A supervisor may stop the server as soon as it says it is listening.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_signal_is_handled_once_the_address_is_announced() {
+    const SIGINT_AND_SIGTERM: u64 = 1 << 1 | 1 << 14;
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..20 {
+        let server = Server::start(dir.path());
+        let status = std::fs::read_to_string(format!("/proc/{}/status", server.id())).unwrap();
+        let handled = status.lines().find_map(|line| line.strip_prefix("SigCgt:")).unwrap();
+        let handled = u64::from_str_radix(handled.trim(), 16).unwrap();
+        assert_eq!(handled & SIGINT_AND_SIGTERM, SIGINT_AND_SIGTERM);
+        let stopped = server.terminate(Duration::from_secs(15));
+        assert!(stopped.expect("the server is still running").success());
+    }
+}
+
+/// Startup checks every log, so its memory must not depend on their size.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_large_log_is_not_read_into_memory_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Server::start(dir.path()));
+    let log = std::fs::File::create(dir.path().join("db/999999.log")).unwrap();
+    log.set_len(64 << 20).unwrap();
+    let server = Server::start(dir.path());
+    let peak = peak_mib(&server);
+    assert!(peak < 64, "{peak} MiB");
+}
+
+#[cfg(target_os = "linux")]
+fn peak_mib(server: &Server) -> u64 {
+    let status = std::fs::read_to_string(format!("/proc/{}/status", server.id())).unwrap();
+    let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:")).unwrap();
+    peak.trim().trim_end_matches(" kB").parse::<u64>().unwrap() / 1024
+}
+
+/// Decoded, a tiny object takes about 100 times its size as text.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn bodies_full_of_tiny_objects_do_not_exhaust_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let send = |key: String, data: String| {
+        let mut sent = body(&key, "");
+        sent["content"] = json!({ "kind": "json", "data": "DATA" });
+        let raw = sent.to_string().replace("\"DATA\"", &data);
+        let request = Client::new().post(format!("{}/v1/experience", server.base));
+        request.bearer_auth(TOKEN).header("Content-Type", "application/json").body(raw).send()
+    };
+    let objects = |count: usize| format!("[{}]", vec!["{\"\":0}"; count].join(","));
+    let mut requests = JoinSet::new();
+    for index in 0..16 {
+        requests.spawn(send(format!("many{index}"), objects(145_000)));
+    }
+    for response in requests.join_all().await {
+        assert_error(response.unwrap(), 400, "INVALID_REQUEST").await;
+    }
+    // The body, its content, context and labels, and the outer array count too.
+    let accepted = send("most".into(), objects(10_000 - 5)).await.unwrap();
+    event_id(accepted).await;
+    assert_error(send("over".into(), objects(10_000 - 4)).await.unwrap(), 400, "INVALID_REQUEST")
+        .await;
+    let peak = peak_mib(&server);
+    assert!(peak < 192, "{peak} MiB");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn many_lookups_of_a_large_event_do_not_exhaust_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let mut sent = body("numbers", "");
+    sent["content"] = json!({ "kind": "json", "data": vec![0; 520_000] });
+    let id = event_id(capture(&server.base, TOKEN, &sent).await).await;
+    let mut requests = JoinSet::new();
+    for _ in 0..64 {
+        let (base, id) = (server.base.clone(), id.clone());
+        requests.spawn(async move { lookup(&base, TOKEN, &id).await.status() });
+    }
+    assert!(requests.join_all().await.iter().all(|status| *status == 200));
+    let peak = peak_mib(&server);
+    assert!(peak < 1024, "{peak} MiB");
+}

@@ -1,0 +1,176 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use anvay_core::{CaptureRequest, Content, Modality, ScopePath, Timestamp, not_null};
+use anvay_storage::Event;
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::rejection::{PathRejection, QueryRejection};
+use axum::extract::{FromRequest, Path, Query, Request, State};
+use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::task::spawn_blocking;
+use tokio::time::timeout;
+use uuid::Uuid;
+
+use crate::auth::{Caller, now};
+use crate::containers::{self, MAX_CONTAINERS};
+use crate::error::ApiError;
+use crate::object::Object;
+use crate::{AppState, numbers};
+
+/// A stalled upload must not keep its capture slot.
+const BODY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Longer than one round of stalled uploads, but a backlog must not grow.
+const SLOT_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Wait {
+    Captured,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureQuery {
+    /// Capture always waits for durability, so this only validates the value.
+    #[serde(rename = "wait")]
+    _wait: Option<Wait>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Context {
+    observed_at: String,
+    #[serde(default)]
+    labels: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CaptureBody {
+    scope: ScopePath,
+    modality: Modality,
+    content: Object<Content>,
+    context: Object<Context>,
+    #[serde(default, deserialize_with = "not_null")]
+    idempotency_key: Option<String>,
+}
+
+fn parse(bytes: &[u8]) -> Result<CaptureRequest, ApiError> {
+    // Before decoding, which is what uses the memory.
+    if containers::count(bytes) > MAX_CONTAINERS {
+        let limit = format!("a body may hold at most {MAX_CONTAINERS} objects and arrays");
+        return Err(ApiError::invalid(limit));
+    }
+    // serde's message can quote the input, so only the position is returned.
+    let Object(body): Object<CaptureBody> = serde_json::from_slice(bytes).map_err(|error| {
+        let (line, column) = (error.line(), error.column());
+        ApiError::invalid(format!("body does not match the schema at line {line} column {column}"))
+    })?;
+    if !numbers::all_exact(bytes) {
+        return Err(ApiError::invalid("a number cannot be stored exactly; send it as a string"));
+    }
+    let context = body.context.0;
+    let observed_at = Timestamp::parse_rfc3339(&context.observed_at)
+        .map_err(|error| ApiError::invalid(error.to_string()))?;
+    Ok(CaptureRequest {
+        scope: body.scope,
+        modality: body.modality,
+        content: body.content.0,
+        observed_at,
+        labels: context.labels,
+        idempotency_key: body.idempotency_key,
+    })
+}
+
+fn is_json(headers: &HeaderMap) -> bool {
+    let value = headers.get(CONTENT_TYPE).and_then(|value| value.to_str().ok());
+    // Parameters such as a charset may follow. JSON is always UTF-8.
+    let kind = value.and_then(|value| value.split(';').next());
+    kind.is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+}
+
+async fn read_body(request: Request) -> Result<Bytes, ApiError> {
+    let body = timeout(BODY_TIMEOUT, Bytes::from_request(request, &()))
+        .await
+        .map_err(|_| ApiError::body_timeout())?;
+    body.map_err(|rejection| match rejection.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => ApiError::too_large(),
+        _ => ApiError::invalid("body could not be read"),
+    })
+}
+
+pub async fn capture(
+    State(state): State<AppState>, Caller(identity): Caller,
+    query: Result<Query<CaptureQuery>, QueryRejection>, request: Request,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    query.map_err(|_| ApiError::invalid("wait must be captured"))?;
+    if !is_json(request.headers()) {
+        return Err(ApiError::not_json());
+    }
+    let slot = timeout(SLOT_TIMEOUT, Arc::clone(&state.captures).acquire_owned())
+        .await
+        .map_err(|_| ApiError::busy())?
+        .map_err(|_| ApiError::unavailable())?;
+    let bytes = read_body(request).await?;
+    // Parsing a large body takes long enough to hold up other requests. The slot
+    // goes along, so a disconnected client cannot free it early.
+    let (slot, request) =
+        spawn_blocking(move || (slot, parse(&bytes))).await.map_err(|_| ApiError::unavailable())?;
+    let request = request?;
+    let captured = state
+        .storage(move |store| {
+            // Held with the payload, even if the client disconnects.
+            let _slot = slot;
+            store.capture(&identity, &request, now)
+        })
+        .await?;
+    let body = json!({
+        "event_id": captured.event_id,
+        "status": "captured",
+        "replayed": captured.replayed,
+    });
+    Ok((StatusCode::ACCEPTED, Json(body)))
+}
+
+/// The event as JSON text.
+fn render(event: Event) -> Result<Vec<u8>, ApiError> {
+    let time = |value: Timestamp| value.to_rfc3339().map_err(|_| ApiError::unavailable());
+    let request = event.request;
+    let body = json!({
+        "id": event.event_id,
+        "scope": request.scope,
+        "actor": event.actor,
+        "modality": request.modality,
+        "content": request.content,
+        "context": { "observed_at": time(request.observed_at)?, "labels": request.labels },
+        "recorded_at": time(event.recorded_at)?,
+    });
+    serde_json::to_vec(&body).map_err(|_| ApiError::unavailable())
+}
+
+pub async fn lookup(
+    State(state): State<AppState>, Caller(identity): Caller,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<impl IntoResponse, ApiError> {
+    // Not an ID, so no such event. That includes a path that is not UTF-8.
+    let Path(event_id) = path.map_err(|_| ApiError::not_found())?;
+    let event_id = Uuid::parse_str(&event_id).map_err(|_| ApiError::not_found())?;
+    let slot = Arc::clone(&state.lookups).acquire_owned();
+    let slot = slot.await.map_err(|_| ApiError::unavailable())?;
+    // Rendered there too, because a large event would hold up other requests.
+    let event = state
+        .storage(move |store| {
+            // Held while decoded, even if the client disconnects.
+            let _slot = slot;
+            Ok(store.event(&identity, event_id, now)?.map(render))
+        })
+        .await?
+        .ok_or_else(ApiError::not_found)??;
+    Ok(([(CONTENT_TYPE, "application/json")], event))
+}

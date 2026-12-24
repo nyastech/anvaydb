@@ -1,0 +1,3 @@
+# `./bolt test` writes target/nextest/default/tests.xml, which becomes evidence.
+[profile.default.junit]
+path = "tests.xml"

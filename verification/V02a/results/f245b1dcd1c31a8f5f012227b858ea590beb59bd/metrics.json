@@ -1,0 +1,7 @@
+{
+  "metrics": {
+    "check_p95_ms": 0.038769,
+    "policy_decisions": 10000,
+    "policy_mismatches": 0
+  }
+}
