@@ -58,6 +58,27 @@ async fn stalled_uploads_delay_captures_only_for_a_limited_time() {
     }
 }
 
+#[tokio::test]
+async fn a_client_that_stops_reading_cannot_prevent_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let large = body("k", &"a".repeat(1_000_000));
+    let id = event_id(capture(&server.base, TOKEN, &large).await).await;
+    let address = server.base.trim_start_matches("http://");
+    let mut idle = TcpStream::connect(address).unwrap();
+    // Many replies, because the operating system buffers the first few.
+    let lookup = format!(
+        "GET /v1/events/{id} HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
+    );
+    idle.write_all(lookup.repeat(40).as_bytes()).unwrap();
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let status = server.terminate(Duration::from_secs(15));
+    assert!(status.expect("the server is still running").success());
+    // The replacement can open the store, and the event is still there.
+    let server = Server::start(dir.path());
+    assert_eq!(support::lookup(&server.base, TOKEN, &id).await.status(), 200);
+}
+
 fn store_with_access(dir: &std::path::Path) -> Store {
     let store = Store::open(dir, Options::default()).unwrap();
     let tenant = store.create_tenant().unwrap();

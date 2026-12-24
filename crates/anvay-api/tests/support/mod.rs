@@ -2,8 +2,9 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use anvay_core::Timestamp;
 use anvay_storage::{Options, Store};
@@ -33,6 +34,21 @@ impl Server {
         let mut command = command(dir);
         command.args(["--profile", "demo"]).env("ANVAY_DEMO_TOKEN", TOKEN);
         Self::spawn(command)
+    }
+
+    /// Asks the server to stop and returns its exit status, or `None` if it is
+    /// still running after `limit`.
+    pub fn terminate(mut self, limit: Duration) -> Option<ExitStatus> {
+        let pid = self.child.id().to_string();
+        assert!(Command::new("kill").args(["-TERM", &pid]).status().unwrap().success());
+        let deadline = Instant::now() + limit;
+        while Instant::now() < deadline {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return Some(status);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        None
     }
 
     pub fn spawn(mut command: Command) -> Self {

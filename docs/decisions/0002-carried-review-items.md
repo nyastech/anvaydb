@@ -2,6 +2,13 @@
 
 Status: accepted. Each item must appear in its phase's cases before coding.
 
+## Phase 3: limits before the server is opened to a network
+In phase 1 the server listens only on the local machine by default. A client
+with valid access that reads replies slowly can still make it hold many large
+replies in memory. Before the phase 3 container listens on a network, limit open
+connections, the memory held by unsent replies and the time a reply may take to
+send. Test that slow readers stay within the limit and do not block others.
+
 ## Phase 3: index rebuild under change
 Public corrections and deletion do not exist yet. Exercise updates and removals
 through internal storage fixtures first, then repeat the same cases through the

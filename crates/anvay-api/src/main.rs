@@ -6,18 +6,23 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anvay_core::{Action, Grant, Principal, ScopePath};
 use anvay_storage::{Options, Store};
 use clap::{Parser, Subcommand, ValueEnum};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::oneshot;
+use tokio::time::sleep;
 use uuid::Uuid;
 
 const DEMO_TENANT: Uuid = Uuid::from_u128(0xde30);
 const DEMO_ACTOR: &str = "agent:prospector";
 const DEMO_SCOPE: &str = "org:demo/dept:sales/agent:prospector";
 const MIN_TOKEN_BYTES: usize = 32;
+/// How long open requests may take to finish once the server is told to stop.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -94,9 +99,22 @@ async fn run() -> Result<(), Box<dyn Error>> {
         None => store.revoke_credentials(DEMO_TENANT)?,
     }
     writeln!(std::io::stdout(), "listening on http://{}", listener.local_addr()?)?;
-    axum::serve(listener, anvay_api::router(Arc::new(store)))
-        .with_graceful_shutdown(shutdown())
-        .await?;
+    let (stopping, stopped) = oneshot::channel();
+    let server = axum::serve(listener, anvay_api::router(Arc::new(store)));
+    let server = server.with_graceful_shutdown(async move {
+        shutdown().await;
+        let _ = stopping.send(());
+    });
+    let drained = async {
+        let _ = stopped.await;
+        sleep(DRAIN_TIMEOUT).await;
+    };
+    // Dropping the runtime closes connections that are still open, but waits for
+    // storage calls that have started.
+    tokio::select! {
+        result = server => result?,
+        () = drained => tracing::warn!("closed connections that did not finish in time"),
+    }
     Ok(())
 }
 
