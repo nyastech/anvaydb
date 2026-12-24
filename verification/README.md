@@ -20,6 +20,7 @@ accepted evidence for its own inputs, and only with steps for the new phase.
 - `review.md`: the review record, with a `Decision: PASS` line.
 - `manifest.json`: tested commit, input digest, decision, whether performance
   was measured on an `isolated` runner, and a SHA-256 for every other file.
+  Decision 0004 says when a reserved development machine counts in phase 1.
 
 `./bolt test`, `bench` and `clean_install` note which inputs each result came
 from, and `record.py` refuses results from any other inputs or a dirty checkout.
