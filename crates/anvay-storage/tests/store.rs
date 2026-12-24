@@ -24,7 +24,7 @@ fn v03a_02_12_replay_and_lookup_survive_reopen() {
     let store = open(dir.path());
     let tenant = tenant_with_access(&store, "t1");
     let first = store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
-    let before = store.event(&login(&store, "t1"), first.event_id, NOW).unwrap().unwrap();
+    let before = store.event(&login(&store, "t1"), first.event_id, || NOW).unwrap().unwrap();
     let id = store.store_id();
     drop(store);
 
@@ -32,7 +32,7 @@ fn v03a_02_12_replay_and_lookup_survive_reopen() {
     assert_eq!(store.store_id(), id);
     let again = store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
     assert_eq!((again.event_id, again.replayed), (first.event_id, true));
-    let after = store.event(&login(&store, "t1"), first.event_id, NOW).unwrap().unwrap();
+    let after = store.event(&login(&store, "t1"), first.event_id, || NOW).unwrap().unwrap();
     assert_eq!(before, after);
     assert_eq!(after.request, request("a"));
     assert_eq!(store.record_counts(tenant).unwrap(), ONE_OF_EACH);
@@ -77,7 +77,7 @@ fn v03a_04_changed_payload_conflicts_and_changes_nothing() {
     drop(store);
     let store = open(dir.path());
     assert_eq!(store.record_counts(tenant).unwrap(), ONE_OF_EACH);
-    let stored = store.event(&login(&store, "t1"), first.event_id, NOW).unwrap().unwrap();
+    let stored = store.event(&login(&store, "t1"), first.event_id, || NOW).unwrap().unwrap();
     assert_eq!(stored.request, request("a"));
 }
 
@@ -180,8 +180,8 @@ fn v02a_01_v03a_07_tenants_with_equal_names_are_disjoint() {
     let first = store.capture(&one, &request("a"), || NOW).unwrap();
     let second = store.capture(&two, &request("b"), || NOW).unwrap();
     assert_ne!(first.event_id, second.event_id);
-    assert!(store.event(&two, first.event_id, NOW).unwrap().is_none());
-    assert!(store.event(&one, second.event_id, NOW).unwrap().is_none());
+    assert!(store.event(&two, first.event_id, || NOW).unwrap().is_none());
+    assert!(store.event(&one, second.event_id, || NOW).unwrap().is_none());
     drop(store);
     let store = open(dir.path());
     for tenant in tenants {
@@ -203,7 +203,7 @@ fn v02a_05_06_revocation_and_expiry_apply_to_an_existing_identity() {
     assert!(matches!(expired, Err(StoreError::Denied)));
     let revoked = Grant { revoked: true, ..grant("agent:one", SCOPE, Action::Lookup) };
     store.put_grant(tenant, &revoked).unwrap();
-    assert!(store.event(&first, captured.event_id, NOW).unwrap().is_none());
+    assert!(store.event(&first, captured.event_id, || NOW).unwrap().is_none());
     store.revoke_credential("t1").unwrap();
     assert!(matches!(store.capture(&first, &request("a"), || NOW), Err(StoreError::Denied)));
     assert!(matches!(store.authenticate("t1", NOW), Err(StoreError::Denied)));
@@ -383,7 +383,7 @@ fn provisioning_restores_missing_grants_and_is_otherwise_a_no_op() {
     store.provision(tenant, &actor, "t1", &both).unwrap();
     assert_eq!(store.control_sequence().unwrap(), sequence);
     let event = store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
-    assert!(store.event(&login(&store, "t1"), event.event_id, NOW).unwrap().is_some());
+    assert!(store.event(&login(&store, "t1"), event.event_id, || NOW).unwrap().is_some());
 }
 
 #[test]
@@ -448,6 +448,25 @@ fn access_that_expires_while_waiting_for_the_lock_is_denied() {
         release.wait();
         assert!(matches!(waiting.join().unwrap(), Err(StoreError::Denied)));
     });
+}
+
+#[test]
+fn a_lookup_reads_the_time_only_once_it_can_check_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let tenant = tenant_with_access(&store, "t1");
+    let identity = login(&store, "t1");
+    let id = store.capture(&identity, &request("a"), || NOW).unwrap().event_id;
+    // Finding the event comes first, so a missing one never needs the time.
+    let unused = || unreachable!("the time was read before the event was found");
+    assert!(store.event(&identity, Uuid::nil(), unused).unwrap().is_none());
+    // A change made by the time the clock runs already counts.
+    let revoke = || {
+        let revoked = Grant { revoked: true, ..grant("agent:one", SCOPE, Action::Lookup) };
+        store.put_grant(tenant, &revoked).unwrap();
+        NOW
+    };
+    assert!(store.event(&identity, id, revoke).unwrap().is_none());
 }
 
 #[test]

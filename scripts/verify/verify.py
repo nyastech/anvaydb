@@ -394,6 +394,7 @@ def check_new_results(ref: str, files: dict, published: dict, base: str | None) 
     """Everything published later counts as checked, so nothing unchecked may
     get in, even beside a valid result. Recorded failures are welcome."""
     errors = []
+    current, steps = load_steps(ref)
     folders = {"/".join(path.split("/")[:4]) for path in files if RESULTS.match(path)}
     for folder in sorted(folders):
         if f"{folder}/manifest.json" in published:
@@ -404,8 +405,13 @@ def check_new_results(ref: str, files: dict, published: dict, base: str | None) 
             failed = False
         if failed:
             continue
+        step = folder.split("/")[1]
+        if steps.get(step, math.inf) > current:
+            # Nothing would accept it now, and later it would match no inputs.
+            errors.append(f"invalid new evidence in {folder}: {step} is not open in this phase")
+            continue
         # It could become the next baseline, so it must meet the current one.
-        baseline = accepted_baseline(base, folder.split("/")[1]) if base else None
+        baseline = accepted_baseline(base, step) if base else None
         if reasons := check_result(ref, folder, files, None, False, baseline):
             errors.append(f"invalid new evidence in {folder}: {', '.join(reasons)}")
     return errors

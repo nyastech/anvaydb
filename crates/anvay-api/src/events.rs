@@ -130,6 +130,6 @@ pub async fn lookup(
     // Not an ID, so no such event. That includes a path that is not UTF-8.
     let Path(event_id) = path.map_err(|_| ApiError::not_found())?;
     let event_id = Uuid::parse_str(&event_id).map_err(|_| ApiError::not_found())?;
-    let event = state.storage(move |store| store.event(&identity, event_id, now())).await?;
+    let event = state.storage(move |store| store.event(&identity, event_id, now)).await?;
     event.map_or_else(|| Err(ApiError::not_found()), |event| render(event).map(Json))
 }

@@ -105,14 +105,15 @@ impl Store {
     /// # Errors
     /// Fails only when a record cannot be read.
     pub fn event(
-        &self, identity: &Identity, event_id: Uuid, now: Timestamp,
+        &self, identity: &Identity, event_id: Uuid, clock: impl FnOnce() -> Timestamp,
     ) -> Result<Option<Event>, StoreError> {
         let tenant = identity.tenant();
         let Some(location) = self.get::<EventLocation>(EVENTS, &location_key(tenant, event_id))?
         else {
             return Ok(None);
         };
-        match self.check_access(identity, &location.scope, Action::Lookup, now) {
+        // Read after the lookup above, so access that expired meanwhile is denied.
+        match self.check_access(identity, &location.scope, Action::Lookup, clock()) {
             Ok(()) => self.get(EVENTS, &event_key(tenant, &location.scope, location.sequence)),
             Err(StoreError::Denied) => Ok(None),
             Err(error) => Err(error),

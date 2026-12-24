@@ -189,7 +189,7 @@ fn check_stored(dir: &Path, acknowledged: &BTreeMap<usize, &str>) -> Result<()> 
         return Err(format!("{expected} events acknowledged, but {counts:?} stored").into());
     }
     for (id, event_id) in acknowledged {
-        let event = store.event(&identity, Uuid::parse_str(event_id)?, now)?;
+        let event = store.event(&identity, Uuid::parse_str(event_id)?, || now)?;
         let content = event.map(|event| serde_json::to_value(event.request.content)).transpose()?;
         if content.as_ref() != body(*id).get("content") {
             return Err(format!("request {id} was lost or changed").into());

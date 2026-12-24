@@ -238,6 +238,21 @@ class GateTest(unittest.TestCase):
         self.assertEqual(seen, [verify.accepted_baseline(published, "V1")])
         self.assertIsNotNone(seen[0])
 
+    def test_passing_evidence_waits_for_its_own_phase(self):
+        self.write("verification/steps.toml", STEPS.format(1) + STEP_2)
+        self.commit()
+        folder = self.add_evidence()
+        self.assertEqual(verify.check_evidence("HEAD", self.base), [])
+        # Merged early, V2's result would match no accepted inputs later on.
+        for step in ("V2", "V9"):
+            moved = Path(folder.replace("V1", step))
+            moved.parent.mkdir(parents=True)
+            self.git("mv", folder, str(moved))
+            self.commit()
+            errors = " ".join(verify.check_new_results("HEAD", verify.tree("HEAD"), {}, None))
+            self.assertIn(f"{step} is not open", errors)
+            self.git("reset", "-q", "--hard", "HEAD~1")
+
     def test_a_result_for_an_intermediate_revision_is_not_the_baseline(self):
         self.git("switch", "-q", "-c", "work")
         self.write("code.rs", "intermediate")
