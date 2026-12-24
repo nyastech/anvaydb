@@ -51,6 +51,31 @@ fn every_change_is_logged_once_in_order_with_the_state_it_describes() {
 }
 
 #[test]
+fn stores_from_before_newest_changes_were_kept_by_scope_get_them_when_opened() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let tenant = tenant_with_access(&store, "token");
+    for key in 0..3 {
+        store.capture(&login(&store, "token"), &numbered(key), || NOW).unwrap();
+    }
+    drop(store);
+    let scope = request("a").scope;
+    let db = database(dir.path());
+    let events = db.cf_handle("events").unwrap();
+    let mut end = u32::try_from(scope.as_str().len()).unwrap().to_be_bytes().to_vec();
+    end.extend(scope.as_str().as_bytes());
+    let keys = db.iterator_cf(events, rocksdb::IteratorMode::Start).map(|entry| entry.unwrap().0);
+    let keys: Vec<_> = keys.filter(|key| key.ends_with(&end)).collect();
+    assert_eq!(keys.len(), 1);
+    db.delete_cf(events, &keys[0]).unwrap();
+    db.delete_cf(db.cf_handle("meta").unwrap(), b"scopes_marked").unwrap();
+    drop(db);
+    let store = open(dir.path());
+    assert!(store.scope_changed_after(tenant, &scope, 2).unwrap());
+    assert!(!store.scope_changed_after(tenant, &scope, 3).unwrap());
+}
+
+#[test]
 fn a_gap_in_the_log_is_an_error_and_not_an_end() {
     let dir = tempdir().unwrap();
     let store = open(dir.path());

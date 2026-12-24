@@ -1,12 +1,14 @@
 //! Reads that turn search candidates into results.
 
+use std::collections::HashMap;
+
 use anvay_core::{Action, ScopePath, Timestamp};
+use rocksdb::{Direction, IteratorMode, WriteBatch};
 use uuid::Uuid;
 
 use crate::capture::{event_key, location_key};
-use crate::changes::LoggedChange;
-use crate::keys::EVENTS;
-use crate::records::{Change, Event, EventLocation};
+use crate::keys::{EVENTS, Key, Kind, META, SCOPES_MARKED};
+use crate::records::{Event, EventLocation, decode};
 use crate::{Identity, Store, StoreError};
 
 /// One damaged event must not hide the others.
@@ -74,34 +76,61 @@ impl Store {
         Ok(self.location(tenant, event_id)?.map(|location| location.sequence))
     }
 
-    /// Whether any change after `position` added or replaced an event of this
-    /// scope. Looks at no more than `limit` changes, and answers `true` if there
-    /// are more, or if damage leaves it unknown. Otherwise the tenant's other scopes
-    /// do not affect the answer.
+    /// Whether a change after `position` added or replaced an event of this
+    /// scope. The tenant's other scopes do not affect the answer, or it would tell
+    /// a caller about scopes that they may not see.
     ///
     /// # Errors
-    /// Fails if the log cannot be read.
+    /// Fails if the record cannot be read.
     pub fn scope_changed_after(
-        &self, tenant: Uuid, scope: &ScopePath, position: u64, limit: usize,
+        &self, tenant: Uuid, scope: &ScopePath, position: u64,
     ) -> Result<bool, StoreError> {
-        let changes = match self.changes_after(tenant, position, limit) {
-            Err(error) if error.is_damage() => return Ok(true),
-            changes => changes?,
-        };
-        if changes.len() == limit {
-            return Ok(true);
+        let newest = self.get::<u64>(EVENTS, &newest_key(tenant, scope));
+        match newest {
+            // Unknown, so it may have.
+            Err(error) if error.is_damage() => Ok(true),
+            newest => Ok(newest?.is_some_and(|newest| newest > position)),
         }
-        for LoggedChange { change, .. } in changes {
-            let (Change::Insert { event_id } | Change::Replace { event_id }) = change else {
-                continue;
-            };
-            match self.location(tenant, event_id) {
-                Ok(Some(location)) if location.scope == *scope => return Ok(true),
-                Err(error) if error.is_damage() => return Ok(true),
-                Err(error) => return Err(error),
-                Ok(_) => {}
+    }
+
+    /// Records that a change added or replaced an event of this scope.
+    pub(crate) fn mark_scope(
+        &self, batch: &mut WriteBatch, tenant: Uuid, scope: &ScopePath, sequence: u64,
+    ) -> Result<(), StoreError> {
+        self.put(batch, EVENTS, &newest_key(tenant, scope), &sequence)
+    }
+
+    /// Adds the newest change of every scope to a store from before these were
+    /// recorded.
+    pub(crate) fn mark_old_scopes(&self) -> Result<(), StoreError> {
+        if self.get::<bool>(META, SCOPES_MARKED)?.is_some() {
+            return Ok(());
+        }
+        let mut newest: HashMap<(Uuid, ScopePath), u64> = HashMap::new();
+        for tenant in self.tenants()? {
+            let prefix = Key::tenant(Kind::EventById, tenant).into_bytes();
+            let mode = IteratorMode::From(&prefix, Direction::Forward);
+            for entry in self.db.iterator_cf(self.family(EVENTS)?, mode) {
+                let (key, location) = entry?;
+                if !key.starts_with(&prefix) {
+                    break;
+                }
+                // A damaged one is reported whenever its event is read.
+                let Ok(EventLocation { scope, sequence }) = decode(&location) else { continue };
+                let newest = newest.entry((tenant, scope)).or_default();
+                *newest = sequence.max(*newest);
             }
         }
-        Ok(false)
+        let _guard = self.begin()?;
+        let mut batch = WriteBatch::default();
+        for ((tenant, scope), sequence) in newest {
+            self.mark_scope(&mut batch, tenant, &scope, sequence)?;
+        }
+        self.put(&mut batch, META, SCOPES_MARKED, &true)?;
+        self.commit(batch)
     }
+}
+
+fn newest_key(tenant: Uuid, scope: &ScopePath) -> Vec<u8> {
+    Key::tenant(Kind::NewestInScope, tenant).text(scope.as_str()).into_bytes()
 }

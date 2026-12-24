@@ -195,6 +195,79 @@ fn the_required_log_moves_on_when_the_database_starts_a_new_one() {
     assert_eq!(store.record_counts(login(&store, "t1").tenant()).unwrap().events, 100);
 }
 
+/// Fills the file with zeros from one offset to another.
+fn blank(bytes: &[u8], from: usize, to: usize) -> Vec<u8> {
+    let mut bytes = bytes.to_vec();
+    bytes[from..to].fill(0);
+    bytes
+}
+
+#[test]
+fn a_final_write_with_a_page_that_never_reached_the_disk_is_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, before) = store_with_wal(dir.path());
+    let start = before.len();
+    let store = open(dir.path());
+    let large = Content::Text { text: "x".repeat(150_000) };
+    let request = CaptureRequest { content: large, idempotency_key: None, ..request("a") };
+    store.capture(&login(&store, "t1"), &request, || NOW).unwrap();
+    drop(store);
+    let live = newest_log(dir.path());
+    let bytes = fs::read(&live).unwrap();
+    // The write starts here if the log is new, and after the others if it is not.
+    let start = if live == path { start } else { 0 };
+    let first_page_end = (start / 4_096 + 1) * 4_096;
+    let mut cases = vec![(start, first_page_end)];
+    for page in (first_page_end..bytes.len() - 4_096).step_by(4_096) {
+        cases.push((page, page + 4_096));
+    }
+    cases.push((40_960, 81_920));
+    for (from, to) in cases {
+        let copy = tempfile::tempdir().unwrap();
+        let copied = std::process::Command::new("cp")
+            .arg("-a")
+            .arg(dir.path().join("."))
+            .arg(copy.path())
+            .status();
+        assert!(copied.unwrap().success());
+        fs::write(newest_log(copy.path()), blank(&bytes, from, to)).unwrap();
+        let store = open(copy.path());
+        let caller = login(&store, "t1");
+        assert_eq!(store.record_counts(caller.tenant()).unwrap().events, 20, "{from}");
+        store.capture(&caller, &support::request("a"), || NOW).unwrap();
+        drop(store);
+        let store = open(copy.path());
+        assert_eq!(store.record_counts(caller.tenant()).unwrap().events, 21, "{from}");
+    }
+}
+
+#[test]
+fn a_lost_page_or_changed_byte_before_the_final_write_is_still_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    store_with_wal(dir.path());
+    let (path, bytes) = store_with_more(dir.path(), 3, 100_000);
+    let refused = |bytes: Vec<u8>, case: usize| {
+        fs::write(&path, bytes).unwrap();
+        let result = Store::open(dir.path(), Options::default());
+        assert!(matches!(result, Err(StoreError::Inconsistent(_))), "{case}");
+    };
+    // Whole pages of the first two events.
+    for page in (0..190_000).step_by(4_096) {
+        refused(blank(&bytes, page, page + 4_096), page);
+    }
+    // One byte of the last event, which was acknowledged. Its last piece is the
+    // exception, as for any final record.
+    let last_block = (bytes.len() - 1) / 32_768 * 32_768;
+    for at in (215_000..last_block).step_by(9_973) {
+        let mut changed = bytes.clone();
+        changed[at] ^= 1;
+        refused(changed, at);
+    }
+    fs::write(&path, bytes).unwrap();
+    let store = open(dir.path());
+    assert_eq!(store.record_counts(login(&store, "t1").tenant()).unwrap().events, 23);
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Loss {
     Deleted,

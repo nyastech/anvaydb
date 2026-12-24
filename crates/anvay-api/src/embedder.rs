@@ -22,8 +22,8 @@ pub async fn run(embeddings: Arc<Embeddings>, mut stopped: watch::Receiver<bool>
         let mut after_failure = AFTER_FAILURE;
         loop {
             let wait = match embeddings.step().await {
-                Ok(Progress::Applied) => Duration::ZERO,
-                Ok(Progress::Idle) => IDLE,
+                Ok(Progress::Behind) => Duration::ZERO,
+                Ok(Progress::Idle | Progress::Applied) => IDLE,
                 Err(error) => {
                     tracing::error!(%error, "events could not be embedded");
                     let wait = after_failure;

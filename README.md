@@ -77,6 +77,9 @@ export ANVAY_EMBEDDING_KEY=...   # only if the endpoint needs one
   --embedding-model example-model --embedding-dimension 1536
 ```
 
+`--embedding-version` starts over with new vectors when a model changes under the
+same name. `--embedding-minimum-similarity` ignores weaker matches.
+
 **The text of all events and queries is then sent to that endpoint.** The address
 must use HTTPS unless it is on the same machine. Every recall says in `semantic`
 whether vectors were used. If the provider fails, search by words goes on. An older

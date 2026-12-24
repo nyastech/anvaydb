@@ -17,6 +17,7 @@ crates/anvay-storage/src/keys.rs
 crates/anvay-storage/src/operate.rs
 crates/anvay-storage/src/recall.rs
 crates/anvay-storage/src/vectors.rs
+crates/anvay-storage/src/wal.rs
 crates/anvay-recall/src/*
 crates/anvay-api/src/recall.rs
 crates/anvay-api/src/recall/*

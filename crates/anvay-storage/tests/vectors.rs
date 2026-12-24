@@ -5,12 +5,12 @@ mod support;
 
 use std::path::Path;
 
-use anvay_core::{CaptureRequest, Content, ScopePath};
+use anvay_core::{Action, CaptureRequest, Content, ScopePath};
 use anvay_storage::{
     Embedded, Identity, Options, Store, StoreError, UnitVector, VectorSet, VectorSpace,
     VectorUpdate,
 };
-use support::{NOW, login, open, request, tenant_with_access};
+use support::{NOW, grant, login, open, request, tenant_with_access};
 use tempfile::tempdir;
 use uuid::Uuid;
 
@@ -123,6 +123,20 @@ fn v06a_02_search_equals_an_independent_one_over_all_vectors() {
     assert!(ties > 100, "{ties}");
 }
 
+/// An event of another scope, with the vector that `numbers(1)` looks for.
+fn capture_near(store: &Store, caller: &Identity, set: &VectorSet, name: &str) -> Uuid {
+    let access = grant("agent:one", name, Action::Capture);
+    store.put_grant(caller.tenant(), &access).unwrap();
+    let scope = ScopePath::parse(name).unwrap();
+    let request = CaptureRequest { scope, idempotency_key: None, ..request("Rejected.") };
+    let id = store.capture(caller, &request, || NOW).unwrap().event_id;
+    let sequence = store.event_revision(caller.tenant(), id).unwrap().unwrap();
+    store
+        .store_vectors(set, caller.tenant(), sequence, &[vector(id, sequence, numbers(1))])
+        .unwrap();
+    id
+}
+
 #[test]
 fn v06a_03_neighbours_in_other_tenants_scopes_and_sets_are_never_found() {
     let dir = tempdir().unwrap();
@@ -149,12 +163,19 @@ fn v06a_03_neighbours_in_other_tenants_scopes_and_sets_are_never_found() {
     assert_eq!(found(&store, &set, &caller, numbers(1)), before);
     assert_eq!(found(&store, &set, &other, numbers(1)), [foreign]);
 
+    // Names that start alike or lie below one another, each as near and as far.
+    let own = request("").scope;
+    let names = ["", "x", "x/ws:y", "/ws:x"].map(|end| format!("{}{end}", own.as_str()));
+    let mut events = vec![id];
+    for name in &names[1..] {
+        events.push(capture_near(&store, &caller, &set, name));
+    }
     let query = UnitVector::new(numbers(1)).unwrap();
-    let scope = request("").scope;
-    for similar in [format!("{}x", scope.as_str()), format!("{}/ws:x", scope.as_str())] {
-        let similar = ScopePath::parse(&similar).unwrap();
-        let nearest = store.nearest(&set, caller.tenant(), &similar, &query, 9, -2.0).unwrap();
-        assert_eq!(nearest.found, []);
+    for (name, id) in names.iter().zip(events) {
+        let scope = ScopePath::parse(name).unwrap();
+        let nearest = store.nearest(&set, caller.tenant(), &scope, &query, 9, -2.0).unwrap();
+        let found: Vec<_> = nearest.found.iter().map(|near| near.event_id).collect();
+        assert_eq!(found, [id], "{name}");
     }
 }
 

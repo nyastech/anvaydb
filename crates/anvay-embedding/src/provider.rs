@@ -22,6 +22,8 @@ pub struct Settings {
     pub space: VectorSpace,
     /// Only events more similar than this to a query are found by it.
     pub minimum_similarity: f32,
+    /// For one batch of events. Queries have their own limit.
+    pub timeout: Duration,
 }
 
 /// None of these messages contains the key or the address, which may hold one.
@@ -39,11 +41,13 @@ pub enum SettingsError {
     Minimum,
     #[error("the embedding key contains characters that cannot be sent")]
     Key,
-    #[error("the client for the embedding provider could not be set up")]
+    #[error(
+        "the client for the embedding provider could not be set up; does this machine have CA certificates?"
+    )]
     Client,
 }
 
-#[derive(Debug, Error, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Error, PartialEq, Eq)]
 pub enum ProviderError {
     /// It will not accept these texts, now or later.
     #[error("the embedding provider refused the texts")]
@@ -63,6 +67,7 @@ pub struct Provider {
     authorization: Option<HeaderValue>,
     space: VectorSpace,
     minimum_similarity: f32,
+    timeout: Duration,
 }
 
 #[derive(Serialize)]
@@ -95,7 +100,7 @@ impl Provider {
     /// # Errors
     /// Fails if they cannot work, or would send texts over an open network.
     pub fn new(settings: Settings) -> Result<Self, SettingsError> {
-        let Settings { url, key, space, minimum_similarity } = settings;
+        let Settings { url, key, space, minimum_similarity, timeout } = settings;
         let url = Url::parse(&url).map_err(|_| SettingsError::Address)?;
         if !url.has_host() || !url.username().is_empty() || url.password().is_some() {
             return Err(SettingsError::Address);
@@ -122,14 +127,19 @@ impl Provider {
             Ok(value)
         });
         // Another address could receive the texts and the key by a redirect.
-        let client = Client::builder().redirect(Policy::none()).no_proxy().build();
-        let client = client.map_err(|_| SettingsError::Client)?;
+        let mut client = Client::builder().redirect(Policy::none()).no_proxy();
+        if url.scheme() == "http" {
+            // Machines without any certificates can still use a local provider.
+            client = client.tls_certs_only([]);
+        }
+        let client = client.build().map_err(|_| SettingsError::Client)?;
         Ok(Self {
             client,
             url,
             authorization: authorization.transpose()?,
             space,
             minimum_similarity,
+            timeout,
         })
     }
 
@@ -141,6 +151,11 @@ impl Provider {
     #[must_use]
     pub const fn minimum_similarity(&self) -> f32 {
         self.minimum_similarity
+    }
+
+    #[must_use]
+    pub const fn timeout(&self) -> Duration {
+        self.timeout
     }
 
     /// One vector per text, in order. All of it takes at most `limit`.

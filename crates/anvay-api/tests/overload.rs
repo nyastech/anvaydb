@@ -254,6 +254,8 @@ async fn many_lookups_of_a_large_event_do_not_exhaust_memory() {
         requests.spawn(async move { lookup(&base, TOKEN, &id).await.status() });
     }
     assert!(requests.join_all().await.iter().all(|status| *status == 200));
+    // Decoded all at once, they would take a gigabyte. This is a debug build, which
+    // needs about 60 MiB more than a release build.
     let peak = peak_mib(&server);
-    assert!(peak < 256, "{peak} MiB");
+    assert!(peak < 384, "{peak} MiB");
 }

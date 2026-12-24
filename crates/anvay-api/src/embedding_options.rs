@@ -1,6 +1,7 @@
 //! The embedding options of `anvaydb serve`.
 
 use std::error::Error;
+use std::time::Duration;
 
 use anvay_embedding::{Provider, Settings};
 use anvay_storage::VectorSpace;
@@ -8,13 +9,20 @@ use clap::Args;
 
 /// Read only from here, since other users of the machine can read a command line.
 const KEY: &str = "ANVAY_EMBEDDING_KEY";
+const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Args)]
 pub struct EmbeddingOptions {
     /// Also search by meaning, with vectors from this address. It must accept
     /// the common `POST /embeddings` body. The text of all events and queries
     /// is sent there. The key comes only from `ANVAY_EMBEDDING_KEY`.
-    #[arg(id = "embedding-url", long = "embedding-url", env = "ANVAY_EMBEDDING_URL")]
+    // An address can contain a key, so the help text must not show it.
+    #[arg(
+        id = "embedding-url",
+        long = "embedding-url",
+        env = "ANVAY_EMBEDDING_URL",
+        hide_env_values = true
+    )]
     url: Option<String>,
     #[arg(id = "embedding-model", long = "embedding-model", env = "ANVAY_EMBEDDING_MODEL")]
     model: Option<String>,
@@ -59,6 +67,6 @@ impl EmbeddingOptions {
             Err(_) => return Err(format!("{KEY} is not valid text").into()),
         };
         let minimum_similarity = self.minimum_similarity;
-        Ok(Some(Provider::new(Settings { url, key, space, minimum_similarity })?))
+        Ok(Some(Provider::new(Settings { url, key, space, minimum_similarity, timeout: TIMEOUT })?))
     }
 }

@@ -377,6 +377,10 @@ class GateTest(unittest.TestCase):
             for run in range(2)
         ]
         same = {"text": 0.5, "hybrid": 0.5, "meaningless": 0.0}
+        frozen = verify.text_recalls("\n".join(
+            json.dumps({"kind": kind, "relevant": [1, 2], "found": [3, 2]})
+            for kind in ("reference", "same_word", "other_word")
+        ))
         quality = {
             "lexical_changes": 0,
             "queries": [same | {"kind": kind} for kind in ("reference", "same_word", "other_word")],
@@ -386,7 +390,7 @@ class GateTest(unittest.TestCase):
             "batch_p95_ms": 110.0, "hybrid_errors": 0, "unauthorized_results": 0, "capture_p95_ms": 2.0,
             "frozen_queries": 3, "lexical_changes": 0, "recall_at_10_difference_lower": 0.0,
         }
-        check = lambda runs, metrics=metrics, quality=quality: verify.check_hybrid(workload, runs, quality, metrics)
+        check = lambda runs, metrics=metrics, quality=quality: verify.check_hybrid(workload, runs, quality, frozen, metrics)
         self.assertEqual(check(runs), [])
         self.rejects(check, runs, (
             ({"events": 8}, "the workload"),
@@ -406,6 +410,7 @@ class GateTest(unittest.TestCase):
             ({"lexical_changes": 1}, "lexical_changes does not match"),
             ({"queries": queries[:2]}, "every kind"),
             ({"queries": [*queries[:2], queries[2] | {"hybrid": 1.5}]}, "unusable"),
+            ({"queries": [*queries[:2], queries[2] | {"text": 0.0}]}, "the frozen results"),
             ({"queries": [*queries[:2], queries[2] | {"hybrid": 0.0}]}, "difference_lower does not match"),
         ):
             self.assertIn(reason, " ".join(check(runs, quality=quality | changed)))

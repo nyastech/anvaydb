@@ -508,7 +508,16 @@ def check_vectors(workload: dict, runs: list, metrics: dict) -> list[str]:
     })
 
 
-def check_hybrid(workload: dict, runs: list, quality: dict, metrics: dict) -> list[str]:
+def text_recalls(frozen: str) -> list[tuple[str, float]]:
+    """The kind and recall@10 of every frozen query, from its recorded results."""
+    found = []
+    for query in map(json.loads, frozen.splitlines()):
+        hits = len(set(query["found"][:10]) & set(query["relevant"]))
+        found.append((query["kind"], hits / min(max(len(query["relevant"]), 1), 10)))
+    return found
+
+
+def check_hybrid(workload: dict, runs: list, quality: dict, frozen: list, metrics: dict) -> list[str]:
     counts = ("run", "events", "recalls", "batches", "captures", "errors", "unauthorized", "results")
     if problem := problem_in_runs(runs, counts, ("recall", "batch", "capture")):
         return [problem]
@@ -535,6 +544,8 @@ def check_hybrid(workload: dict, runs: list, quality: dict, metrics: dict) -> li
     kinds = {query["kind"] for query in queries}
     if kinds != {"reference", "same_word", "other_word"} or not is_count(quality["lexical_changes"] + 1):
         return ["raw report does not compare every kind of query"]
+    if [(query["kind"], query["text"]) for query in queries] != frozen:
+        return ["raw report does not compare with the frozen results"]
     if any(not 0 <= query[name] <= 1 for query in queries for name in ("text", "hybrid", "meaningless")):
         return ["raw report holds an unusable comparison"]
     differences = [query["hybrid"] - query["text"] for query in queries]
@@ -595,7 +606,8 @@ def check_raw(
     if "queries_per_group" in workload:
         return check_vectors(workload, vectors, metrics)
     if "batches_per_second" in workload:
-        return check_hybrid(workload, hybrid, quality, metrics)
+        frozen = text_recalls(show(ref, "benchmarks/recall/frozen/text-search.jsonl").decode())
+        return check_hybrid(workload, hybrid, quality, frozen, metrics)
     if "backlog" in workload:
         return check_backlogs(workload, backlogs, metrics)
     if "profiles" in workload:

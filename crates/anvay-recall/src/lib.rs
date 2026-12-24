@@ -13,8 +13,6 @@ use uuid::Uuid;
 
 /// Candidates fetched beyond the limit, in case some have changed since.
 const SPARE: usize = 20;
-/// Changes looked at to tell whether a scope's index is behind.
-const MAX_PENDING: usize = 200;
 
 #[derive(Debug, Error)]
 pub enum RecallError {
@@ -139,13 +137,16 @@ impl Recall {
             semantic,
         };
         if limit == 0 {
+            // Nothing is missing from what was asked for.
+            if semantic == Semantic::Unavailable {
+                candidates.semantic = Semantic::Complete;
+            }
             return Ok(candidates);
         }
         let tenant = identity.tenant();
         // Read before the search, which may already see more than this.
         let position = self.index.position(tenant).ok_or(Unavailable)?;
-        candidates.up_to_date =
-            !self.store.scope_changed_after(tenant, scope, position, MAX_PENDING)?;
+        candidates.up_to_date = !self.store.scope_changed_after(tenant, scope, position)?;
         let hits = self.index.search(tenant, scope, text, limit + SPARE)?;
         let hits = hits.into_iter().map(|hit| (hit.event_id, hit.revision)).collect();
         let mut near = Vec::new();
@@ -169,17 +170,21 @@ impl Recall {
     ) -> Result<(Vec<(Uuid, u64)>, Semantic), StoreError> {
         // Read before the search, which may already see more than this.
         let position = self.store.vector_position(set, tenant)?;
-        let behind = self.store.scope_changed_after(tenant, scope, position, MAX_PENDING)?;
+        let behind = self.store.scope_changed_after(tenant, scope, position)?;
         let nearest = self.store.nearest(set, tenant, scope, query, limit, minimum)?;
         let mut near = Vec::with_capacity(nearest.found.len());
+        let mut partial = behind || nearest.skipped;
         for hit in nearest.found {
             // Its content has changed, so its old meaning says nothing. This is
             // no sign that the text index is behind.
-            if self.store.event_revision(tenant, hit.event_id)? == Some(hit.sequence) {
-                near.push((hit.event_id, hit.sequence));
+            match self.store.event_revision(tenant, hit.event_id) {
+                Ok(now) if now == Some(hit.sequence) => near.push((hit.event_id, hit.sequence)),
+                Ok(_) => {}
+                // One damaged event must not hide the others.
+                Err(error) if error.is_damage() => partial = true,
+                Err(error) => return Err(error),
             }
         }
-        let partial = behind || nearest.skipped;
         Ok((near, if partial { Semantic::Partial } else { Semantic::Complete }))
     }
 

@@ -278,9 +278,10 @@ async fn v09b_09_one_callers_batches_stay_within_memory_and_others_are_served() 
         assert_eq!(response.status(), 200);
         assert!(started.elapsed() < Duration::from_secs(6));
     }
-    while let Some(status) = running.join_next().await {
-        assert!([200, 503].contains(&status.unwrap().as_u16()));
-    }
+    let replies = running.join_all().await;
+    assert!(replies.iter().all(|status| [200, 503].contains(&status.as_u16())));
+    let answered = replies.iter().filter(|status| status.as_u16() == 200).count();
+    assert!(answered > 10, "{answered}");
     let status = std::fs::read_to_string(format!("/proc/{}/status", server.id())).unwrap();
     let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:")).unwrap();
     let peak: usize = peak.split_whitespace().next().unwrap().parse().unwrap();

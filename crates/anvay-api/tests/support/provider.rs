@@ -29,7 +29,7 @@ pub struct Provider {
     pub url: String,
 }
 
-fn embed(text: &str) -> Vec<f32> {
+pub fn embed(text: &str) -> Vec<f32> {
     let mut sum = vec![0.0; DIMENSION];
     for word in text.split_whitespace() {
         let word = if word == "automobile" { "car" } else { word };

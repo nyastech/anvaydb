@@ -113,6 +113,7 @@ dependencies = [
  "anvay-storage",
  "axum",
  "reqwest",
+ "rocksdb",
  "serde",
  "serde_json",
  "tempfile",

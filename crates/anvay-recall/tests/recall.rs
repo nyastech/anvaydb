@@ -218,6 +218,23 @@ fn v09a_09_texts_are_cut_to_the_budget_and_marked() {
     assert!(!f.recall("naïve", 10, 100_000).unwrap().events.iter().any(|found| found.truncated));
 }
 
+#[test]
+fn changes_waiting_in_another_scope_do_not_show() {
+    let f = Fixture::new();
+    let hidden = "org:demo/ws:hidden";
+    f.store.put_grant(f.caller.tenant(), &grant(hidden, Action::Capture)).unwrap();
+    f.capture("alpha");
+    let before = f.recall("alpha", 10, TEXT_BUDGET).unwrap();
+    assert!(before.up_to_date);
+    for _ in 0..300 {
+        capture(&f.store, &f.caller, hidden, "alpha", NOW);
+    }
+    // The index has seen none of them.
+    assert_eq!(f.recall_between("alpha", 10, TEXT_BUDGET, || ()).unwrap(), before);
+    f.capture("alpha");
+    assert!(!f.recall_between("alpha", 10, TEXT_BUDGET, || ()).unwrap().up_to_date);
+}
+
 const BATCH: [&str; 3] = [SCOPE, "org:demo/ws:b", "org:demo/ws:c"];
 
 /// The events found in each scope of a batch, or nothing where it was denied, if

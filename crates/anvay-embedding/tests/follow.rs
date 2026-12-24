@@ -42,16 +42,20 @@ async fn v06a_01_unusable_answers_store_nothing_and_are_tried_again() {
         String::new(),
         " ".repeat(1_000_000),
     ];
-    let count = bad.len() as u64;
     for body in bad {
+        let embeddings = fake.connect(&store);
         fake.set(Behaviour::Answer(200, body.clone()));
-        let error = embeddings.step().await.unwrap_err();
-        let provider = EmbeddingError::Provider(ProviderError::Unusable(""));
-        assert_eq!(std::mem::discriminant(&error), std::mem::discriminant(&provider), "{body}");
-        assert_eq!(store.vector_position(embeddings.set(), caller.tenant()).unwrap(), 0);
-        assert_eq!(store.vector_entries(embeddings.set(), caller.tenant()).unwrap(), []);
+        // An answer that would fit a single text shows that the provider works. The
+        // batch is then tried again in parts.
+        let unusable = match embeddings.step().await {
+            Err(EmbeddingError::Provider(ProviderError::Unusable(_))) => true,
+            other => body == answer(&[good()]) && other.unwrap() == Progress::Behind,
+        };
+        assert!(unusable, "{body}");
+        // Two changes wait, so nothing was stored.
+        assert_eq!(embeddings.lag().unwrap(), 2);
+        assert_eq!(embeddings.totals(), Totals { embedded: 0, skipped: 0, failures: 1 });
     }
-    assert_eq!(embeddings.totals(), Totals { embedded: 0, skipped: 0, failures: count });
     fake.set(Behaviour::Work);
     catch_up(&embeddings).await;
     assert_eq!(find(&store, &embeddings, &caller, "beta").await, [ids[1]]);
@@ -76,7 +80,7 @@ async fn v06a_04_models_never_mix_and_the_old_one_goes_after_the_new_one_caught_
         settings.space.version = version.into();
         embeddings = connect(&store, settings);
         assert_eq!(find(&store, &embeddings, &caller, "alpha").await, Vec::<Uuid>::new());
-        assert_eq!(embeddings.step().await.unwrap(), Progress::Applied);
+        assert_eq!(embeddings.step().await.unwrap(), Progress::Behind);
         capture(&store, &caller, "alpha new");
         // Not caught up yet, so going back would still find everything.
         assert_eq!(store.vector_sets().unwrap(), [old.clone(), embeddings.set().clone()]);
@@ -93,8 +97,13 @@ async fn v06a_04_models_never_mix_and_the_old_one_goes_after_the_new_one_caught_
     settings.space.dimension += 1;
     let wider = connect(&store, settings);
     assert_ne!(wider.set(), embeddings.set());
+    // The provider still gives the old one, so nothing is lost.
     wider.step().await.unwrap_err();
-    assert_eq!(store.vector_sets().unwrap().len(), 2);
+    assert_eq!(store.vector_sets().unwrap(), [embeddings.set().clone(), wider.set().clone()]);
+    fake.dimension.store(DIMENSION + 1, std::sync::atomic::Ordering::Relaxed);
+    catch_up(&wider).await;
+    assert_eq!(store.vector_sets().unwrap(), std::slice::from_ref(wider.set()));
+    assert_eq!(store.vector_entries(wider.set(), caller.tenant()).unwrap().len(), 102);
 }
 
 #[tokio::test]
@@ -183,6 +192,7 @@ fn unsafe_or_impossible_settings_are_refused_without_naming_the_key() {
             key: Some(key.into()),
             space,
             minimum_similarity: 0.0,
+            timeout: Duration::from_secs(1),
         })
         .err()
     };

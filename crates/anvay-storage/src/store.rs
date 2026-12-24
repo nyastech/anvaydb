@@ -177,6 +177,7 @@ impl Store {
             fault: options.fault,
         };
         store.load_queue()?;
+        store.mark_old_scopes()?;
         Ok(store)
     }
 

@@ -10,11 +10,11 @@ use crate::object::Object;
 /// Leaves room for 4,000 characters of any script.
 const MAX_QUERY_BYTES: usize = 16 * 1024;
 const MAX_LAYER_LIMIT: usize = 50;
-pub const MAX_TEXT_BYTES: usize = 256 * 1024;
+const MAX_TEXT_BYTES: usize = 256 * 1024;
 /// An agent and six peers.
 const MAX_SCOPES: usize = 7;
 /// Over all scopes of a batch.
-pub const MAX_BATCH_EVENTS: usize = 100;
+const MAX_BATCH_EVENTS: usize = 100;
 
 const fn default_limit() -> usize {
     10

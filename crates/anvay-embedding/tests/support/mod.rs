@@ -1,6 +1,7 @@
 #![allow(dead_code)] // Each test file uses its own part of these helpers.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,6 +30,15 @@ pub enum Behaviour {
     Answer(u16, String),
     /// Refuses a request if any of its texts contains this.
     RefuseText(&'static str),
+    /// Answers this status if any of the texts contains this.
+    FailText(&'static str, u16),
+    /// Gives a text that contains this a vector without a direction.
+    ZeroText(&'static str),
+    /// Never answers a request with more texts.
+    Most(usize),
+    /// Refuses a request with a longer text.
+    Longest(usize),
+    Redirect(String),
     Hang,
 }
 
@@ -37,6 +47,8 @@ pub struct Fake {
     /// The texts of every request, in order.
     pub requests: Mutex<Vec<Vec<String>>>,
     pub url: String,
+    /// How many numbers its vectors have.
+    pub dimension: AtomicUsize,
 }
 
 /// The same words always give the same vector.
@@ -58,17 +70,32 @@ async fn answer(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let behaviour = fake.behaviour.lock().unwrap().clone();
-    match behaviour {
+    match behaviour.clone() {
         Behaviour::Answer(status, body) => {
             return (StatusCode::from_u16(status).unwrap(), body).into_response();
         }
         Behaviour::RefuseText(bad) if texts.iter().any(|text| text.contains(bad)) => {
             return StatusCode::BAD_REQUEST.into_response();
         }
+        Behaviour::FailText(bad, status) if texts.iter().any(|text| text.contains(bad)) => {
+            return StatusCode::from_u16(status).unwrap().into_response();
+        }
+        Behaviour::Longest(most) if texts.iter().any(|text| text.len() > most) => {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
+        Behaviour::Redirect(url) => {
+            return (StatusCode::TEMPORARY_REDIRECT, [("location", url)]).into_response();
+        }
+        Behaviour::Most(most) if texts.len() > most => std::future::pending::<()>().await,
         Behaviour::Hang => std::future::pending::<()>().await,
         _ => {}
     }
-    let item = |(index, text): (usize, &String)| json!({"index": index, "embedding": embed(text)});
+    let zero = if let Behaviour::ZeroText(bad) = &behaviour { *bad } else { "\0" };
+    let item = |(index, text): (usize, &String)| {
+        let mut vector = if text.contains(zero) { vec![0.0; DIMENSION] } else { embed(text) };
+        vector.resize(fake.dimension.load(Ordering::Relaxed), 0.0);
+        json!({"index": index, "embedding": vector})
+    };
     // The order of the answer is not promised.
     let data: Vec<_> = texts.iter().enumerate().rev().map(item).collect();
     Json(json!({ "data": data })).into_response()
@@ -79,6 +106,7 @@ pub async fn provider() -> Arc<Fake> {
     let fake = Arc::new(Fake {
         behaviour: Mutex::new(Behaviour::Work),
         requests: Mutex::default(),
+        dimension: AtomicUsize::new(DIMENSION),
         url: format!("http://{}/embeddings", listener.local_addr().unwrap()),
     });
     let app = axum::Router::new().route("/embeddings", post(answer)).with_state(fake.clone());
@@ -93,7 +121,13 @@ impl Fake {
 
     pub fn settings(&self) -> Settings {
         let space = VectorSpace { model: "test".into(), version: "1".into(), dimension: DIMENSION };
-        Settings { url: self.url.clone(), key: Some(KEY.into()), space, minimum_similarity: 0.0 }
+        Settings {
+            url: self.url.clone(),
+            key: Some(KEY.into()),
+            space,
+            minimum_similarity: 0.0,
+            timeout: Duration::from_millis(500),
+        }
     }
 
     pub fn connect(&self, store: &Arc<Store>) -> Embeddings {
@@ -143,7 +177,10 @@ pub fn capture(store: &Store, caller: &Identity, words: &str) -> Uuid {
 }
 
 pub async fn catch_up(embeddings: &Embeddings) {
-    while embeddings.step().await.unwrap() != Progress::Idle {}
+    while embeddings.step().await.unwrap() != Progress::Idle {
+        // Some texts wait before they are tried again.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    }
 }
 
 /// The events most similar to `query`, best first.

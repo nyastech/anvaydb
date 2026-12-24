@@ -16,7 +16,7 @@ use axum::response::IntoResponse;
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 
-use self::body::{Ask, MAX_BATCH_EVENTS, MAX_TEXT_BYTES, parse, parse_batch};
+use self::body::{Ask, parse, parse_batch};
 use self::reply::{render, render_batch};
 use crate::AppState;
 use crate::auth::Caller;
@@ -25,12 +25,15 @@ use crate::events::{is_json, read_body};
 
 /// More than one event takes besides its text, with 16 labels.
 const EVENT_BYTES: usize = 10 * 1024;
-/// More than any reply takes. Text can grow sixfold as JSON.
-const MAX_REPLY: usize = 6 * (MAX_TEXT_BYTES + MAX_BATCH_EVENTS * EVENT_BYTES);
 /// Recalls are short, and callers would rather have a refusal than a late answer.
 const SLOT_TIMEOUT: Duration = Duration::from_secs(5);
 /// After this, a recall goes on without the query's meaning.
 const EMBEDDING_TIMEOUT: Duration = Duration::from_millis(800);
+
+/// More than the reply takes. Text can grow sixfold as JSON.
+fn reply_bytes(ask: &Ask, scopes: usize) -> usize {
+    6 * (ask.budgets.max_text_bytes + scopes * (ask.events() + 1) * EVENT_BYTES)
+}
 
 /// The vector of a query, or why there is none.
 enum Embedded {
@@ -41,6 +44,10 @@ enum Embedded {
 
 async fn embed(state: &AppState, ask: &Ask) -> Embedded {
     let Some(embeddings) = &state.embeddings else { return Embedded::Off };
+    if ask.events() == 0 {
+        // Nothing is searched, so the query need not leave this machine.
+        return Embedded::Failed;
+    }
     match embeddings.query(&ask.query, EMBEDDING_TIMEOUT).await {
         Ok(vector) => Embedded::Vector(vector),
         Err(error) => {
@@ -78,8 +85,10 @@ async fn answer(
     render: impl FnOnce(Packs, &Ask) -> Result<Vec<u8>, ApiError> + Send + 'static,
 ) -> Result<impl IntoResponse, ApiError> {
     let scopes = check(&state, &identity, scopes).await?;
+    // First, since this also limits how many calls to the provider one caller has
+    // open at once.
+    let reserved = state.replies.reserve(&identity, reply_bytes(&ask, scopes.len())).await?;
     let embedded = embed(&state, &ask).await;
-    let reserved = state.replies.reserve(&identity, MAX_REPLY).await?;
     let slot = timeout(SLOT_TIMEOUT, Arc::clone(&state.recalls).acquire_owned())
         .await
         .map_err(|_| ApiError::busy())?
