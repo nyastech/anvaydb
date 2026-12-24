@@ -74,6 +74,53 @@ impl Store {
         Ok(found)
     }
 
+    /// Up to `limit` of the tenant's event IDs after `after`, in order.
+    ///
+    /// # Errors
+    /// Fails if the scan fails.
+    pub fn event_ids_after(
+        &self, tenant: Uuid, after: Option<Uuid>, limit: usize,
+    ) -> Result<Vec<Uuid>, StoreError> {
+        let prefix = Key::tenant(Kind::EventById, tenant).into_bytes();
+        let start = location_key(tenant, after.unwrap_or_default());
+        let mode = IteratorMode::From(&start, Direction::Forward);
+        let mut found = Vec::new();
+        for entry in self.db.iterator_cf(self.family(EVENTS)?, mode) {
+            let (key, _) = entry?;
+            let Some(id) = key.strip_prefix(prefix.as_slice()) else { break };
+            let id = Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)?;
+            if after == Some(id) {
+                continue;
+            }
+            if found.len() == limit {
+                break;
+            }
+            found.push(id);
+        }
+        Ok(found)
+    }
+
+    /// An event as it is now, for the server's own indexing. It checks no
+    /// access, so nothing from it may reach a caller.
+    ///
+    /// # Errors
+    /// Fails if a record cannot be read.
+    pub fn event_to_index(
+        &self, tenant: Uuid, event_id: Uuid,
+    ) -> Result<Option<Event>, StoreError> {
+        // Another change can fall between the two reads, so look again.
+        while let Some(location) = self.location(tenant, event_id)? {
+            if let Some(event) = self.event_at(tenant, &location)? {
+                return Ok(Some(event));
+            }
+            let again = self.location(tenant, event_id)?;
+            if again.is_some_and(|again| again.sequence == location.sequence) {
+                return Err(StoreError::Corrupt);
+            }
+        }
+        Ok(None)
+    }
+
     pub(crate) fn log_change(
         &self, batch: &mut WriteBatch, tenant: Uuid, sequence: u64, change: Change,
     ) -> Result<(), StoreError> {

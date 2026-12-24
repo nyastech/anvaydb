@@ -1,0 +1,97 @@
+//! Index generations on disk, and the file that names the live one.
+
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+/// Raise it when the layout of an index changes.
+const FORMAT: u32 = 1;
+/// Raise it when text is split differently.
+const ANALYZER: u32 = 1;
+const LIVE: &str = "LIVE";
+const OWNER: &str = "OWNER";
+
+/// Who made a generation, and how.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+struct Maker {
+    format: u32,
+    analyzer: u32,
+    store: Uuid,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Live {
+    maker: Maker,
+    generation: Uuid,
+}
+
+/// The folder that holds a store's generations.
+pub struct Folder {
+    root: PathBuf,
+    maker: Maker,
+}
+
+fn write_synced(path: &Path, record: &impl Serialize) -> io::Result<()> {
+    let mut file = File::create(path)?;
+    file.write_all(&serde_json::to_vec(record)?)?;
+    file.sync_all()
+}
+
+fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+impl Folder {
+    pub fn new(data_dir: &Path, store: Uuid) -> Self {
+        let maker = Maker { format: FORMAT, analyzer: ANALYZER, store };
+        Self { root: data_dir.join("index").join("text"), maker }
+    }
+
+    pub fn path(&self, generation: Uuid) -> PathBuf {
+        self.root.join(generation.simple().to_string())
+    }
+
+    /// The live generation, if this version of the server made it for this store.
+    /// Any damage to the file means there is none.
+    pub fn live(&self) -> Option<Uuid> {
+        let live: Live = read(&self.root.join(LIVE))?;
+        (live.maker == self.maker).then_some(live.generation)
+    }
+
+    /// Makes an empty folder for a new generation.
+    pub fn start(&self) -> io::Result<Uuid> {
+        let generation = Uuid::now_v7();
+        let path = self.path(generation);
+        fs::create_dir_all(&path)?;
+        write_synced(&path.join(OWNER), &self.maker)?;
+        Ok(generation)
+    }
+
+    /// Makes a complete generation the live one, in one step.
+    pub fn publish(&self, generation: Uuid) -> io::Result<()> {
+        // The generation's own name must be durable before anything refers to it.
+        File::open(self.path(generation))?.sync_all()?;
+        File::open(&self.root)?.sync_all()?;
+        let next = self.root.join("LIVE.next");
+        write_synced(&next, &Live { maker: self.maker, generation })?;
+        fs::rename(next, self.root.join(LIVE))?;
+        File::open(&self.root)?.sync_all()
+    }
+
+    /// Removes this store's other generations. Folders that it did not make, or
+    /// cannot tell, are left alone.
+    pub fn clean(&self, keep: Uuid) -> io::Result<()> {
+        for entry in fs::read_dir(&self.root)? {
+            let path = entry?.path();
+            let owner = read::<Maker>(&path.join(OWNER));
+            if path != self.path(keep) && owner.is_some_and(|owner| owner.store == self.maker.store)
+            {
+                fs::remove_dir_all(path)?;
+            }
+        }
+        Ok(())
+    }
+}

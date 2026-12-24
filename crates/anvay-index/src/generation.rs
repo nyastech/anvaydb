@@ -1,0 +1,295 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Mutex, PoisonError};
+
+use anvay_core::{ScopePath, Timestamp};
+use anvay_storage::StoreError;
+use serde::{Deserialize, Serialize};
+use tantivy::columnar::Column;
+use tantivy::directory::{Directory, MmapDirectory};
+use tantivy::schema::{
+    FAST, Field, INDEXED, IndexRecordOption, STRING, Schema, TextFieldIndexing, TextOptions,
+};
+use tantivy::tokenizer::{PreTokenizedString, Token};
+use tantivy::{
+    Index, IndexReader, IndexSettings, IndexWriter, ReloadPolicy, TantivyDocument, TantivyError,
+    Term,
+};
+use thiserror::Error;
+use uuid::Uuid;
+
+use crate::sealed::Sealed;
+use crate::{Words, split};
+
+/// One thread is enough for the write rate, and keeps memory within this.
+const WRITER_MEMORY: usize = 64 * 1024 * 1024;
+
+/// Tantivy's record of the files it made.
+const FILE_LIST: &str = ".managed.json";
+
+#[derive(Debug, Error)]
+pub enum IndexError {
+    #[error("the text index failed")]
+    Tantivy(#[from] tantivy::TantivyError),
+    #[error("the text index is damaged: {0}")]
+    Damaged(&'static str),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("the index folder cannot be used")]
+    Folder(#[from] std::io::Error),
+}
+
+/// The newest change of each tenant that the index covers.
+pub type Positions = BTreeMap<Uuid, u64>;
+
+/// What a commit covers. It is stored in the commit itself, so that the text and
+/// the position can never disagree.
+#[derive(Serialize, Deserialize)]
+struct Payload {
+    positions: Positions,
+}
+
+/// One indexed event, for comparing two indexes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Entry {
+    pub event_id: Uuid,
+    pub revision: u64,
+    pub digest: u64,
+}
+
+/// The searchable state of one event.
+#[derive(Debug, Clone)]
+pub struct Document<'a> {
+    pub scope: &'a ScopePath,
+    pub revision: u64,
+    pub observed_at: Timestamp,
+    pub text: &'a str,
+}
+
+/// The state of an event after a change: its document, or nothing if removed.
+#[derive(Debug, Clone)]
+pub struct Update<'a> {
+    pub tenant: Uuid,
+    pub event_id: Uuid,
+    pub document: Option<Document<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Fields {
+    /// Tenant and event, to replace a document.
+    pub event: Field,
+    pub scope: Field,
+    pub exact: Field,
+    pub roots: Field,
+    pub revision: Field,
+    pub observed_at: Field,
+    pub id_high: Field,
+    pub id_low: Field,
+    /// Of the scope and words, to compare two indexes.
+    pub digest: Field,
+}
+
+fn schema() -> (Schema, Fields) {
+    let mut schema = Schema::builder();
+    // Always given as words, so the tokenizer named here is never used.
+    let indexing = TextFieldIndexing::default().set_index_option(IndexRecordOption::WithFreqs);
+    let words = TextOptions::default().set_indexing_options(indexing);
+    let fields = Fields {
+        event: schema.add_text_field("event", STRING),
+        scope: schema.add_text_field("scope", STRING),
+        exact: schema.add_text_field("exact", words.clone()),
+        roots: schema.add_text_field("roots", words),
+        revision: schema.add_u64_field("revision", FAST | INDEXED),
+        observed_at: schema.add_i64_field("observed_at", FAST),
+        id_high: schema.add_u64_field("id_high", FAST),
+        id_low: schema.add_u64_field("id_low", FAST),
+        digest: schema.add_u64_field("digest", FAST),
+    };
+    (schema.build(), fields)
+}
+
+/// The tenant is part of the term, so equal scope names never meet.
+pub fn scope_term(field: Field, tenant: Uuid, scope: &ScopePath) -> Term {
+    Term::from_field_text(field, &format!("{}/{}", tenant.simple(), scope.as_str()))
+}
+
+fn event_term(field: Field, tenant: Uuid, event_id: Uuid) -> Term {
+    Term::from_field_text(field, &format!("{}/{}", tenant.simple(), event_id.simple()))
+}
+
+fn tokens(words: Vec<String>) -> PreTokenizedString {
+    let token = |(position, text)| Token { position, text, ..Token::default() };
+    PreTokenizedString {
+        text: String::new(),
+        tokens: words.into_iter().enumerate().map(token).collect(),
+    }
+}
+
+fn digest(tenant: Uuid, scope: &ScopePath, words: &Words) -> u64 {
+    let start = crc32c::crc32c_append(crc32c::crc32c(tenant.as_bytes()), scope.as_str().as_bytes());
+    let sum = |words: &[String]| {
+        words.iter().fold(start, |sum, word| {
+            crc32c::crc32c_append(crc32c::crc32c_append(sum, word.as_bytes()), b" ")
+        })
+    };
+    u64::from(sum(&words.exact)) << 32 | u64::from(sum(&words.roots))
+}
+
+fn directory(folder: &Path) -> Result<Sealed, IndexError> {
+    Ok(Sealed(MmapDirectory::open(folder).map_err(TantivyError::from)?))
+}
+
+fn new_writer(index: &Index) -> Result<IndexWriter, IndexError> {
+    Ok(index.writer_with_num_threads(1, WRITER_MEMORY)?)
+}
+
+/// One complete text index in its own folder.
+pub struct Generation {
+    index: Index,
+    reader: IndexReader,
+    /// Empty after a failure, which can leave a writer unusable. Searches go on.
+    writer: Mutex<Option<IndexWriter>>,
+    fields: Fields,
+}
+
+impl Generation {
+    /// Creates an empty index in an existing, empty folder.
+    ///
+    /// # Errors
+    /// Fails if the files cannot be written.
+    pub fn create(folder: &Path) -> Result<Self, IndexError> {
+        let (schema, _) = schema();
+        Self::with(Index::create(directory(folder)?, schema, IndexSettings::default())?)
+    }
+
+    /// Opens an index and checks every file it uses.
+    ///
+    /// # Errors
+    /// Fails if a file is missing or damaged, or has another layout. The index
+    /// must then be rebuilt.
+    pub fn open(folder: &Path) -> Result<Self, IndexError> {
+        let directory = directory(folder)?;
+        // The checksums below are only checked for files on this list.
+        if !directory.exists(Path::new(FILE_LIST)).map_err(TantivyError::from)? {
+            return Err(IndexError::Damaged("its list of files is missing"));
+        }
+        let index = Index::open(directory)?;
+        if index.schema() != schema().0 {
+            return Err(IndexError::Damaged("it has another layout"));
+        }
+        if !index.validate_checksum()?.is_empty() {
+            return Err(IndexError::Damaged("a file does not match its checksum"));
+        }
+        let index = Self::with(index)?;
+        index.positions()?;
+        Ok(index)
+    }
+
+    fn with(index: Index) -> Result<Self, IndexError> {
+        let writer = Mutex::new(Some(new_writer(&index)?));
+        let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
+        Ok(Self { index, reader, writer, fields: schema().1 })
+    }
+
+    /// Every live document, sorted.
+    pub(crate) fn entries(&self) -> Result<Vec<Entry>, IndexError> {
+        let missing = IndexError::Damaged("a column is missing");
+        let mut entries = Vec::new();
+        for segment in self.reader.searcher().segment_readers() {
+            let columns = ["id_high", "id_low", "revision", "digest"]
+                .map(|name| segment.fast_fields().u64(name));
+            let [Ok(high), Ok(low), Ok(revision), Ok(digest)] = columns else {
+                return Err(missing);
+            };
+            for doc in segment.doc_ids_alive() {
+                let value = |column: &Column<u64>| column.first(doc).unwrap_or_default();
+                let event_id = Uuid::from_u64_pair(value(&high), value(&low));
+                entries.push(Entry {
+                    event_id,
+                    revision: value(&revision),
+                    digest: value(&digest),
+                });
+            }
+        }
+        entries.sort_unstable();
+        Ok(entries)
+    }
+
+    pub(crate) const fn fields(&self) -> Fields {
+        self.fields
+    }
+
+    pub(crate) const fn reader(&self) -> &IndexReader {
+        &self.reader
+    }
+
+    /// What the last commit covers.
+    ///
+    /// # Errors
+    /// Fails if the commit cannot be read.
+    pub fn positions(&self) -> Result<Positions, IndexError> {
+        let Some(payload) = self.index.load_metas()?.payload else {
+            return Ok(Positions::new());
+        };
+        let payload: Payload = serde_json::from_str(&payload)
+            .map_err(|_| IndexError::Damaged("its position cannot be read"))?;
+        Ok(payload.positions)
+    }
+
+    /// Applies updates in order and commits them together with `positions`, which
+    /// replaces the earlier ones. Once this returns, searches see the updates.
+    /// Applying an update again changes nothing.
+    ///
+    /// # Errors
+    /// After a failure either all or none of the updates are in the index, and
+    /// [`Self::positions`] tells which.
+    pub fn apply(&self, updates: &[Update<'_>], positions: &Positions) -> Result<(), IndexError> {
+        let mut place = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        // Taken out, so that what a failed attempt left behind is dropped with it.
+        let mut writer = match place.take() {
+            Some(writer) => writer,
+            None => new_writer(&self.index)?,
+        };
+        self.write(&mut writer, updates, positions)?;
+        *place = Some(writer);
+        drop(place);
+        Ok(self.reader.reload()?)
+    }
+
+    fn write(
+        &self, writer: &mut IndexWriter, updates: &[Update<'_>], positions: &Positions,
+    ) -> Result<(), IndexError> {
+        for update in updates {
+            let event = event_term(self.fields.event, update.tenant, update.event_id);
+            writer.delete_term(event);
+            if let Some(document) = &update.document {
+                writer.add_document(self.document(update, document))?;
+            }
+        }
+        let payload = serde_json::to_string(&Payload { positions: positions.clone() })
+            .map_err(|_| IndexError::Damaged("its position cannot be written"))?;
+        let mut commit = writer.prepare_commit()?;
+        commit.set_payload(&payload);
+        commit.commit()?;
+        Ok(())
+    }
+
+    fn document(&self, update: &Update<'_>, document: &Document<'_>) -> TantivyDocument {
+        let Fields { event, scope, exact, roots, .. } = self.fields;
+        let Update { tenant, event_id, .. } = *update;
+        let words = split(document.text);
+        let (id_high, id_low) = event_id.as_u64_pair();
+        let mut fields = TantivyDocument::new();
+        fields.add_u64(self.fields.digest, digest(tenant, document.scope, &words));
+        let term = |term: Term| term.value().as_str().unwrap_or_default().to_owned();
+        fields.add_text(event, term(event_term(event, tenant, event_id)));
+        fields.add_text(scope, term(scope_term(scope, tenant, document.scope)));
+        fields.add_pre_tokenized_text(exact, tokens(words.exact));
+        fields.add_pre_tokenized_text(roots, tokens(words.roots));
+        fields.add_u64(self.fields.revision, document.revision);
+        fields.add_i64(self.fields.observed_at, document.observed_at.as_micros());
+        fields.add_u64(self.fields.id_high, id_high);
+        fields.add_u64(self.fields.id_low, id_low);
+        fields
+    }
+}

@@ -14,6 +14,9 @@ can be deleted at any time without losing anything.
 - The applied position of every tenant is stored **inside the index commit**.
   Text and position therefore become durable together, and a crash at any moment
   only repeats work.
+- Tantivy adds checksums to its data files but not to the small files that list
+  them and hold the position. One flipped bit there brought a removed event back
+  in a test. AnvayDB adds a checksum to those too, in the same atomic write.
 - An event is `indexed` once a search reader that can see it is open, not when
   its job ends.
 
@@ -21,9 +24,14 @@ can be deleted at any time without losing anything.
 - Each generation is a folder under `/data/index/text` with a manifest naming its
   format, analyzer and store. A small file names the live one, and is replaced
   atomically.
-- A missing, damaged or incompatible generation is rebuilt from a RocksDB
-  snapshot. The changes after the snapshot are then replayed, and the live name is
-  switched last. Readers keep the old generation until they finish.
+- To rebuild a missing, damaged or incompatible generation, the newest change of
+  every tenant is noted first and all events are read after that. Replaying the
+  changes since the noted position then corrects whatever changed during the
+  read. That gives the same result as a database snapshot, without holding one
+  open for the whole rebuild. The new generation goes live once it covers what
+  was newest when that read ended, since under constant writes the very end may
+  never be reached. The live name is switched last. Readers keep the
+  old generation until they finish.
 - While no complete generation exists, recall answers 503 `INDEX_REBUILDING`. It
   never returns an empty success. A readable but lagging index answers, and says
   how far behind it is.
