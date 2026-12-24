@@ -103,19 +103,20 @@ impl Recall {
         &self, identity: &Identity, candidates: Candidates, text_budget: usize,
         clock: impl FnOnce() -> Timestamp,
     ) -> Result<Pack, RecallError> {
-        let Candidates { scope, hits, limit, up_to_date } = candidates;
+        let Candidates { scope, hits, limit, mut up_to_date } = candidates;
         let expected = hits.len().min(limit);
         let hits = hits.into_iter().map(|hit| (hit.event_id, hit.revision));
         let mut left = text_budget;
         let mut events = Vec::new();
         if limit > 0 {
-            self.store.recall(identity, &scope, hits, clock, |event| {
+            let unchanged = self.store.recall(identity, &scope, hits, clock, |event| {
                 let share = left / expected.saturating_sub(events.len()).max(1);
                 let found = shorten(event, share);
                 left -= found.text.len();
                 events.push(found);
                 events.len() < limit
             })?;
+            up_to_date &= unchanged;
         }
         Ok(Pack { events, up_to_date })
     }

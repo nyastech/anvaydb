@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+mod support;
+
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader};
 use std::path::Path;
@@ -8,72 +10,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anvay_core::{
-    Action, CaptureRequest, Content, Grant, Modality, Principal, ScopePath, Timestamp,
-};
-use anvay_index::{Entry, Progress, TextIndex, Unavailable};
-use anvay_storage::{Identity, Options, Store};
+use anvay_core::ScopePath;
+use anvay_index::{Progress, TextIndex, Unavailable};
+use anvay_storage::{Identity, Store};
+use support::*;
 use tempfile::tempdir;
 use uuid::Uuid;
-
-const NOW: Timestamp = Timestamp::from_micros(1_000);
-const SCOPE: &str = "org:demo/ws:a";
-
-fn open(dir: &Path) -> Arc<Store> {
-    Arc::new(Store::open(dir, Options::default()).unwrap())
-}
-
-fn tenant(store: &Store, token: &str) -> Identity {
-    let actor = Principal::parse("agent:one").unwrap();
-    let grant = Grant {
-        principal: actor.clone(),
-        scope: ScopePath::parse(SCOPE).unwrap(),
-        action: Action::Capture,
-        expires_at: None,
-        revoked: false,
-    };
-    store.provision(Uuid::now_v7(), &actor, token, &[grant]).unwrap();
-    store.authenticate(token, NOW).unwrap()
-}
-
-fn text(words: &str) -> Content {
-    Content::Text { text: words.into() }
-}
-
-fn capture(store: &Store, caller: &Identity, words: &str) -> Uuid {
-    let request = CaptureRequest {
-        scope: ScopePath::parse(SCOPE).unwrap(),
-        modality: Modality::Feedback,
-        content: text(words),
-        observed_at: NOW,
-        labels: vec![],
-        idempotency_key: None,
-    };
-    store.capture(caller, &request, || NOW).unwrap().event_id
-}
-
-fn catch_up(index: &TextIndex) {
-    while index.step().unwrap() != Progress::Idle {}
-}
-
-fn find(index: &TextIndex, caller: &Identity, words: &str) -> Vec<Uuid> {
-    let scope = ScopePath::parse(SCOPE).unwrap();
-    let hits = index.search(caller.tenant(), &scope, words, 1_000).unwrap();
-    hits.iter().map(|hit| hit.event_id).collect()
-}
-
-/// The entries of an index newly built from the same store.
-fn rebuilt(store: &Arc<Store>) -> Vec<Entry> {
-    let dir = tempdir().unwrap();
-    let index = TextIndex::open(Arc::clone(store), dir.path());
-    assert_eq!(index.step().unwrap(), Progress::Rebuilt);
-    index.entries().unwrap()
-}
-
-fn assert_matches_rebuild(store: &Arc<Store>, index: &TextIndex) {
-    catch_up(index);
-    assert_eq!(index.entries().unwrap(), rebuilt(store));
-}
 
 #[test]
 fn v05a_02_replaced_content_and_removed_events_are_not_found() {
@@ -95,126 +37,6 @@ fn v05a_02_replaced_content_and_removed_events_are_not_found() {
     );
     assert_eq!(index.position(caller.tenant()), Some(5));
     assert_matches_rebuild(&store, &index);
-}
-
-fn live_folder(dir: &Path) -> std::path::PathBuf {
-    let folders: Vec<_> = std::fs::read_dir(dir.join("index/text"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.is_dir())
-        .collect();
-    assert_eq!(folders.len(), 1, "{folders:?}");
-    folders[0].clone()
-}
-
-fn damage_file(dir: &Path, ending: &str) {
-    let mut files = std::fs::read_dir(live_folder(dir)).unwrap().map(|entry| entry.unwrap().path());
-    let file = files.find(|path| path.to_str().unwrap().ends_with(ending)).expect(ending);
-    let mut bytes = std::fs::read(&file).unwrap();
-    let middle = bytes.len() / 2;
-    bytes[middle] ^= 1;
-    std::fs::write(file, bytes).unwrap();
-}
-
-/// Changes the file that names the live generation.
-fn rewrite_live(dir: &Path, from: &str, to: &str) {
-    let live = dir.join("index/text/LIVE");
-    let text = std::fs::read_to_string(&live).unwrap();
-    assert!(text.contains(from), "{text}");
-    std::fs::write(&live, text.replace(from, to)).unwrap();
-}
-
-fn damage(dir: &Path, what: &str, store: Uuid) {
-    let live = dir.join("index/text/LIVE");
-    match what {
-        "no index" => std::fs::remove_dir_all(dir.join("index")).unwrap(),
-        "no live name" => std::fs::remove_file(live).unwrap(),
-        "a damaged live name" => std::fs::write(live, "{").unwrap(),
-        "no generation" => std::fs::remove_dir_all(live_folder(dir)).unwrap(),
-        "another format" => rewrite_live(dir, "\"format\":1", "\"format\":2"),
-        "another analyzer" => rewrite_live(dir, "\"analyzer\":1", "\"analyzer\":2"),
-        "another store" => rewrite_live(dir, &store.to_string(), &Uuid::nil().to_string()),
-        ending => damage_file(dir, ending),
-    }
-}
-
-#[test]
-fn v05a_04_05_missing_damaged_and_foreign_indexes_are_rebuilt_and_never_answer() {
-    let dir = tempdir().unwrap();
-    let store = open(dir.path());
-    let caller = tenant(&store, "token");
-    for n in 0..50 {
-        capture(&store, &caller, &format!("alpha w{n}"));
-    }
-    catch_up(&TextIndex::open(Arc::clone(&store), dir.path()));
-    let expected = rebuilt(&store);
-    let lost = ["no index", "no live name", "a damaged live name", "no generation"];
-    let foreign = ["another format", "another analyzer", "another store"];
-    let files = ["meta.json", ".term", ".idx", ".fast", ".fieldnorm"];
-    for what in lost.into_iter().chain(foreign).chain(files) {
-        damage(dir.path(), what, store.store_id());
-        let index = TextIndex::open(Arc::clone(&store), dir.path());
-        let scope = ScopePath::parse(SCOPE).unwrap();
-        let found = index.search(caller.tenant(), &scope, "alpha", 10);
-        assert_eq!(found, Err(Unavailable), "{what}");
-        assert_eq!(index.position(caller.tenant()), None, "{what}");
-        // The store does not depend on its index.
-        let extra = capture(&store, &caller, "while there is no index");
-        store.remove_event(caller.tenant(), extra).unwrap();
-        assert_eq!(index.step().unwrap(), Progress::Rebuilt, "{what}");
-        assert_eq!(index.entries().unwrap(), expected, "{what}");
-        live_folder(dir.path());
-    }
-}
-
-#[test]
-fn an_index_ahead_of_its_store_is_rebuilt() {
-    // As after the store alone was put back to an earlier state.
-    let dir = tempdir().unwrap();
-    let store = open(dir.path());
-    let caller = tenant(&store, "token");
-    capture(&store, &caller, "alpha");
-    let copy = tempdir().unwrap();
-    drop(store);
-    let status = Command::new("cp").arg("-r").arg(dir.path().join(".")).arg(copy.path()).status();
-    assert!(status.unwrap().success());
-    let store = open(dir.path());
-    capture(&store, &caller, "beta");
-    catch_up(&TextIndex::open(Arc::clone(&store), dir.path()));
-    drop(store);
-    std::fs::rename(dir.path().join("index"), copy.path().join("index")).unwrap();
-    let store = open(copy.path());
-    let index = TextIndex::open(Arc::clone(&store), copy.path());
-    assert_eq!(index.position(caller.tenant()), None);
-    assert_matches_rebuild(&store, &index);
-    assert_eq!(find(&index, &caller, "beta"), Vec::<Uuid>::new());
-}
-
-#[test]
-fn v05a_08_unfinished_remains_are_not_used_and_only_our_own_are_removed() {
-    let dir = tempdir().unwrap();
-    let store = open(dir.path());
-    let caller = tenant(&store, "token");
-    capture(&store, &caller, "alpha");
-    catch_up(&TextIndex::open(Arc::clone(&store), dir.path()));
-    let root = dir.path().join("index/text");
-    let live = live_folder(dir.path());
-    let owner = std::fs::read_to_string(live.join("OWNER")).unwrap();
-    let add = |name: &str, owner: Option<&str>| {
-        std::fs::create_dir(root.join(name)).unwrap();
-        std::fs::write(root.join(name).join("meta.json"), "partial").unwrap();
-        if let Some(owner) = owner {
-            std::fs::write(root.join(name).join("OWNER"), owner).unwrap();
-        }
-    };
-    add("ours", Some(&owner));
-    let id = store.store_id().to_string();
-    add("theirs", Some(&owner.replace(&id, &Uuid::nil().to_string())));
-    add("unknown", None);
-    let index = TextIndex::open(Arc::clone(&store), dir.path());
-    assert_eq!(find(&index, &caller, "alpha").len(), 1);
-    let exists = |name: &str| root.join(name).exists();
-    assert!(live.exists() && !exists("ours") && exists("theirs") && exists("unknown"));
 }
 
 /// Ends the helper threads even when a check fails, or the test would hang.
@@ -319,6 +141,42 @@ fn v05a_09_random_changes_and_restarts_always_match_a_rebuild() {
     assert!(restarts > 5, "{restarts}");
     assert_matches_rebuild(&store, &index);
     assert_eq!(index.entries().unwrap().len(), ids[0].len() + ids[1].len());
+}
+
+#[test]
+fn v05a_07_the_old_index_answers_until_a_complete_new_one_replaces_it() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = tenant(&store, "token");
+    for n in 0..2_000 {
+        capture(&store, &caller, &format!("base{} old", n % 9));
+    }
+    let index = TextIndex::open(Arc::clone(&store), dir.path());
+    catch_up(&index);
+    // Open files still answer, but nothing can be added to them.
+    std::fs::remove_dir_all(dir.path().join("index")).unwrap();
+    let new = capture(&store, &caller, "new");
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        let stopping = StopOnDrop(&stop);
+        let searching = threads.spawn(|| {
+            let mut answered = 0;
+            while !stop.load(Ordering::Relaxed) {
+                // Also fails if the search is refused in between.
+                assert_eq!(find(&index, &caller, "old").len(), 1_000);
+                answered += 1;
+            }
+            answered
+        });
+        index.step().unwrap_err();
+        assert_eq!(find(&index, &caller, "new"), Vec::<Uuid>::new());
+        assert_eq!(index.step().unwrap(), Progress::Rebuilt);
+        assert_eq!(find(&index, &caller, "new"), [new]);
+        drop(stopping);
+        assert!(searching.join().unwrap() > 0);
+    });
+    assert_matches_rebuild(&store, &index);
+    assert_eq!(index.position(caller.tenant()), Some(2_001));
 }
 
 #[test]

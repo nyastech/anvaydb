@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import http.client
+import io
 import json
+import socket
 import ssl
 import time
 from collections.abc import Iterable, Mapping
@@ -74,6 +76,45 @@ def _time(value: str | datetime | None) -> str:
     return value.isoformat()
 
 
+def _left(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError
+    return left
+
+
+class _Reader(io.RawIOBase):
+    def __init__(self, connection: socket.socket, deadline: float) -> None:
+        self._connection = connection
+        self._deadline = deadline
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        self._connection.settimeout(_left(self._deadline))
+        return self._connection.recv_into(buffer)
+
+
+class _Timed:
+    """The part of a socket that ``http.client`` uses, with one deadline for all
+    of it. Whoever opened the socket closes it."""
+
+    def __init__(self, connection: socket.socket, deadline: float) -> None:
+        self._connection = connection
+        self._deadline = deadline
+
+    def sendall(self, data: Any) -> None:
+        self._connection.settimeout(_left(self._deadline))
+        self._connection.sendall(data)
+
+    def makefile(self, _mode: str) -> io.BufferedReader:
+        return io.BufferedReader(_Reader(self._connection, self._deadline))
+
+    def close(self) -> None:
+        pass
+
+
 class Client:
     """Talks to one server as one actor. Every request uses a connection of its
     own, so a request that failed cannot affect the next one."""
@@ -85,7 +126,7 @@ class Client:
         if not token or not token.isascii() or any(c.isspace() for c in token):
             raise ValueError("token must be ASCII without spaces")
         self._host = url.hostname
-        self._port = url.port
+        self._port = url.port or (443 if url.scheme == "https" else 80)
         self._prefix = url.path.rstrip("/")
         self._tls = ssl.create_default_context() if url.scheme == "https" else None
         self._token = token
@@ -208,35 +249,33 @@ class Client:
     def _exchange(
         self, method: str, path: str, payload: bytes | None, headers: dict[str, str], limit: float
     ) -> tuple[int, bytes]:
-        """The time limit covers the whole answer, not each part of it."""
+        """The time limit covers the whole exchange, not each part of it."""
         deadline = time.monotonic() + limit
-        if self._tls is None:
-            connection = http.client.HTTPConnection(self._host, self._port, timeout=limit)
-        else:
-            connection = http.client.HTTPSConnection(
-                self._host, self._port, timeout=limit, context=self._tls
-            )
+        address = (self._host, self._port)
+        with socket.create_connection(address, timeout=limit) as plain:
+            if self._tls is None:
+                return self._talk(_Timed(plain, deadline), method, path, payload, headers)
+            plain.settimeout(_left(deadline))
+            with self._tls.wrap_socket(plain, server_hostname=self._host) as secure:
+                return self._talk(_Timed(secure, deadline), method, path, payload, headers)
+
+    def _talk(
+        self, timed: _Timed, method: str, path: str, payload: bytes | None, headers: dict[str, str]
+    ) -> tuple[int, bytes]:
+        kind = http.client.HTTPConnection if self._tls is None else http.client.HTTPSConnection
+        connection = kind(self._host, self._port)
+        connection.sock = timed
+        refused = None
         try:
-            connection.connect()
-            socket = connection.sock
-
-            def remaining() -> float:
-                left = deadline - time.monotonic()
-                if left <= 0:
-                    raise TimeoutError
-                return left
-
-            socket.settimeout(remaining())
             connection.request(method, path, payload, headers | {"Connection": "close"})
-            socket.settimeout(remaining())
+        except (BrokenPipeError, ConnectionResetError) as error:
+            # The server may refuse a request before it has read all of it. Its
+            # answer says why.
+            refused = error
+        try:
             response = connection.getresponse()
-            parts = []
-            # It closes itself, and then the socket, once all is read.
-            while not response.isclosed():
-                socket.settimeout(remaining())
-                parts.append(response.read1(65536))
-            if response.length:
-                raise http.client.IncompleteRead(b"".join(parts), response.length)
-            return response.status, b"".join(parts)
-        finally:
-            connection.close()
+            return response.status, response.read()
+        except TimeoutError:
+            raise
+        except (OSError, http.client.HTTPException) as error:
+            raise refused or error from None

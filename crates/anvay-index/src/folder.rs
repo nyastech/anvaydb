@@ -4,6 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use anvay_storage::create_private;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -65,8 +66,13 @@ impl Folder {
     pub fn start(&self) -> io::Result<Uuid> {
         let generation = Uuid::now_v7();
         let path = self.path(generation);
-        fs::create_dir_all(&path)?;
-        write_synced(&path.join(OWNER), &self.maker)?;
+        // The index holds the words of every tenant.
+        create_private(&path).map_err(io::Error::other)?;
+        if let Err(error) = write_synced(&path.join(OWNER), &self.maker) {
+            // Without its owner's name it would never be cleaned up.
+            let _ = fs::remove_dir_all(&path);
+            return Err(error);
+        }
         Ok(generation)
     }
 
@@ -83,11 +89,17 @@ impl Folder {
 
     /// Removes this store's other generations. Folders that it did not make, or
     /// cannot tell, are left alone.
-    pub fn clean(&self, keep: Uuid) -> io::Result<()> {
-        for entry in fs::read_dir(&self.root)? {
+    pub fn clean(&self, keep: Option<Uuid>) -> io::Result<()> {
+        let keep = keep.map(|generation| self.path(generation));
+        let entries = match fs::read_dir(&self.root) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            entries => entries?,
+        };
+        for entry in entries {
             let path = entry?.path();
             let owner = read::<Maker>(&path.join(OWNER));
-            if path != self.path(keep) && owner.is_some_and(|owner| owner.store == self.maker.store)
+            if Some(&path) != keep.as_ref()
+                && owner.is_some_and(|owner| owner.store == self.maker.store)
             {
                 fs::remove_dir_all(path)?;
             }

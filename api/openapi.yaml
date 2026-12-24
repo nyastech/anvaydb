@@ -259,7 +259,7 @@ components:
       required: [scope, query]
       properties:
         scope: { $ref: "#/components/schemas/Scope" }
-        query: { type: string, minLength: 1, description: At most 16 KiB in UTF-8. Only the first 64 different words count }
+        query: { type: string, minLength: 1, description: At most 16 KiB in UTF-8. Words after the first 64 different ones may be ignored }
         include:
           description: All layers if left out
           type: array

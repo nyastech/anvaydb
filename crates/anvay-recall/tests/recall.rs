@@ -179,6 +179,8 @@ fn v09a_08_events_that_change_after_the_search_are_not_delivered() {
         })
         .unwrap();
     assert_eq!(ids(&pack), [ids_[2]]);
+    // The replaced event may still match, so this answer is not complete.
+    assert!(!pack.up_to_date);
     // Others take the place of those left out.
     let more: Vec<Uuid> = (0..5).map(|n| f.capture(&format!("alpha {n}"))).collect();
     f.catch_up();

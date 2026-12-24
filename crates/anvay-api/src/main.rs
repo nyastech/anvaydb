@@ -2,7 +2,7 @@
 
 use std::error::Error;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -53,7 +53,8 @@ enum Command {
     },
     /// Succeed if the server at this address can store events now.
     Health {
-        #[arg(long, default_value = "127.0.0.1:3141")]
+        /// The address given to `--listen`.
+        #[arg(long, env = "ANVAY_LISTEN", default_value = "127.0.0.1:3141")]
         address: SocketAddr,
     },
 }
@@ -96,7 +97,13 @@ fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
     })
 }
 
-fn check_health(address: SocketAddr) -> Result<(), Box<dyn Error>> {
+fn check_health(mut address: SocketAddr) -> Result<(), Box<dyn Error>> {
+    // A server that listens on every address also listens on this machine's own.
+    match address.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => address.set_ip(Ipv4Addr::LOCALHOST.into()),
+        IpAddr::V6(ip) if ip.is_unspecified() => address.set_ip(Ipv6Addr::LOCALHOST.into()),
+        _ => {}
+    }
     let mut stream = TcpStream::connect_timeout(&address, HEALTH_TIMEOUT)?;
     stream.set_read_timeout(Some(HEALTH_TIMEOUT))?;
     write!(stream, "GET /v1/admin/ready HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n")?;

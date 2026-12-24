@@ -3,10 +3,12 @@ FROM rust:1.100.0-slim-trixie@sha256:24516ae4487ab804e3db145c93f7240e58e225587ab
 RUN apt-get update && apt-get install -y --no-install-recommends clang g++ libclang-dev make
 WORKDIR /source
 COPY . .
-# The compiled dependencies stay in the build cache, not in the image.
+# The compiled dependencies stay in the build cache, not in the image. Cargo goes
+# by file times, so new ones keep it from reusing a server built from other files.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/build \
-    cargo build --release --locked -p anvay-api --target-dir /build \
+    find . -type f -exec touch {} + \
+    && cargo build --release --locked -p anvay-api --target-dir /build \
     && cp /build/release/anvaydb /anvaydb && mkdir /data
 
 # No shell and no package manager. Runs as user 65532.

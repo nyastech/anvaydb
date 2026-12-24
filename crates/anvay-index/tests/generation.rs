@@ -213,3 +213,11 @@ fn a_damaged_byte_in_the_small_files_is_always_noticed() {
     }
     assert_eq!(find(&Generation::open(dir.path()).unwrap(), "beta"), [1]);
 }
+
+#[test]
+fn a_long_query_keeps_its_first_words_in_any_script() {
+    let (_dir, index) = index(&[text(1, "zephyr"), text(2, "निर्देशिका")]);
+    let filler = (0..64).map(|n| format!(" word{n}")).collect::<Vec<_>>().concat();
+    assert_eq!(find(&index, &format!("निर्देशिका{filler}")), [2]);
+    assert_eq!(find(&index, &format!("zephyr zephyr निर्देशिका{filler}")).len(), 2);
+}

@@ -25,9 +25,9 @@ use crate::jobs::event_id;
 use crate::object::Object;
 use crate::{AppState, numbers};
 
-/// More than any event takes. A stored event is no larger than its request, and
-/// a lookup adds only names and times.
-const MAX_EVENT_REPLY: usize = crate::MAX_BODY_BYTES + 64 * 1024;
+/// More than any event takes. Numbers can be stored almost four times as long as
+/// they were sent (`1e15`), and a lookup adds only names and times.
+const MAX_EVENT_REPLY: usize = 4 * crate::MAX_BODY_BYTES + 64 * 1024;
 
 /// A stalled upload must not keep its capture slot.
 const BODY_TIMEOUT: Duration = Duration::from_secs(10);

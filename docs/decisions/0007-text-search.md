@@ -32,6 +32,13 @@ can be deleted at any time without losing anything.
   was newest when that read ended, since under constant writes the very end may
   never be reached. The live name is switched last. Readers keep the
   old generation until they finish.
+- If the change log is damaged, or index files are lost while the server runs,
+  the generation cannot follow any more. It keeps answering, marked as behind,
+  until a rebuilt one replaces it. A full or read-only disk causes no rebuild,
+  since that would not help. Indexing goes on once the disk can be written.
+- A damaged event is left out of the index and of recall, with an error in the
+  server's log. An error of the disk that may pass is tried again instead. While
+  it lasts, indexing waits, because skipping the event could lose it for search.
 - While no complete generation exists, recall answers 503 `INDEX_REBUILDING`. It
   never returns an empty success. A readable but lagging index answers, and says
   how far behind it is.

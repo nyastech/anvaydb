@@ -125,12 +125,26 @@ class StandIns(unittest.TestCase):
                 connection.sendall(b" ")
                 time.sleep(0.1)
 
-        for answer in (silent, dripping):
+        def dripping_headers(connection):
+            for byte in b"HTTP/1.1 200 OK\r\nX-Long: " + b"a" * 40:
+                connection.sendall(bytes([byte]))
+                time.sleep(0.05)
+
+        for answer in (silent, dripping, dripping_headers):
             with stand_in(answer) as base:
                 started = time.monotonic()
                 with self.assertRaises(anvaydb.RequestTimeout):
                     self.recall(base)
                 self.assertLess(time.monotonic() - started, 1)
+
+    def test_a_refusal_before_the_request_was_read_is_understood(self):
+        def refuse(connection):
+            body = b'{"error_code": "UNAUTHENTICATED", "message": "m", "details": {}}'
+            connection.sendall(b"HTTP/1.1 401 X\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            time.sleep(0.2)
+
+        with stand_in(refuse) as base, self.assertRaises(anvaydb.AccessDenied):
+            Client(base, "token").capture(SCOPE, text="a" * 20_000_000)
 
     def test_broken_connections(self):
         def broken(connection):

@@ -230,6 +230,8 @@ async fn v09a_03_limits_outside_the_range_are_refused() {
 async fn v09a_03_queries_outside_the_range_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::start(dir.path());
+    let first = event_id(capture(&server.base, TOKEN, &body("k", "alpha")).await).await;
+    wait_indexed(&server.base, &first, "alpha").await;
     let query = |query: String| json!({ "scope": SCOPE, "query": query });
     for refused in [query(String::new()), query(" ".into()), query("a".repeat(16 * 1024 + 1))] {
         assert_error(post(&server.base, TOKEN, &refused).await, 400, "INVALID_REQUEST").await;

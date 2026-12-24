@@ -75,9 +75,9 @@ async fn v09a_11_unread_replies_hold_limited_memory_and_leave_room_for_others() 
     let dir = tempfile::tempdir().unwrap();
     let limits = Limits {
         reply: Duration::from_secs(8),
-        // Room for two of the first caller's lookups while they are built.
-        reply_bytes: 5 << 20,
-        caller_reply_bytes: 5 << 19,
+        // Room for one caller's lookup being built and one unread reply, not two.
+        reply_bytes: 12 << 20,
+        caller_reply_bytes: 11 << 19,
         ..Limits::default()
     };
     let base = serve(dir.path(), limits).await;

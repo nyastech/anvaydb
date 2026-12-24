@@ -29,3 +29,16 @@ pub enum StoreError {
     #[error("filesystem failure")]
     Io(#[from] std::io::Error),
 }
+
+impl StoreError {
+    /// Whether a stored record itself is damaged. Reading it again cannot help,
+    /// unlike after an error of the disk that may pass.
+    #[must_use]
+    pub fn is_damage(&self) -> bool {
+        match self {
+            Self::Corrupt | Self::Inconsistent(_) => true,
+            Self::Rocks(error) => error.kind() == rocksdb::ErrorKind::Corruption,
+            _ => false,
+        }
+    }
+}

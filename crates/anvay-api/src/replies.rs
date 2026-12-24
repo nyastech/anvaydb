@@ -103,6 +103,7 @@ impl Reserved {
     /// reply is sent or its connection is closed.
     pub fn hold(mut self, mut body: Vec<u8>) -> Bytes {
         body.shrink_to_fit();
+        debug_assert!(body.len() <= self.size, "a reply is larger than its reservation");
         let spare = self.size.saturating_sub(body.len());
         self.size -= spare;
         self.replies.free(&self.key, spare);

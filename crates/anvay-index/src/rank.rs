@@ -1,6 +1,6 @@
 //! Finds and orders the documents of one scope.
 
-use std::collections::BTreeSet;
+use std::collections::HashSet;
 
 use anvay_core::ScopePath;
 use tantivy::collector::{Count, TopDocs};
@@ -84,6 +84,12 @@ impl Columns {
     }
 }
 
+/// In the order written, so that the end of a long query is what is left out.
+fn first_different(words: Vec<String>) -> impl Iterator<Item = String> {
+    let mut seen = HashSet::new();
+    words.into_iter().filter(move |word| seen.insert(word.clone())).take(MAX_QUERY_WORDS)
+}
+
 impl Generation {
     /// Up to `limit` events of exactly this scope that share a word with `text`.
     ///
@@ -98,9 +104,8 @@ impl Generation {
         let in_scope = TermQuery::new(scope.clone(), IndexRecordOption::Basic);
         let documents = searcher.search(&in_scope, &Count)? as u64;
         let words = split(text);
-        let unique = |words: Vec<String>| words.into_iter().collect::<BTreeSet<_>>();
         let terms = |field, words, weight| {
-            unique(words).into_iter().take(MAX_QUERY_WORDS).map(move |word| {
+            first_different(words).map(move |word| {
                 let term =
                     having(Term::from_field_text(field, &word), IndexRecordOption::WithFreqs);
                 (Occur::Should, Box::new(BoostQuery::new(term, weight)) as Box<dyn Query>)

@@ -103,6 +103,9 @@ impl DataDir {
 }
 
 /// Creates any missing folders so that only this user can open them.
+///
+/// # Errors
+/// Fails if a folder cannot be created.
 pub fn create_private(path: &Path) -> Result<(), StoreError> {
     Ok(DirBuilder::new().recursive(true).mode(0o700).create(path)?)
 }

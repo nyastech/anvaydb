@@ -55,6 +55,8 @@ impl Store {
     pub fn changes_after(
         &self, tenant: Uuid, position: u64, limit: usize,
     ) -> Result<Vec<LoggedChange>, StoreError> {
+        // Read first, so that a change made meanwhile is not taken for a gap.
+        let newest = self.newest_change(tenant)?;
         let prefix = Key::tenant(Kind::Change, tenant).into_bytes();
         let start = change_key(tenant, position + 1);
         let mode = IteratorMode::From(&start, Direction::Forward);
@@ -70,6 +72,10 @@ impl Store {
                 return Err(StoreError::Inconsistent("a change is missing from the log"));
             }
             found.push(LoggedChange { sequence, change: decode(&value)? });
+        }
+        let last = found.last().map_or(position, |change| change.sequence);
+        if last < newest && found.len() < limit {
+            return Err(StoreError::Inconsistent("the newest changes are missing from the log"));
         }
         Ok(found)
     }

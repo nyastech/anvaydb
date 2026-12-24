@@ -35,6 +35,8 @@ pub enum IndexError {
     Damaged(&'static str),
     #[error(transparent)]
     Store(#[from] StoreError),
+    #[error("the server is stopping")]
+    Stopped,
     #[error("the index folder cannot be used")]
     Folder(#[from] std::io::Error),
 }
@@ -183,6 +185,20 @@ impl Generation {
         let index = Self::with(index)?;
         index.positions()?;
         Ok(index)
+    }
+
+    /// Whether every file of the last commit is still there. It does not look for
+    /// damage inside them.
+    pub(crate) fn is_complete(&self) -> bool {
+        let directory = self.index.directory();
+        let written = directory.list_managed_files();
+        // Without an answer, assume that the disk only fails for the moment.
+        let exists = |file: &Path| directory.exists(file).unwrap_or(true);
+        exists(Path::new(FILE_LIST))
+            && self.index.load_metas().is_ok_and(|metas| {
+                // The list also names files that this index never needed.
+                metas.list_segment_files().intersection(&written).all(|file| exists(file))
+            })
     }
 
     fn with(index: Index) -> Result<Self, IndexError> {

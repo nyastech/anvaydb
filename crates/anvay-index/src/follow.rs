@@ -1,10 +1,11 @@
 //! Keeps the index in step with the store's change log.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use anvay_core::ScopePath;
-use anvay_storage::{Change, Event, LoggedChange, Store, StoreError};
+use anvay_storage::{Change, Event, LoggedChange, Store};
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -37,11 +38,18 @@ pub enum Progress {
 
 /// A generation and what it covers.
 struct Live {
+    id: Uuid,
+    /// It can still answer, but no longer follow, so it must be replaced.
+    stale: AtomicBool,
     generation: Generation,
     positions: Mutex<Positions>,
 }
 
 impl Live {
+    const fn new(id: Uuid, generation: Generation, positions: Positions) -> Self {
+        Self { id, stale: AtomicBool::new(false), generation, positions: Mutex::new(positions) }
+    }
+
     fn position(&self, tenant: Uuid) -> u64 {
         let positions = self.positions.lock().unwrap_or_else(PoisonError::into_inner);
         positions.get(&tenant).copied().unwrap_or(0)
@@ -71,8 +79,8 @@ impl Changed {
     fn read(store: &Store, tenant: Uuid, event_id: Uuid) -> Result<Self, IndexError> {
         let event = match store.event_to_index(tenant, event_id) {
             // One damaged record must not stop the indexing of all others.
-            Err(StoreError::Corrupt) => {
-                tracing::error!(%event_id, "an event cannot be read, so it is not searchable");
+            Err(error) if error.is_damage() => {
+                tracing::error!(%event_id, %error, "an event cannot be read, so it is not searchable");
                 None
             }
             other => other?,
@@ -112,6 +120,7 @@ pub struct TextIndex {
     store: Arc<Store>,
     folder: Folder,
     live: RwLock<Option<Arc<Live>>>,
+    stopping: AtomicBool,
 }
 
 impl TextIndex {
@@ -124,7 +133,12 @@ impl TextIndex {
             tracing::warn!(%error, "the text index cannot be used and will be rebuilt");
             None
         });
-        Self { store, folder, live: RwLock::new(live.map(Arc::new)) }
+        Self {
+            store,
+            folder,
+            live: RwLock::new(live.map(Arc::new)),
+            stopping: AtomicBool::new(false),
+        }
     }
 
     fn live(&self) -> Option<Arc<Live>> {
@@ -186,24 +200,40 @@ impl TextIndex {
     /// # Errors
     /// Fails without losing any change, so call it again later.
     pub fn step(&self) -> Result<Progress, IndexError> {
-        let Some(live) = self.live() else {
-            self.rebuild()?;
+        let live = self.live();
+        let Some(live) = live.as_ref().filter(|live| !live.stale.load(Ordering::Relaxed)) else {
+            self.rebuild(live.map(|live| live.id))?;
             return Ok(Progress::Rebuilt);
         };
-        match follow(&self.store, &live) {
+        match follow(&self.store, live) {
             Ok(true) => Ok(Progress::Applied),
             Ok(false) => Ok(Progress::Idle),
             Err(error) => {
-                // The events themselves can still be indexed without the log.
-                if matches!(error, IndexError::Store(StoreError::Inconsistent(_))) {
-                    self.retire(&live);
+                // A rebuild reads the events instead of the damaged log, and
+                // replaces lost files. It would not help against a full disk.
+                let damaged = match &error {
+                    IndexError::Store(error) => error.is_damage(),
+                    _ => !live.generation.is_complete(),
+                };
+                if damaged {
+                    tracing::error!("the text index cannot follow and will be rebuilt");
+                    live.stale.store(true, Ordering::Relaxed);
                 }
                 Err(error)
             }
         }
     }
 
-    fn rebuild(&self) -> Result<(), IndexError> {
+    /// Ends a rebuild early, so that the store can be closed. Its folder is then
+    /// removed.
+    pub fn stop(&self) {
+        self.stopping.store(true, Ordering::Relaxed);
+    }
+
+    /// `serving` still answers searches until the new generation replaces it.
+    fn rebuild(&self, serving: Option<Uuid>) -> Result<(), IndexError> {
+        // What earlier attempts left behind could fill the disk.
+        clean(&self.folder, serving);
         let id = self.folder.start()?;
         let result = self.build(id);
         if result.is_err() && self.folder.live() != Some(id) {
@@ -217,17 +247,18 @@ impl TextIndex {
 
     fn build(&self, id: Uuid) -> Result<(), IndexError> {
         let generation = Generation::create(&self.folder.path(id))?;
-        let live = Live { generation, positions: Mutex::default() };
+        let live = Live::new(id, generation, Positions::new());
         // Noted before the first event is read. See decision 0007.
         let noted = newest(&self.store)?;
         for tenant in noted.keys() {
-            fill(&self.store, &live, *tenant)?;
+            self.fill(&live, *tenant)?;
         }
         live.apply(&[], noted)?;
         // Only up to here. Under constant writes the end itself may never be
         // reached, and an index that lags a little is better than none.
         let goal = newest(&self.store)?;
         while goal.iter().any(|(tenant, end)| live.position(*tenant) < *end) {
+            self.check_running()?;
             if !follow(&self.store, &live)? {
                 return Err(IndexError::Damaged("the change log ended too early"));
             }
@@ -235,8 +266,40 @@ impl TextIndex {
         self.folder.publish(id)?;
         self.set_live(Some(Arc::new(live)));
         // Open readers keep the files they use until they are done.
-        clean(&self.folder, id);
+        clean(&self.folder, Some(id));
         Ok(())
+    }
+
+    fn check_running(&self) -> Result<(), IndexError> {
+        if self.stopping.load(Ordering::Relaxed) { Err(IndexError::Stopped) } else { Ok(()) }
+    }
+
+    /// Adds every event that the tenant has now. Later ones are in the change log.
+    fn fill(&self, live: &Live, tenant: Uuid) -> Result<(), IndexError> {
+        let mut after = None;
+        loop {
+            self.check_running()?;
+            let page = self.store.event_ids_after(tenant, after, REBUILD_PAGE)?;
+            let Some(last) = page.last() else { return Ok(()) };
+            after = Some(*last);
+            // Waiting for an empty page could take for ever while events arrive.
+            let ended = page.len() < REBUILD_PAGE;
+            let mut events = Vec::new();
+            let mut bytes = 0;
+            for event_id in page {
+                let event = Changed::read(&self.store, tenant, event_id)?;
+                bytes += event.bytes();
+                events.push(event);
+                if bytes >= COMMIT_BYTES {
+                    live.apply(&std::mem::take(&mut events), Positions::new())?;
+                    bytes = 0;
+                }
+            }
+            live.apply(&events, Positions::new())?;
+            if ended {
+                return Ok(());
+            }
+        }
     }
 
     /// What the index holds, for tests that compare two of them.
@@ -247,7 +310,7 @@ impl TextIndex {
     }
 }
 
-fn clean(folder: &Folder, keep: Uuid) {
+fn clean(folder: &Folder, keep: Option<Uuid>) {
     if let Err(error) = folder.clean(keep) {
         tracing::warn!(%error, "an old text index was not removed");
     }
@@ -270,35 +333,8 @@ fn open_live(store: &Store, folder: &Folder) -> Result<Option<Live>, IndexError>
         }
     }
     // A crash can leave an old or unfinished one behind.
-    clean(folder, id);
-    Ok(Some(Live { generation, positions: Mutex::new(positions) }))
-}
-
-/// Adds every event that the tenant has now. Later ones are in the change log.
-fn fill(store: &Store, live: &Live, tenant: Uuid) -> Result<(), IndexError> {
-    let mut after = None;
-    loop {
-        let page = store.event_ids_after(tenant, after, REBUILD_PAGE)?;
-        let Some(last) = page.last() else { return Ok(()) };
-        after = Some(*last);
-        // Waiting for an empty page could take for ever while events arrive.
-        let ended = page.len() < REBUILD_PAGE;
-        let mut events = Vec::new();
-        let mut bytes = 0;
-        for event_id in page {
-            let event = Changed::read(store, tenant, event_id)?;
-            bytes += event.bytes();
-            events.push(event);
-            if bytes >= COMMIT_BYTES {
-                live.apply(&std::mem::take(&mut events), Positions::new())?;
-                bytes = 0;
-            }
-        }
-        live.apply(&events, Positions::new())?;
-        if ended {
-            return Ok(());
-        }
-    }
+    clean(folder, Some(id));
+    Ok(Some(Live::new(id, generation, positions)))
 }
 
 /// Applies some of the changes that `live` does not cover yet, from every tenant
