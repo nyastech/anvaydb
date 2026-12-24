@@ -32,6 +32,10 @@ Status: accepted for phase 4.
   provider refuses a batch as invalid, it is split until the refused event is
   alone. That event is recorded as skipped, so it cannot hold up the others. A
   refused key or model counts as a failure of the provider, not of an event.
+- Before it skips an event, the server checks with a harmless text that the
+  provider still works. Otherwise an outage could look like refused events.
+- Only the first 8 KiB of a text are embedded. Text search covers all of it.
+- If one tenant's change log is damaged, only its vectors stop advancing.
 - Captures and text search never wait for any of this.
 - When the model changes, a new generation starts empty and is searched as far
   as it goes. The old one is kept until the new one has caught up, and is then

@@ -6,8 +6,10 @@ the answer changed, in one process with no external database.
 
 **Status: early development.** Today it stores events durably, suppresses
 duplicate requests, enforces scoped access and processes events in background
-jobs that survive crashes. It finds events by their words within one scope.
-Corrections, deletion, backup and search by meaning are not built yet. The storage format may change without migration.
+jobs that survive crashes. It finds events by their words and, if you connect an
+embedding provider, by their meaning, in up to seven scopes at once. Corrections,
+deletion and backup are not built yet. The storage format may change without
+migration.
 
 ## Try it
 
@@ -62,6 +64,23 @@ There is a [Python client](sdk/python/README.md) without dependencies.
 `--metrics-listen` serves totals for operators on a separate, private address.
 The API is described in
 [api/openapi.yaml](api/openapi.yaml).
+
+## Search by meaning
+
+This is off by default. To turn it on, name an endpoint that accepts
+`POST /embeddings` requests with a `model` and an `input`, hosted or local:
+
+```bash
+export ANVAY_EMBEDDING_KEY=...   # only if the endpoint needs one
+./target/release/anvaydb serve --data-dir ./demo-data \
+  --embedding-url https://embeddings.example/v1/embeddings \
+  --embedding-model example-model --embedding-dimension 1536
+```
+
+**The text of all events and queries is then sent to that endpoint.** The address
+must use HTTPS unless it is on the same machine. Every recall says in `semantic`
+whether vectors were used. If the provider fails, search by words goes on. An older
+version of AnvayDB cannot open a store that was once started this way.
 
 ## License
 

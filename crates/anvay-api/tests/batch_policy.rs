@@ -41,7 +41,7 @@ impl Random {
 /// name scopes that never existed.
 fn scope(index: usize) -> String {
     let base = format!("org:o/ws:{}", "a".repeat(index / 2 + 1));
-    if index % 2 == 0 { base } else { format!("{base}/user:x") }
+    if index.is_multiple_of(2) { base } else { format!("{base}/user:x") }
 }
 
 fn token(tenant: usize) -> String {
@@ -125,17 +125,8 @@ fn write_metrics(dir: &Path, batches: &[Batch]) {
     std::fs::write(path, report.to_string()).unwrap();
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn v02b_08_ten_thousand_batches_match_the_reference_policy() {
-    // Beside the build, since the system folder for temporary files may be in memory.
-    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let store = Arc::new(Store::open(dir.path(), Options::default()).unwrap());
-    let mut random = Random(SEED);
-    let reference = Arc::new(grant_all(&store, &mut random));
-    let index = support::index(&store);
-    while index.step().unwrap() != anvay_index::Progress::Idle {}
-    drop(index);
-    let base = serve(Arc::clone(&store)).await;
+/// The tenant and scopes of every batch, divided among the clients.
+fn batches(random: &mut Random) -> Vec<Vec<(usize, Vec<usize>)>> {
     let mut work: Vec<Vec<(usize, Vec<usize>)>> = vec![Vec::new(); CLIENTS];
     for n in 0..BATCHES {
         let mut places = Vec::new();
@@ -147,6 +138,21 @@ async fn v02b_08_ten_thousand_batches_match_the_reference_policy() {
         }
         work[n % CLIENTS].push((random.below(TENANTS), places));
     }
+    work
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn v02b_08_ten_thousand_batches_match_the_reference_policy() {
+    // Beside the build, since the system folder for temporary files may be in memory.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let store = Arc::new(Store::open(dir.path(), Options::default()).unwrap());
+    let mut random = Random(SEED);
+    let reference = Arc::new(grant_all(&store, &mut random));
+    let index = support::index(&store);
+    while index.step().unwrap() != anvay_index::Progress::Idle {}
+    drop(index);
+    let base = serve(Arc::clone(&store)).await;
+    let work = batches(&mut random);
     let mut running = JoinSet::new();
     for work in work {
         let (store, base, reference) = (Arc::clone(&store), base.clone(), Arc::clone(&reference));
@@ -170,11 +176,11 @@ async fn v02b_08_ten_thousand_batches_match_the_reference_policy() {
             batches
         });
     }
-    let batches: Vec<Batch> = running.join_all().await.into_iter().flatten().collect();
-    write_metrics(dir.path(), &batches);
-    let entries: Vec<_> = batches.iter().flat_map(|batch| &batch.0).collect();
+    let done: Vec<Batch> = running.join_all().await.into_iter().flatten().collect();
+    write_metrics(dir.path(), &done);
+    let entries: Vec<_> = done.iter().flat_map(|batch| &batch.0).collect();
     let wrong = entries.iter().filter(|(want, got)| *got != Some(*want)).count();
-    assert_eq!((batches.len(), wrong), (BATCHES, 0));
+    assert_eq!((done.len(), wrong), (BATCHES, 0));
     // Guards against a workload that only tests one answer.
     let allowed = entries.iter().filter(|entry| entry.0).count();
     assert!(allowed > entries.len() / 5 && allowed < entries.len() * 4 / 5, "{allowed}");

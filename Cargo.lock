@@ -1708,7 +1708,9 @@ version = "0.0.1"
 dependencies = [
  "anvay-core",
  "anvay-index",
+ "anvay-recall",
  "anvay-storage",
+ "axum",
  "clap",
  "reqwest",
  "serde",

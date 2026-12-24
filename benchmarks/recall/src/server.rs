@@ -13,8 +13,8 @@ use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep, sleep_until};
 use uuid::Uuid;
 
-use crate::Result;
 use crate::data::{scope, tenant, token};
+use crate::{Result, provider};
 
 /// Far above any acceptable time. A server that hangs must fail the run.
 pub const HANG_TIMEOUT: Duration = Duration::from_secs(60);
@@ -26,13 +26,34 @@ pub struct Server {
     http: Client,
 }
 
+/// What one scope returned.
+pub struct Answer {
+    pub events: Vec<Value>,
+    pub semantic: String,
+}
+
+/// `None` for any answer but a complete one.
+fn answer(mut reply: Value) -> Option<Answer> {
+    let events = reply.pointer_mut("/layers/events").map(Value::take)?;
+    let semantic = reply.get("semantic")?.as_str()?.to_owned();
+    Some(Answer { events: serde_json::from_value(events).ok()?, semantic })
+}
+
 impl Server {
     pub fn start(program: &Path, dir: &Path) -> Result<Self> {
-        let child = Command::new(program)
-            .args(["serve", "--listen", "127.0.0.1:0", "--data-dir"])
-            .arg(dir)
-            .stdout(Stdio::piped())
-            .spawn()?;
+        Self::start_with(program, dir, None)
+    }
+
+    /// Also searches by meaning, if it is given the address of a provider.
+    pub fn start_with(program: &Path, dir: &Path, provider: Option<&str>) -> Result<Self> {
+        let mut command = Command::new(program);
+        command.args(["serve", "--listen", "127.0.0.1:0", "--data-dir"]).arg(dir);
+        if let Some(url) = provider {
+            let space = provider::space();
+            command.args(["--embedding-url", url, "--embedding-model", &space.model]);
+            command.args(["--embedding-dimension", &space.dimension.to_string()]);
+        }
+        let child = command.stdout(Stdio::piped()).spawn()?;
         let http = Client::builder().timeout(HANG_TIMEOUT).build()?;
         // Owned from here on, so any failure below also stops the process.
         let mut server = Self { child, base: String::new(), http };
@@ -68,14 +89,34 @@ impl Server {
 
     /// The events found, or `None` for any answer but a complete one.
     pub async fn recall(&self, workspace: usize, query: &str) -> Result<Option<Vec<Value>>> {
+        Ok(self.ask(workspace, query).await?.map(|answer| answer.events))
+    }
+
+    pub async fn ask(&self, workspace: usize, query: &str) -> Result<Option<Answer>> {
         let body = json!({ "scope": scope(workspace), "query": query });
         let response = self.post(workspace, "/v1/recall", &body).await?;
         if response.status() != 200 {
             return Ok(None);
         }
+        Ok(answer(response.json().await?))
+    }
+
+    /// One answer for each workspace, which must all be of one tenant.
+    pub async fn ask_batch(
+        &self, workspaces: &[usize], query: &str,
+    ) -> Result<Option<Vec<Answer>>> {
+        let scopes: Vec<String> = workspaces.iter().copied().map(scope).collect();
+        let body = json!({ "scopes": scopes, "query": query });
+        let first = workspaces.first().copied().ok_or("no workspace")?;
+        let response = self.post(first, "/v1/recall/batch", &body).await?;
+        if response.status() != 200 {
+            return Ok(None);
+        }
         let mut reply: Value = response.json().await?;
-        let events = reply.pointer_mut("/layers/events").map(Value::take);
-        Ok(events.and_then(|events| serde_json::from_value(events).ok()))
+        let results = reply.get_mut("results").and_then(Value::as_array_mut);
+        let answers: Option<Vec<Answer>> = results
+            .and_then(|results| results.iter_mut().map(|entry| answer(entry.take())).collect());
+        Ok(answers.filter(|answers| answers.len() == workspaces.len()))
     }
 
     pub async fn wait_searchable(&self) -> Result<()> {

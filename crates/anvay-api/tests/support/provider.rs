@@ -1,4 +1,5 @@
 //! An embedding provider for tests. Words for the same thing get the same vector.
+#![allow(dead_code)] // Each test file uses its own part of these helpers.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;

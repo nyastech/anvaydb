@@ -463,6 +463,97 @@ def check_recalls(workload: dict, runs: list, starts: list, metrics: dict) -> li
     })
 
 
+def check_batches(batches: list, metrics: dict) -> list[str]:
+    """Each batch holds the expected and given answer for every scope (null if
+    there was none), and the nanoseconds that its access checks took."""
+    for entries, time in batches:
+        if not 1 <= len(entries) <= 7 or not is_count(time):
+            return ["raw report holds an unusable batch"]
+        if any(type(expected) is not bool or type(given) not in (bool, type(None)) for expected, given in entries):
+            return ["raw report holds an unusable batch"]
+    mixed = sum(len({expected for expected, _ in entries}) == 2 for entries, _ in batches)
+    if not batches or 4 * mixed < len(batches):
+        return ["raw report holds too few batches with both allowed and denied scopes"]
+    return unlike(metrics, {
+        "batches": len(batches),
+        "policy_mismatches": sum(given is not expected for entries, _ in batches for expected, given in entries),
+        "batch_check_p95_ms": nearest_rank([time for _, time in batches], 95) / 1e6,
+    })
+
+
+def check_vectors(workload: dict, runs: list, metrics: dict) -> list[str]:
+    if problem := problem_in_runs(runs, ("run", "events", "dimension", "peak_rss_kib"), ()):
+        return [problem]
+    if sorted(run["run"] for run in runs) != list(range(workload["runs"])):
+        return ["raw report does not hold each run exactly once"]
+    groups = [group | {"run": run["run"]} for run in runs for group in run["groups"]]
+    if problem := problem_in_runs(groups, ("vectors", "queries", "mismatches"), ("search",)):
+        return [problem]
+    for run in runs:
+        if any(group["queries"] < workload["queries_per_group"] for group in run["groups"]):
+            return [f"run {run['run']} did not measure the workload"]
+        if [group["name"] for group in run["groups"]] != workload["selectivity"] or not run["peak_rss_kib"]:
+            return [f"run {run['run']} did not measure the workload"]
+        sizes = [group["vectors"] for group in run["groups"]]
+        # An even spread would make the largest group as easy as the others.
+        if sizes != sorted(sizes, reverse=True) or sizes[0] < 2 * run["events"] / workload["workspaces"]:
+            return [f"the groups of run {run['run']} do not differ in size"]
+    return unlike(metrics, {
+        "vector_runs": len(runs),
+        "vector_events": min(run["events"] for run in runs),
+        "vector_dimension": min(run["dimension"] for run in runs),
+        "exact_mismatches": sum(group["mismatches"] for group in groups),
+        "vector_query_p95_ms": statistics.median_low([run["groups"][0]["search"]["p95"] for run in runs]),
+        "vector_peak_rss_mib": max(run["peak_rss_kib"] for run in runs) / 1024,
+    })
+
+
+def check_hybrid(workload: dict, runs: list, quality: dict, metrics: dict) -> list[str]:
+    counts = ("run", "events", "recalls", "batches", "captures", "errors", "unauthorized", "results")
+    if problem := problem_in_runs(runs, counts, ("recall", "batch", "capture")):
+        return [problem]
+    if sorted(run["run"] for run in runs) != list(range(workload["runs"])):
+        return ["raw report does not hold each run exactly once"]
+    rates = [workload[f"{name}_per_second"] for name in ("recalls", "batches", "writes")]
+    times = {"recall": [], "batch": []}
+    for run in runs:
+        done = [run["recalls"], run["batches"], run["captures"]]
+        if run["events"] != workload["events"] or any(
+            count * rates[0] != done[0] * rate for count, rate in zip(done, rates, strict=True)
+        ):
+            return [f"run {run['run']} did not measure the workload"]
+        for name, count in (("recall", run["recalls"]), ("batch", run["batches"])):
+            each = run[f"{name}_ms"]
+            if len(each) != count or nearest_rank(each, 95) != run[name]["p95"]:
+                return [f"the {name} times of run {run['run']} do not support its summary"]
+            if min(each) < workload["provider_delay_ms"] and not run["errors"]:
+                return [f"a {name} of run {run['run']} cannot have waited for the provider"]
+            times[name] += each
+        if run["results"] < run["recalls"] + run["batches"]:
+            return [f"run {run['run']} found almost nothing"]
+    queries = quality["queries"]
+    kinds = {query["kind"] for query in queries}
+    if kinds != {"reference", "same_word", "other_word"} or not is_count(quality["lexical_changes"] + 1):
+        return ["raw report does not compare every kind of query"]
+    if any(not 0 <= query[name] <= 1 for query in queries for name in ("text", "hybrid", "meaningless")):
+        return ["raw report holds an unusable comparison"]
+    differences = [query["hybrid"] - query["text"] for query in queries]
+    error = statistics.stdev(differences) / math.sqrt(len(differences))
+    return unlike(metrics, {
+        "hybrid_runs": len(runs),
+        "hybrid_requests": sum(run["recalls"] for run in runs),
+        "hybrid_p95_ms": statistics.median_low([run["recall"]["p95"] for run in runs]),
+        "hybrid_p99_ms": max(nearest_rank(each, 99) for each in times.values()),
+        "batch_p95_ms": statistics.median_low([run["batch"]["p95"] for run in runs]),
+        "hybrid_errors": sum(run["errors"] for run in runs),
+        "unauthorized_results": sum(run["unauthorized"] for run in runs),
+        "capture_p95_ms": statistics.median_low([run["capture"]["p95"] for run in runs]),
+        "frozen_queries": len(queries),
+        "lexical_changes": quality["lexical_changes"],
+        "recall_at_10_difference_lower": statistics.fmean(differences) - 1.96 * error,
+    })
+
+
 def nearest_rank(values: list, percent: int) -> float:
     return sorted(values)[math.ceil(len(values) * percent / 100) - 1]
 
@@ -473,6 +564,7 @@ def check_raw(
     """metrics.json must be exactly what the raw reports say."""
     combined, results, installs, decisions, backlogs = {}, [], [], [], []
     index, visibility, recalls, starts = [], [], [], []
+    batches, vectors, hybrid, quality = [], [], [], None
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -488,12 +580,22 @@ def check_raw(
         visibility += report.get("visibility", [])
         recalls += report.get("recall", [])
         starts += report.get("container_starts", [])
+        batches += report.get("batch_decisions", [])
+        vectors += report.get("vectors", [])
+        hybrid += report.get("hybrid", [])
+        quality = report.get("quality", quality)
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
         return check_installs(workload, installs, metrics)
     if "decisions" in workload:
         return check_decisions(decisions, metrics)
+    if "batches" in workload:
+        return check_batches(batches, metrics)
+    if "queries_per_group" in workload:
+        return check_vectors(workload, vectors, metrics)
+    if "batches_per_second" in workload:
+        return check_hybrid(workload, hybrid, quality, metrics)
     if "backlog" in workload:
         return check_backlogs(workload, backlogs, metrics)
     if "profiles" in workload:

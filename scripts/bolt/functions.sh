@@ -137,11 +137,11 @@ measure() {
 # A short development run by default. Pass --full for the acceptance workload,
 # which counts only on an isolated runner. Name a benchmark to run only that one.
 bench() {
-    local which=(capture jobs index visibility recall) full=() name
-    case "${1:-}" in capture | jobs | index | visibility | recall) which=("$1") && shift ;; esac
+    local which=(capture jobs index visibility recall vectors hybrid) full=() name
+    case "${1:-}" in capture | jobs | index | visibility | recall | vectors | hybrid) which=("$1") && shift ;; esac
     if [ "${1:-}" = --full ]; then full=(--full) && shift; fi
     if [ "$#" -gt 0 ]; then
-        echo "[ERROR] usage: [BASELINE=<commit>] ./bolt bench [capture|jobs|index|visibility|recall] [--full]" >&2
+        echo "[ERROR] usage: [BASELINE=<commit>] ./bolt bench [capture|jobs|index|visibility|recall|vectors|hybrid] [--full]" >&2
         return 2
     fi
     for name in "${which[@]}"; do "bench_${name}" ${full[@]+"${full[@]}"}; done
@@ -159,6 +159,8 @@ bench_jobs() {
 bench_index() { bench_search index target/v05a-metrics.json "$@"; }
 bench_visibility() { bench_search visibility target/v03b-metrics.json "$@"; }
 bench_recall() { bench_search recall target/v09a-metrics.json "$@"; }
+bench_vectors() { bench_search vectors target/v06a-metrics.json "$@"; }
+bench_hybrid() { bench_search hybrid target/v09b-metrics.json "$@"; }
 
 bench_search() {
     local digest name="$1" report="$2"

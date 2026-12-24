@@ -38,7 +38,7 @@ enum Done {
 }
 
 /// How many results there are, and how many of them the caller may not see.
-fn judge(events: &[Value], workspace: usize) -> (usize, usize) {
+pub fn judge(events: &[Value], workspace: usize) -> (usize, usize) {
     let (scope, marker) = (data::scope(workspace), data::marker(workspace));
     let own = |event: &&Value| {
         event.get("scope").and_then(Value::as_str) == Some(&scope)

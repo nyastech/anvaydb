@@ -7,11 +7,11 @@
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use anvay_core::{Content, ScopePath, Timestamp};
 use anvay_index::{Progress, TextIndex};
-use anvay_storage::Store;
+use anvay_storage::{Identity, Store};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -23,8 +23,9 @@ const EVENTS: usize = 10_000;
 const QUERIES: usize = 2_000;
 const TOPICS: usize = 400;
 const FORMS: usize = 3;
+const FROZEN: &str = include_str!("../frozen/text-search.jsonl");
 /// How many results count.
-const TOP: usize = 10;
+pub const TOP: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,7 +51,7 @@ pub struct Query {
     pub found: Vec<usize>,
 }
 
-struct Event {
+pub struct Event {
     workspace: usize,
     /// Each topic with the form of its word in the text.
     topics: Vec<(usize, usize)>,
@@ -99,21 +100,47 @@ fn query(random: &mut Random, events: &[Event], kind: Kind) -> Result<Query> {
     Ok(Query { kind, workspace: event.workspace, text, relevant, found: Vec::new() })
 }
 
+/// The topic that a word names, if any.
+pub fn topic(word: &str) -> Option<usize> {
+    static TOPIC_WORDS: LazyLock<HashMap<String, usize>> = LazyLock::new(|| {
+        let forms = |topic| (0..FORMS).map(move |form| (topic_word(topic, form), topic));
+        (0..TOPICS).flat_map(forms).collect()
+    });
+    TOPIC_WORDS.get(word).copied()
+}
+
+/// The events, and the frozen queries with what text search found for them.
+pub fn events_and_queries() -> Result<(Vec<Event>, Vec<Query>)> {
+    let queries =
+        FROZEN.lines().map(serde_json::from_str).collect::<std::result::Result<_, _>>()?;
+    Ok((events(&mut Random::new(SEED)), queries))
+}
+
+/// Stores the events in order, and returns the workspace, ID and text of each.
+pub fn capture_all(
+    store: &Store, callers: &[Identity], events: &[Event],
+) -> Result<Vec<(usize, Uuid, String)>> {
+    let mut stored = Vec::with_capacity(events.len());
+    for (number, event) in events.iter().enumerate() {
+        let content = Content::Text { text: event.text.clone() };
+        // Every event has its own second, which settles ties.
+        let request = data::request(content, event.workspace, i64::try_from(number)?)?;
+        let caller = data::caller(callers, event.workspace)?;
+        let captured = store.capture(caller, &request, || Timestamp::from_micros(0))?;
+        stored.push((event.workspace, captured.event_id, event.text.clone()));
+    }
+    Ok(stored)
+}
+
 /// Captures the events into a new store and answers every query by text search.
 pub fn build(dir: &Path) -> Result<Vec<Query>> {
     let mut random = Random::new(SEED);
     let events = events(&mut random);
     let (store, callers) = data::store(dir)?;
     let store: Arc<Store> = Arc::new(store);
-    let mut numbers = HashMap::<Uuid, usize>::new();
-    for (number, event) in events.iter().enumerate() {
-        let content = Content::Text { text: event.text.clone() };
-        // Every event has its own second, which settles ties.
-        let request = data::request(content, event.workspace, i64::try_from(number)?)?;
-        let caller = data::caller(&callers, event.workspace)?;
-        let captured = store.capture(caller, &request, || Timestamp::from_micros(0))?;
-        numbers.insert(captured.event_id, number);
-    }
+    let stored = capture_all(&store, &callers, &events)?;
+    let numbers: HashMap<Uuid, usize> =
+        stored.iter().enumerate().map(|(number, (_, id, _))| (*id, number)).collect();
     let index = TextIndex::open(Arc::clone(&store), dir);
     while index.step()? != Progress::Idle {}
     let kinds = KINDS.iter().cycle().take(QUERIES);
@@ -129,6 +156,13 @@ pub fn build(dir: &Path) -> Result<Vec<Query>> {
     queries.collect()
 }
 
+/// The share of the wanted events among the first [`TOP`] results.
+#[allow(clippy::cast_precision_loss)]
+pub fn recall(relevant: &[usize], found: &[usize]) -> f64 {
+    let hits = found.iter().take(TOP).filter(|number| relevant.contains(number)).count();
+    hits as f64 / relevant.len().clamp(1, TOP) as f64
+}
+
 /// One query per line, so that a change shows which one it affects.
 pub fn write(queries: &[Query], mut out: impl Write) -> Result<()> {
     for query in queries {
@@ -142,8 +176,6 @@ pub fn write(queries: &[Query], mut out: impl Write) -> Result<()> {
 mod tests {
     use super::*;
 
-    const FROZEN: &str = include_str!("../frozen/text-search.jsonl");
-
     #[test]
     fn v09b_11_text_search_still_gives_the_frozen_results() {
         let frozen: Vec<Query> =
@@ -153,5 +185,15 @@ mod tests {
         for (now, then) in build(dir.path()).unwrap().iter().zip(&frozen) {
             assert_eq!(now, then);
         }
+    }
+
+    #[test]
+    fn recall_counts_wanted_events_among_the_first_ten() {
+        let eq = |left: f64, right: f64| assert!((left - right).abs() < 1e-9, "{left} {right}");
+        eq(recall(&[1], &[3, 1]), 1.0);
+        eq(recall(&[1, 2], &[2]), 0.5);
+        let many: Vec<usize> = (0..20).collect();
+        eq(recall(&many, &many), 1.0);
+        eq(recall(&[10], &many), 0.0);
     }
 }
