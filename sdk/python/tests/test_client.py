@@ -57,6 +57,33 @@ class RealServer(unittest.TestCase):
     def capture(self, key, **content):
         return self.client.capture(SCOPE, observed_at=OBSERVED, idempotency_key=key, **content)
 
+    def test_batches(self):
+        first = self.capture("sdk-batch", text="Rejected quagga")
+        self.client.wait_until_indexed(first.event_id)
+        packs = self.client.recall_batch([SCOPE, "org:demo/ws:unknown"], "quagga")
+        self.assertEqual(list(packs), [SCOPE, "org:demo/ws:unknown"])
+        self.assertIsNone(packs["org:demo/ws:unknown"])
+        self.assertEqual([event.id for event in packs[SCOPE].events], [first.event_id])
+        self.assertEqual(packs[SCOPE].semantic, "off")
+        with self.assertRaises(anvaydb.AccessDenied):
+            self.client.recall_batch(["org:demo/ws:unknown"], "quagga")
+        for wrong in ([], [SCOPE, SCOPE], [f"org:demo/ws:{n}" for n in range(8)]):
+            with self.assertRaises(anvaydb.InvalidRequest):
+                self.client.recall_batch(wrong, "quagga")
+
+    def test_missing_vectors_can_be_told_apart(self):
+        for semantic in ("ok", "partial", "unavailable"):
+            pack = {"layers": {}, "index": {"up_to_date": True}, "semantic": semantic}
+            entry = pack | {"scope": SCOPE, "status": "ok"}
+            with stand_in(reply(200, pack)) as base:
+                self.assertEqual(Client(base, "token").recall(SCOPE, "x").semantic, semantic)
+            with stand_in(reply(200, {"results": [entry]})) as base:
+                packs = Client(base, "token").recall_batch([SCOPE], "x")
+                self.assertEqual(packs[SCOPE].semantic, semantic)
+        with stand_in(reply(503, {"error_code": "SERVER_BUSY", "message": "m", "details": {}})) as base:
+            with self.assertRaises(anvaydb.Unavailable):
+                Client(base, "token").recall_batch([SCOPE], "x")
+
     def test_capture_and_recall(self):
         self.assertTrue(self.client.ready())
         first = self.capture("sdk-1", text="Rejected zephyr: directory listing", labels=["review"])
@@ -148,7 +175,7 @@ class StandIns(unittest.TestCase):
             Client(base, "token").capture(SCOPE, text="a" * 20_000_000)
 
     def test_an_unsupported_kind_of_address_is_passed_over(self):
-        body = {"layers": {}, "index": {"up_to_date": True}}
+        body = {"layers": {}, "index": {"up_to_date": True}, "semantic": "off"}
         with stand_in(reply(200, body)) as base:
             good = ("127.0.0.1", int(base.rsplit(":", 1)[1]))
             found = [(255, socket.SOCK_STREAM, 0, "", good), (socket.AF_INET, socket.SOCK_STREAM, 6, "", good)]

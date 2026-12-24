@@ -47,6 +47,9 @@ class Pack:
     events: tuple[Event, ...]
     #: False if the scope has events that the search could not see yet.
     up_to_date: bool
+    #: How far the search by meaning went: "ok", "partial" if some events have no
+    #: vector, "unavailable" if only words counted this time, or "off".
+    semantic: str
     #: Every requested layer as the server sent it.
     layers: Mapping[str, list[Any]] = field(repr=False)
 
@@ -64,6 +67,25 @@ def _event(item: Mapping[str, Any]) -> Event:
         recorded_at=item["recorded_at"],
         labels=tuple(context["labels"]),
     )
+
+
+def _pack(found: Mapping[str, Any]) -> Pack:
+    layers = found["layers"]
+    return Pack(
+        events=tuple(_event(item) for item in layers.get("events", [])),
+        up_to_date=found["index"]["up_to_date"],
+        semantic=found["semantic"],
+        layers=layers,
+    )
+
+
+def _budgets(limits: Mapping[str, int] | None, max_text_bytes: int | None) -> dict[str, Any]:
+    budgets: dict[str, Any] = {}
+    if limits is not None:
+        budgets["per_layer_limits"] = dict(limits)
+    if max_text_bytes is not None:
+        budgets["max_text_bytes"] = max_text_bytes
+    return budgets
 
 
 def _time(value: str | datetime | None) -> str:
@@ -204,20 +226,32 @@ class Client:
         max_text_bytes: int | None = None,
         timeout: float | None = None,
     ) -> Pack:
-        """Finds events of exactly this scope that match any word of ``query``."""
-        budgets: dict[str, Any] = {}
-        if limits is not None:
-            budgets["per_layer_limits"] = dict(limits)
-        if max_text_bytes is not None:
-            budgets["max_text_bytes"] = max_text_bytes
+        """Finds events of exactly this scope that have any word of ``query`` or,
+        if the server has an embedding provider, a similar meaning."""
+        budgets = _budgets(limits, max_text_bytes)
         body = {"scope": scope, "query": query, "include": list(include), "budgets": budgets}
-        found = self._send("POST", "/v1/recall", body, timeout=timeout)
-        layers = found["layers"]
-        return Pack(
-            events=tuple(_event(item) for item in layers.get("events", [])),
-            up_to_date=found["index"]["up_to_date"],
-            layers=layers,
-        )
+        return _pack(self._send("POST", "/v1/recall", body, timeout=timeout))
+
+    def recall_batch(
+        self,
+        scopes: Iterable[str],
+        query: str,
+        *,
+        include: Iterable[str] = LAYERS,
+        limits: Mapping[str, int] | None = None,
+        max_text_bytes: int | None = None,
+        timeout: float | None = None,
+    ) -> dict[str, Pack | None]:
+        """Asks 1 to 7 scopes the same question. A scope that the caller may not
+        recall, or that does not exist, is ``None``. If all are, this raises
+        ``AccessDenied``. The text budget is divided equally."""
+        budgets = _budgets(limits, max_text_bytes)
+        body = {"scopes": list(scopes), "query": query, "include": list(include), "budgets": budgets}
+        found = self._send("POST", "/v1/recall/batch", body, timeout=timeout)
+        return {
+            entry["scope"]: _pack(entry) if entry["status"] == "ok" else None
+            for entry in found["results"]
+        }
 
     def event(self, event_id: str, *, timeout: float | None = None) -> dict[str, Any]:
         """The complete event, with its content as it was captured."""

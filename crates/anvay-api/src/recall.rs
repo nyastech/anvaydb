@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anvay_core::{Action, ScopePath};
-use anvay_recall::{Meaning, Pack, Question, Recall, RecallError};
+use anvay_recall::{Meaning, Packs, Question};
 use anvay_storage::{Identity, StoreError, UnitVector};
 use anvay_worker::now;
 use axum::extract::{Request, State};
@@ -32,8 +32,6 @@ const SLOT_TIMEOUT: Duration = Duration::from_secs(5);
 /// After this, a recall goes on without the query's meaning.
 const EMBEDDING_TIMEOUT: Duration = Duration::from_millis(800);
 
-type Packs = Vec<(ScopePath, Option<Pack>)>;
-
 /// The vector of a query, or why there is none.
 enum Embedded {
     Off,
@@ -49,14 +47,6 @@ async fn embed(state: &AppState, ask: &Ask) -> Embedded {
             tracing::warn!(%error, "a recall goes on without the meaning of its query");
             Embedded::Failed
         }
-    }
-}
-
-/// `None` stands for a scope that the caller may not recall.
-fn permitted<T>(result: Result<T, RecallError>) -> Result<Option<T>, RecallError> {
-    match result {
-        Err(RecallError::Store(StoreError::Denied)) => Ok(None),
-        other => other.map(Some),
     }
 }
 
@@ -83,26 +73,6 @@ async fn check(
     }
 }
 
-/// Every scope gets an equal share of the text budget, whether it uses it or not.
-fn search(
-    recall: &Recall, identity: &Identity, scopes: Vec<(ScopePath, bool)>, ask: &Ask,
-    meaning: Meaning<'_>,
-) -> Result<Packs, RecallError> {
-    let share = ask.budgets.max_text_bytes / scopes.len().max(1);
-    let question = Question { text: &ask.query, meaning, limit: ask.events() };
-    let mut packs = Vec::with_capacity(scopes.len());
-    for (scope, allowed) in scopes {
-        let pack = if allowed {
-            let found = recall.search(identity, &scope, &question, now);
-            permitted(found.and_then(|found| recall.deliver(identity, found, share, now)))?
-        } else {
-            None
-        };
-        packs.push((scope, pack));
-    }
-    Ok(packs)
-}
-
 async fn answer(
     state: AppState, identity: Identity, scopes: Vec<ScopePath>, ask: Ask,
     render: impl FnOnce(Packs, &Ask) -> Result<Vec<u8>, ApiError> + Send + 'static,
@@ -126,7 +96,9 @@ async fn answer(
             (Embedded::Failed, _) => Meaning::Unavailable,
             _ => Meaning::Off,
         };
-        render(search(&state.recall, &identity, scopes, &ask, meaning)?, &ask)
+        let question = Question { text: &ask.query, meaning, limit: ask.events() };
+        let budget = ask.budgets.max_text_bytes;
+        render(state.recall.each(&identity, scopes, &question, budget, now)?, &ask)
     })
     .await
     .map_err(|_| ApiError::unavailable())??;

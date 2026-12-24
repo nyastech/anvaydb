@@ -9,7 +9,7 @@ use std::process::Command;
 use support::{SCOPE, Server, TOKEN};
 
 #[test]
-fn v09a_12_the_python_sdk_tells_results_and_errors_apart() {
+fn v09a_12_and_v09b_10_the_python_sdk_tells_results_and_errors_apart() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::start(dir.path());
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sdk/python");
@@ -22,5 +22,5 @@ fn v09a_12_the_python_sdk_tells_results_and_errors_apart() {
         .unwrap();
     let report = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{report}");
-    assert!(report.contains("Ran 11 tests") && !report.contains("skipped"), "{report}");
+    assert!(report.contains("Ran 13 tests") && !report.contains("skipped"), "{report}");
 }

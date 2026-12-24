@@ -91,6 +91,16 @@ pub struct Pack {
     pub semantic: Semantic,
 }
 
+/// What each scope returned, or nothing if the caller may not recall it.
+pub type Packs = Vec<(ScopePath, Option<Pack>)>;
+
+fn permitted<T>(result: Result<T, RecallError>) -> Result<Option<T>, RecallError> {
+    match result {
+        Err(RecallError::Store(StoreError::Denied)) => Ok(None),
+        other => other.map(Some),
+    }
+}
+
 /// Answers recalls from one store and its index.
 #[derive(Clone)]
 pub struct Recall {
@@ -171,6 +181,30 @@ impl Recall {
         }
         let partial = behind || nearest.skipped;
         Ok((near, if partial { Semantic::Partial } else { Semantic::Complete }))
+    }
+
+    /// Asks several scopes the same question. Each comes with whether it was
+    /// permitted so far, and is denied if that ends before its delivery. Every
+    /// scope gets an equal share of the text budget, whether it uses it or not.
+    ///
+    /// # Errors
+    /// Fails if any scope cannot be searched, but not if it is denied.
+    pub fn each(
+        &self, identity: &Identity, scopes: Vec<(ScopePath, bool)>, question: &Question<'_>,
+        text_budget: usize, clock: impl Fn() -> Timestamp,
+    ) -> Result<Packs, RecallError> {
+        let share = text_budget / scopes.len().max(1);
+        let mut packs = Vec::with_capacity(scopes.len());
+        for (scope, allowed) in scopes {
+            let pack = if allowed {
+                let found = self.search(identity, &scope, question, &clock);
+                permitted(found.and_then(|found| self.deliver(identity, found, share, &clock)))?
+            } else {
+                None
+            };
+            packs.push((scope, pack));
+        }
+        Ok(packs)
     }
 
     /// Reads the candidates from the store and checks access again. Their texts
