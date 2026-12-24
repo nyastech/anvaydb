@@ -255,12 +255,12 @@ fn v01a_05_newer_format_is_refused_without_touching_files() {
     let dir = tempfile::tempdir().unwrap();
     drop(open(dir.path()));
     let path = dir.path().join("FORMAT");
-    let text = fs::read_to_string(&path).unwrap().replace("\"version\":1", "\"version\":99");
+    let text = fs::read_to_string(&path).unwrap().replace("\"version\":2", "\"version\":99");
     fs::write(&path, text).unwrap();
     fs::remove_file(dir.path().join("LOCK")).unwrap();
     let before = snapshot(dir.path());
     let result = Store::open(dir.path(), Options::default());
-    assert!(matches!(result, Err(StoreError::UnsupportedFormat { found: 99, supported: 1 })));
+    assert!(matches!(result, Err(StoreError::UnsupportedFormat { found: 99, supported: 2 })));
     assert_eq!(before, snapshot(dir.path()));
 }
 

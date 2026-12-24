@@ -45,6 +45,7 @@ fn grant_key(tenant: Uuid, principal: &Principal, scope: &ScopePath, action: Act
         Action::Capture => 1,
         Action::Lookup => 2,
         Action::Recall => 3,
+        Action::Operate => 4,
     };
     Key::tenant(Kind::Grant, tenant)
         .text(principal.as_str())

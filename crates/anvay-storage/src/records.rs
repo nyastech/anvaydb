@@ -1,6 +1,9 @@
-use anvay_core::{CaptureRequest, Fingerprint, Principal, ScopePath, Timestamp};
+use anvay_core::{
+    CaptureRequest, Fingerprint, JobError, Modality, Principal, ScopePath, Timestamp,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use uuid::Uuid;
 
 use crate::StoreError;
@@ -31,6 +34,26 @@ pub struct Event {
     pub request: CaptureRequest,
 }
 
+/// An event whose content is still JSON text. Decoded, a large event can take
+/// over 30 times its stored size, which is wasted on a reader who gets text.
+#[derive(Debug, Deserialize)]
+pub struct EventText {
+    pub event_id: Uuid,
+    pub recorded_at: Timestamp,
+    pub actor: Principal,
+    pub request: RequestText,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RequestText {
+    pub scope: ScopePath,
+    pub modality: Modality,
+    /// Has the same form as [`anvay_core::Content`].
+    pub content: Box<RawValue>,
+    pub observed_at: Timestamp,
+    pub labels: Vec<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct EventLocation {
     pub scope: ScopePath,
@@ -52,18 +75,41 @@ pub struct Credential {
     pub revoked: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum JobState {
-    Pending,
+    /// Waiting to be claimed, from `due` onward.
+    Pending { due: Timestamp },
+    /// Held by one worker until `expires_at`.
+    Leased { worker: Uuid, expires_at: Timestamp },
+    /// The event's one result, kept here so that there cannot be two.
+    Done { at: Timestamp, result: Fingerprint },
+    /// Not tried again unless an operator replays it.
+    Failed { at: Timestamp },
+    /// The event was removed before its job finished.
+    Cancelled,
 }
 
-#[derive(Serialize, Deserialize)]
+/// One event's background work. It is kept after the work ends.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Job {
-    pub event_id: Uuid,
     pub state: JobState,
+    /// Rises with every claim, so an earlier claim can be told apart.
     pub generation: u64,
+    /// Claims since the job was created or replayed.
     pub attempts: u32,
+    /// The event sequence and pipeline version of the latest claim.
+    pub revision: u64,
+    pub pipeline: u32,
+    pub queued_at: Timestamp,
+    pub error: Option<JobError>,
+}
+
+/// Holds what the queue's statistics need, so they read no other records.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub struct QueueEntry {
+    pub queued_at: Timestamp,
+    pub leased: bool,
 }
 
 #[derive(Serialize, Deserialize)]

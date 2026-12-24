@@ -12,6 +12,7 @@ pub const FAMILIES: [&str; 5] = [META, ACCESS, EVENTS, JOBS, CHANGES];
 
 pub const STORE_ID: &[u8] = b"store_id";
 pub const CONTROL_SEQUENCE: &[u8] = b"control_sequence";
+pub const PIPELINE: &[u8] = b"pipeline";
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -25,6 +26,9 @@ pub enum Kind {
     Receipt = 7,
     Job = 8,
     Change = 9,
+    /// Work that is left, ordered by when it is due.
+    Queue = 10,
+    FailedJob = 11,
 }
 
 pub struct Key(Vec<u8>);

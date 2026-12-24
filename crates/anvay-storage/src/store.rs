@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use crate::format::{DataDir, Format, create_private};
 use crate::keys::{CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, Key, Kind, META, STORE_ID};
+use crate::queue::QueueIndex;
 use crate::records::{decode, encode};
 use crate::wal::LiveLog;
 use crate::{StoreError, wal};
@@ -60,10 +61,11 @@ impl Files {
 
 pub struct Store {
     // Dropped in this order: the database closes before the lock is released.
-    db: DB,
+    pub(crate) db: DB,
     files: Mutex<Files>,
     id: Uuid,
     coordinator: Mutex<()>,
+    pub(crate) queue: Mutex<QueueIndex>,
     writable: AtomicBool,
     fault: Option<FaultHook>,
 }
@@ -135,14 +137,17 @@ impl Store {
             }
         }
         directory.mark_initialized()?;
-        Ok(Self {
+        let store = Self {
             db,
             files: Mutex::new(Files { directory, log }),
             id: format.store_id,
             coordinator: Mutex::new(()),
+            queue: Mutex::default(),
             writable: AtomicBool::new(true),
             fault: options.fault,
-        })
+        };
+        store.load_queue()?;
+        Ok(store)
     }
 
     #[must_use]
@@ -218,7 +223,7 @@ impl Store {
         self.fault.as_ref().map_or(Ok(()), |hook| hook(point))
     }
 
-    fn family(&self, name: &str) -> Result<&ColumnFamily, StoreError> {
+    pub(crate) fn family(&self, name: &str) -> Result<&ColumnFamily, StoreError> {
         family(&self.db, name)
     }
 
@@ -244,6 +249,13 @@ impl Store {
         &self, batch: &mut WriteBatch, family: &str, key: &[u8], record: &T,
     ) -> Result<(), StoreError> {
         batch.put_cf(self.family(family)?, key, encode(record)?);
+        Ok(())
+    }
+
+    pub(crate) fn delete(
+        &self, batch: &mut WriteBatch, family: &str, key: &[u8],
+    ) -> Result<(), StoreError> {
+        batch.delete_cf(self.family(family)?, key);
         Ok(())
     }
 

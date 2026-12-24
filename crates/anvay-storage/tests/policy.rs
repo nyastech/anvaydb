@@ -20,7 +20,7 @@ const TENANTS: usize = 8;
 const SCOPES: usize = 64;
 const PRINCIPALS: usize = 32;
 const GRANTS_PER_TENANT: usize = 400;
-const ACTIONS: [Action; 3] = [Action::Capture, Action::Lookup, Action::Recall];
+const ACTIONS: [Action; 4] = [Action::Capture, Action::Lookup, Action::Recall, Action::Operate];
 
 /// `SplitMix64`: small, seeded and stable across platforms.
 struct Random(u64);

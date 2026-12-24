@@ -131,10 +131,10 @@ pub fn assert_hidden(errors: &[Value], private: &[String]) {
     }
 }
 
-pub async fn serve(store: Store) -> String {
+pub async fn serve(store: impl Into<Arc<Store>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let app = anvay_api::router(Arc::new(store));
+    let app = anvay_api::router(store.into());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     base
 }

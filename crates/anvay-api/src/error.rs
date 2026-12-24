@@ -82,6 +82,9 @@ impl From<StoreError> for ApiError {
             StoreError::KeyTaken => {
                 Self::new(StatusCode::CONFLICT, "IDEMPOTENCY_KEY_TAKEN", error.to_string())
             }
+            StoreError::JobNotFailed => {
+                Self::new(StatusCode::CONFLICT, "JOB_NOT_FAILED", error.to_string())
+            }
             other => {
                 tracing::error!(error = ?other, "storage call failed");
                 Self::unavailable()

@@ -9,6 +9,8 @@ pub enum Action {
     Capture,
     Lookup,
     Recall,
+    /// See and replay failed background work.
+    Operate,
 }
 
 /// Permission for one principal to do one thing in exactly one scope.
