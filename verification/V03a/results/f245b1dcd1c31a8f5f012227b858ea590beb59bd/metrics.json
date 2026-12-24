@@ -1,0 +1,8 @@
+{
+  "metrics": {
+    "reference_p95_ms": 5.714472,
+    "reference_requests": 10000,
+    "runs": 5,
+    "sweep_measurements": 35
+  }
+}
