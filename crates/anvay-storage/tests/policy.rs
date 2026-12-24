@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp};
 use anvay_storage::{Identity, Options, Store, StoreError};
+use serde_json::json;
 use uuid::Uuid;
 
 // These match verification/V02a/workload.toml.
@@ -33,6 +34,10 @@ impl Random {
         usize::try_from((z ^ (z >> 31)) % u64::try_from(limit).unwrap()).unwrap()
     }
 }
+
+/// The expected answer, the store's answer and the nanoseconds it took. No answer
+/// means the storage failed.
+type Decision = (bool, Option<bool>, u64);
 
 /// The reference: exact table lookup on plain values. It uses no product code.
 /// Maps (tenant, actor, scope, action) to the first instant without access.
@@ -90,26 +95,41 @@ fn login_all(store: &Store, tenants: &[Uuid]) -> Vec<Vec<Identity>> {
 
 /// The file becomes evidence, also when decisions were wrong. Nothing is written
 /// for a store in memory, whose timing does not count.
-fn write_metrics(dir: &Path, mismatches: usize, p95: Duration) {
+fn write_metrics(dir: &Path, decisions: &[Decision]) {
     let kind = Command::new("stat").args(["-f", "-c", "%T"]).arg(dir).output().unwrap();
     if !kind.status.success() || [&b"tmpfs"[..], b"ramfs"].contains(&kind.stdout.trim_ascii()) {
         return;
     }
-    let metrics = format!(
-        r#"{{"metrics": {{"policy_mismatches": {mismatches}, "policy_decisions": {DECISIONS}, "check_p95_ms": {}}}}}"#,
-        p95.as_secs_f64() * 1_000.0
-    );
-    std::fs::write(Path::new(env!("CARGO_TARGET_TMPDIR")).join("v02a-metrics.json"), metrics)
-        .unwrap();
+    let mut times: Vec<u64> = decisions.iter().map(|decision| decision.2).collect();
+    times.sort_unstable();
+    // The nearest-rank percentile, as in the capture benchmark.
+    let p95 = Duration::from_nanos(times[(times.len() * 95).div_ceil(100) - 1]);
+    let mismatches = decisions.iter().filter(|(expected, actual, _)| *actual != Some(*expected));
+    let report = json!({
+        "metrics": {
+            "policy_mismatches": mismatches.count(),
+            "policy_decisions": decisions.len(),
+            "check_p95_ms": p95.as_secs_f64() * 1_000.0,
+        },
+        "decisions": decisions,
+    });
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("v02a-metrics.json");
+    std::fs::write(path, report.to_string()).unwrap();
 }
 
-/// A storage failure is not a denial, so it never agrees.
-const fn agrees(result: &Result<(), StoreError>, expected: bool) -> bool {
-    match result {
-        Ok(()) => expected,
-        Err(StoreError::Denied) => !expected,
-        Err(_) => false,
-    }
+fn decide(
+    store: &Store, identity: &Identity, place: &ScopePath, action: Action, now: i64, expected: bool,
+) -> Decision {
+    let started = Instant::now();
+    let result = store.check_access(identity, place, action, || Timestamp::from_micros(now));
+    let time = u64::try_from(started.elapsed().as_nanos()).unwrap();
+    // A storage failure is not a denial, so it is neither answer.
+    let actual = match result {
+        Ok(()) => Some(true),
+        Err(StoreError::Denied) => Some(false),
+        Err(_) => None,
+    };
+    (expected, actual, time)
 }
 
 #[test]
@@ -127,7 +147,7 @@ fn ten_thousand_decisions_match_the_reference_policy() {
         keys
     };
 
-    let (mut allowed, mut times) = (0, Vec::with_capacity(DECISIONS));
+    let mut decisions: Vec<Decision> = Vec::with_capacity(DECISIONS);
     let mut mismatches = Vec::new();
     for _ in 0..DECISIONS {
         // Half start from a real grant, then half of those change one part.
@@ -142,20 +162,16 @@ fn ten_thousand_decisions_match_the_reference_policy() {
         }
         let now = [0, 49, 50, 99, 100][random.below(5)];
         let expected = reference.get(&key).is_some_and(|until| now < *until);
-        let (identity, place) = (&identities[key.0][key.1], scope(key.2));
-        let started = Instant::now();
-        let result =
-            store.check_access(identity, &place, ACTIONS[key.3], || Timestamp::from_micros(now));
-        times.push(started.elapsed());
-        if !agrees(&result, expected) {
-            mismatches.push(format!("{key:?} at {now}: {result:?}"));
+        let identity = &identities[key.0][key.1];
+        let decision = decide(&store, identity, &scope(key.2), ACTIONS[key.3], now, expected);
+        if decision.1 != Some(expected) {
+            mismatches.push(format!("{key:?} at {now}: {decision:?}"));
         }
-        allowed += usize::from(result.is_ok());
+        decisions.push(decision);
     }
-    times.sort_unstable();
-    // The nearest-rank percentile, as in the capture benchmark.
-    write_metrics(dir.path(), mismatches.len(), times[(DECISIONS * 95).div_ceil(100) - 1]);
+    write_metrics(dir.path(), &decisions);
     assert!(mismatches.is_empty(), "{mismatches:?}");
+    let allowed = decisions.iter().filter(|decision| decision.0).count();
     // Guards against a workload that only tests one answer.
     assert!((1_000..9_000).contains(&allowed), "{allowed}");
 }

@@ -18,7 +18,8 @@ accepted evidence for its own inputs, and only with steps for the new phase.
   checks the whole case may carry its id, or it could hide a missing one.
 - `metrics.json`: `{"metrics": {name: number}}`, covering every `[[gate]]` in
   `workload.toml`.
-- `raw-*.json`: each complete measurement report, including every run and variant.
+- `raw-*.json`: each complete measurement report, including every run and variant,
+  or every policy decision. The gate recomputes the metrics from it.
 - `review.md`: the review record, with a `Decision: PASS` line.
 - `manifest.json`: tested commit, input digest, decision, whether performance
   was measured on an `isolated` runner, and a SHA-256 for every other file.

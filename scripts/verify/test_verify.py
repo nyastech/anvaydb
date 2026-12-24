@@ -42,6 +42,7 @@ class GateTest(unittest.TestCase):
         self.write("verification/steps.toml", STEPS.format(1))
         self.write("verification/V1/cases.md", "| V1-01 |\n| V1-02 |\n")
         self.write("verification/V1/workload.toml", '[[gate]]\nmetric = "p95_ms"\nmax = 10\n')
+        self.write("verification/V1/acceptance.md", "Fast enough.\n")
         self.write(".github/sensitive-paths", "# comment\nscripts/*\n")
         self.base = self.commit()
 
@@ -160,6 +161,37 @@ class GateTest(unittest.TestCase):
                 broken = self.sweep()
                 broken[3][name] = value
                 self.assertTrue(verify.check_sweep(SWEEP, broken, metrics), (name, value))
+
+    def test_a_step_needs_acceptance_criteria(self):
+        path = Path("verification/V1/acceptance.md")
+        for damage in (lambda: path.write_text("\n"), path.unlink):
+            self.git("reset", "-q", "--hard", self.base)
+            damage()
+            self.commit()
+            self.add_evidence()
+            self.assertIn("acceptance", verify.check_evidence("HEAD")[0])
+
+    def test_policy_metrics_must_follow_from_the_raw_decisions(self):
+        # Allowed and denied in turn, taking 1 to 100 microseconds.
+        raw = [[index % 2 == 0, index % 2 == 0, (index + 1) * 1_000] for index in range(100)]
+        summary = {"policy_decisions": 100, "policy_mismatches": 0, "check_p95_ms": 0.095}
+
+        def check(decisions, **changes):
+            reports = {"metrics": summary | changes, "decisions": decisions}
+            with unittest.mock.patch.object(verify, "show", return_value=json.dumps(reports)):
+                workload = {"decisions": 100}
+                return verify.check_raw("HEAD", "x", ["raw-x.json"], workload, summary | changes, None)
+
+        self.assertEqual(check(raw), [])
+        for name, value in (("policy_decisions", 101), ("policy_mismatches", 1), ("check_p95_ms", 0.094)):
+            self.assertIn("do not match", check(raw, **{name: value})[0], name)
+        for answer in (False, None):
+            self.assertIn("do not match", check([[True, answer, 1_000], *raw[1:]])[0])
+            self.assertEqual(check([[True, answer, 1_000], *raw[1:]], policy_mismatches=1), [])
+        self.assertIn("both", check([])[0])
+        self.assertIn("both", check([[True, True, 1]] * 100)[0])
+        for unusable in ([True, True, 0], [True, True, 1.5], [1, True, 1], [True, 1, 1]):
+            self.assertIn("unusable", check([unusable, *raw[1:]])[0], unusable)
 
     def test_a_report_of_a_failed_run_cannot_pass(self):
         for error, accepted in ((None, True), ("server hung at startup", False)):

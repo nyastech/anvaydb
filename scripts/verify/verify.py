@@ -304,11 +304,30 @@ def accepted_baseline(base: str, step: str) -> str | None:
     return None
 
 
+def check_decisions(decisions: list, metrics: dict) -> list[str]:
+    """Recomputes the policy summary. Each decision is the expected answer, the
+    given one (null after a storage failure) and the nanoseconds it took."""
+    for expected, actual, time in decisions:
+        if type(expected) is not bool or type(actual) not in (bool, type(None)) or not is_count(time):
+            return ["raw report holds an unusable decision"]
+    allowed = sum(expected for expected, _, _ in decisions)
+    if not len(decisions) <= 10 * allowed <= 9 * len(decisions) or not decisions:
+        return ["raw report does not test both allowed and denied access"]
+    p95 = sorted(time for _, _, time in decisions)[math.ceil(len(decisions) * 95 / 100) - 1]
+    if (
+        metrics["policy_decisions"] != len(decisions)
+        or metrics["policy_mismatches"] != sum(actual is not expected for expected, actual, _ in decisions)
+        or not math.isclose(metrics["check_p95_ms"], p95 / 1e6, rel_tol=1e-9)
+    ):
+        return ["policy metrics do not match the raw report"]
+    return []
+
+
 def check_raw(
     ref: str, folder: str, names: list[str], workload: dict, metrics: dict, baseline: str | None
 ) -> list[str]:
     """metrics.json must be exactly what the raw reports say."""
-    combined, results, installs = {}, [], []
+    combined, results, installs, decisions = {}, [], [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -318,10 +337,13 @@ def check_raw(
         combined |= report["metrics"]
         results += report.get("results", [])
         installs += report.get("installs", [])
+        decisions += report.get("decisions", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
         return check_installs(workload, installs, metrics)
+    if "decisions" in workload:
+        return check_decisions(decisions, metrics)
     if "reference" not in workload:
         return []
     errors = check_sweep(workload, results, metrics)
@@ -338,6 +360,7 @@ def check_outcomes(
         required = set(re.findall(rf"\b{step}-\d\d\b", show(rules, f"verification/{step}/cases.md").decode()))
         workload = tomllib.loads(show(rules, f"verification/{step}/workload.toml").decode())
         gates = workload["gate"]
+        accepted = show(rules, f"verification/{step}/acceptance.md").strip()
         covered = covered_cases(step, show(ref, f"{folder}/tests.xml"))
         metrics = json.loads(show(ref, f"{folder}/metrics.json"))["metrics"]
         review = show(ref, f"{folder}/review.md").decode()
@@ -345,8 +368,8 @@ def check_outcomes(
         errors = check_raw(ref, folder, raw, workload, metrics, baseline)
     except (GateError, ElementTree.ParseError, ValueError, KeyError, TypeError) as error:
         return [f"unusable artifacts: {error}"]
-    if not required or not gates:
-        errors.append("step defines no cases or no limits")
+    if not required or not gates or not accepted:
+        errors.append("step defines no cases, no limits or no acceptance criteria")
     if missing := required - covered:
         errors.append(f"cases without a passing test: {', '.join(sorted(missing))}")
     for gate in gates:
