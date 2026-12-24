@@ -98,7 +98,7 @@ fn write_metrics(p95: Duration) {
 }
 
 #[test]
-fn v02a_02_06_07_ten_thousand_decisions_match_the_reference_policy() {
+fn v02a_02_07_ten_thousand_decisions_match_the_reference_policy() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path(), Options::default()).unwrap();
     let mut random = Random(SEED);

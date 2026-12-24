@@ -11,8 +11,8 @@ use anvay_storage::{FaultPoint, Options, Store, StoreError};
 use reqwest::Client;
 use serde_json::{Value, json};
 use support::{
-    ACTOR, SCOPE, Server, TOKEN, assert_error, assert_stored, body, capture, command, event_id,
-    lookup, serve,
+    ACTOR, SCOPE, Server, TOKEN, assert_error, assert_hidden, assert_stored, body, capture,
+    command, event_id, lookup, serve,
 };
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
@@ -27,7 +27,7 @@ async fn v03a_12_capture_survives_a_kill_and_replays() {
     let before: Value = lookup(&server.base, TOKEN, &first).await.json().await.unwrap();
     assert_eq!(before["id"], first.as_str());
     assert_eq!(before["content"], json!({ "kind": "text", "text": "a" }));
-    assert_eq!(before["context"]["observed_at"], "2026-12-23T06:00:00Z");
+    assert_eq!(before["context"], body("k", "a")["context"]);
     drop(server);
 
     let server = Server::start(dir.path());
@@ -64,6 +64,8 @@ async fn v03a_01_04_08_client_contract_for_json_conflicts_and_bad_input() {
     let stored: Value = lookup(&server.base, TOKEN, &id).await.json().await.unwrap();
     assert_eq!(stored["content"], json!({ "kind": "text", "text": "a" }));
     let conflict = capture(&server.base, TOKEN, &body("k", "b")).await;
+    let unchanged: Value = lookup(&server.base, TOKEN, &id).await.json().await.unwrap();
+    assert_eq!(unchanged, stored);
     let conflict = assert_error(conflict, 409, "PAYLOAD_MISMATCH").await;
     assert_eq!(conflict["details"]["existing_event_id"], id.as_str());
 
@@ -136,7 +138,7 @@ async fn v02a_04_bad_credentials_and_forged_actors_are_refused() {
 }
 
 #[tokio::test]
-async fn v02a_04_repeated_identity_headers_are_refused() {
+async fn repeated_identity_headers_are_refused() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::start(dir.path());
     let url = format!("{}/v1/experience", server.base);
@@ -178,8 +180,10 @@ async fn v02a_08_09_other_workspaces_are_denied_without_details() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path(), Options::default()).unwrap();
     let actor = Principal::parse(ACTOR).unwrap();
+    let mut private = vec!["secret".to_owned(), "org:".to_owned()];
     for (token, scope) in [(TOKEN, SCOPE), (OTHER_TOKEN, "org:demo/ws:other")] {
         let tenant = store.create_tenant().unwrap();
+        private.push(tenant.to_string());
         store.add_credential(tenant, &actor, token, None).unwrap();
         for action in [Action::Capture, Action::Lookup] {
             let scope = ScopePath::parse(scope).unwrap();
@@ -193,13 +197,11 @@ async fn v02a_08_09_other_workspaces_are_denied_without_details() {
 
     let denied = capture(&base, OTHER_TOKEN, &body("k", "secret")).await;
     let denied = assert_error(denied, 403, "FORBIDDEN").await;
-    assert_eq!(denied["details"], json!({}));
     let foreign = assert_error(lookup(&base, OTHER_TOKEN, &id).await, 404, "NOT_FOUND").await;
     let missing = lookup(&base, OTHER_TOKEN, "00000000-0000-0000-0000-000000000000").await;
     assert_eq!(foreign, assert_error(missing, 404, "NOT_FOUND").await);
-    for text in [denied.to_string(), foreign.to_string()] {
-        assert!(!text.contains("secret") && !text.contains(&id) && !text.contains("org:"));
-    }
+    private.push(id);
+    assert_hidden(&[denied, foreign], &private);
 }
 
 #[tokio::test]
@@ -403,7 +405,7 @@ async fn v02a_08_09_other_workspaces_of_the_same_tenant_are_denied() {
     let url = format!("{base}/v1/experience");
     let write = Client::new().post(url).bearer_auth(OTHER_TOKEN).json(&body("k2", "x"));
     let denied = assert_error(write.send().await.unwrap(), 403, "FORBIDDEN").await;
-    assert_eq!(denied["details"], json!({}));
+    assert_hidden(&[denied, foreign], &["secret".into(), "org:".into(), id, tenant.to_string()]);
 }
 
 #[tokio::test]

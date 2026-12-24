@@ -118,6 +118,15 @@ pub async fn assert_error(response: Response, status: u16, code: &str) -> Value 
     body
 }
 
+/// Requires errors without details that mention nothing in `private`.
+pub fn assert_hidden(errors: &[Value], private: &[String]) {
+    for error in errors {
+        assert_eq!(error["details"], json!({}));
+        let text = error.to_string();
+        assert!(!private.iter().any(|secret| text.contains(secret)), "{text}");
+    }
+}
+
 pub async fn serve(store: Store) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

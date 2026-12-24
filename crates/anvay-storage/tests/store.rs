@@ -63,7 +63,7 @@ fn v03a_03_concurrent_retries_store_one_of_each() {
 }
 
 #[test]
-fn v03a_04_changed_payload_conflicts_and_changes_nothing() {
+fn a_changed_payload_conflicts_and_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let tenant = tenant_with_access(&store, "t1");
@@ -147,7 +147,10 @@ fn v03a_06_kill_after_commit_keeps_the_event() {
     let store = open(dir.path());
     let identity = login(&store, "t1");
     assert_eq!(store.record_counts(identity.tenant()).unwrap(), ONE_OF_EACH);
-    assert!(store.capture(&identity, &request("a"), || NOW).unwrap().replayed);
+    let retry = store.capture(&identity, &request("a"), || NOW).unwrap();
+    assert!(retry.replayed);
+    // Only one event exists, so finding it by this ID shows the ID is the original.
+    assert!(store.event(&identity, retry.event_id, || NOW).unwrap().is_some());
     assert_eq!(store.record_counts(identity.tenant()).unwrap(), ONE_OF_EACH);
 }
 
@@ -199,13 +202,16 @@ fn v02a_05_06_revocation_and_expiry_apply_to_an_existing_identity() {
     let actor = Principal::parse("agent:one").unwrap();
     store.add_credential(tenant, &actor, "t2", Some(Timestamp::from_micros(2_000))).unwrap();
     let (first, second) = (login(&store, "t1"), login(&store, "t2"));
-    let captured = store.capture(&first, &request("a"), || NOW).unwrap();
+    let id = store.capture(&first, &request("a"), || NOW).unwrap().event_id;
 
-    let expired = store.capture(&second, &request("a"), || Timestamp::from_micros(2_000));
-    assert!(matches!(expired, Err(StoreError::Denied)));
-    let revoked = Grant { revoked: true, ..grant("agent:one", SCOPE, Action::Lookup) };
-    store.put_grant(tenant, &revoked).unwrap();
-    assert!(store.event(&first, captured.event_id, || NOW).unwrap().is_none());
+    let at = |identity, time| store.event(identity, id, || Timestamp::from_micros(time)).unwrap();
+    assert!(at(&second, 1_999).is_some() && at(&second, 2_000).is_none(), "credential");
+    let lookup = grant("agent:one", SCOPE, Action::Lookup);
+    let expires_at = Some(Timestamp::from_micros(3_000));
+    store.put_grant(tenant, &Grant { expires_at, ..lookup.clone() }).unwrap();
+    assert!(at(&first, 2_999).is_some() && at(&first, 3_000).is_none(), "grant");
+    store.put_grant(tenant, &Grant { revoked: true, ..lookup }).unwrap();
+    assert!(at(&first, 2_999).is_none(), "revoked");
     store.revoke_credential("t1").unwrap();
     assert!(matches!(store.capture(&first, &request("a"), || NOW), Err(StoreError::Denied)));
     assert!(matches!(store.authenticate("t1", NOW), Err(StoreError::Denied)));
@@ -259,7 +265,7 @@ fn v01a_05_newer_format_is_refused_without_touching_files() {
 }
 
 #[test]
-fn v01a_06_a_second_open_is_refused_while_the_first_serves() {
+fn a_second_open_is_refused_while_the_first_serves() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let second = Store::open(dir.path(), Options::default());

@@ -27,8 +27,9 @@ STARTUP_SECONDS = 60
 def clean_environment() -> dict[str, str]:
     """Without model credentials, which nothing here may need, or wrappers such
     as sccache, which would reuse compiled code without saying so."""
-    ignored = ("_API_KEY", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER")
-    return {k: v for k, v in os.environ.items() if not k.endswith(ignored)}
+    env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY")}
+    # Empty rather than unset: that also turns off wrappers in Cargo's config files.
+    return env | {"RUSTC_WRAPPER": "", "RUSTC_WORKSPACE_WRAPPER": ""}
 
 
 def install(clone: Path, cache: str | None) -> Path:

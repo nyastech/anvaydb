@@ -9,6 +9,7 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+import clean_install
 import verify
 
 ARTIFACTS = {
@@ -223,6 +224,20 @@ class GateTest(unittest.TestCase):
         for name in ("startup_ms", "restart_ms", "idle_rss_mib", "binary_bytes"):
             for value in (None, 0, -1, True, "5", float("nan"), float("inf")):
                 self.assertTrue(check([*installs[:2], install(2, **{name: value})]), (name, value))
+
+    def test_clean_installs_ignore_compiler_wrappers(self):
+        self.write("Cargo.toml", '[package]\nname = "x"\nedition = "2024"\n[workspace]\n')
+        self.write("src/main.rs", "fn main() {}")
+        # Any use of these missing programs fails the build.
+        names = ("rustc-wrapper", "rustc-workspace-wrapper")
+        self.write(".cargo/config.toml", "[build]\n" + "".join(f'{n} = "/none"\n' for n in names))
+        inherited = {"RUSTC_WRAPPER": "/none", "CARGO_BUILD_RUSTC_WRAPPER": "/none", "X_API_KEY": "x"}
+        with unittest.mock.patch.dict(os.environ, inherited):
+            env = clean_install.clean_environment()
+        self.assertNotIn("X_API_KEY", env)
+        subprocess.run(["cargo", "check", "-q"], env=env, check=True)
+        broken = subprocess.run(["cargo", "check", "-q"], capture_output=True)
+        self.assertNotEqual(broken.returncode, 0)
 
     def test_regressions_against_the_accepted_baseline_block(self):
         def check(changes=None, commit="old"):
