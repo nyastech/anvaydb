@@ -37,6 +37,8 @@ def install(clone: Path, cache: str | None) -> Path:
     env = clean_environment()
     # Explicit, so a shared target folder on this machine is never picked up.
     target = Path(cache).resolve() if cache else clone / "target"
+    # Cargo can keep intermediate files elsewhere, so that is set as well.
+    env["CARGO_BUILD_BUILD_DIR"] = str(target)
     subprocess.run(["cargo", "fetch", "-q", "--locked"], cwd=clone, env=env, check=True)
     build = ["cargo", "build", "-q", "--release", "--locked", "--offline", "--target-dir", target]
     subprocess.run(build, cwd=clone, env=env, check=True)

@@ -48,3 +48,7 @@ operators to reissue unconfirmed changes before enabling reads.
   to keep unauthenticated callers from causing load. Any readiness answer is
   that old by the time it is used. Safety does not depend on it: every capture
   and retry checks the live log itself before it is acknowledged.
+- **After a squash merge, the baseline may name an older of several runs of the
+  same inputs.** Equal input digests mean byte-identical source, lock file and
+  toolchain, and the baseline server is rebuilt and measured again in the same
+  session. Whichever commit is named, the comparison is the same.
