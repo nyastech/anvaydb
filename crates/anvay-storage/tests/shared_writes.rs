@@ -43,7 +43,9 @@ fn faulty(dir: &Path) -> Faulty {
         }
         Ok(())
     };
-    let store = Arc::new(Store::open(dir, Options { fault: Some(Box::new(hook)) }).unwrap());
+    let store = Arc::new(
+        Store::open(dir, Options { fault: Some(Box::new(hook)), ..Options::default() }).unwrap(),
+    );
     Faulty { store, commits, fail_at }
 }
 

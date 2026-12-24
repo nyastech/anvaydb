@@ -217,7 +217,7 @@ async fn v01a_07_08_readiness_follows_the_durable_write_path() {
         FaultPoint::BeforeCommit => Err(StoreError::Inconsistent("injected")),
         FaultPoint::AfterCommit => Ok(()),
     };
-    let options = Options { fault: Some(Box::new(hook)) };
+    let options = Options { fault: Some(Box::new(hook)), ..Options::default() };
     let base = serve(Store::open(dir.path(), options).unwrap()).await;
     let response = capture(&base, TOKEN, &body("k", "a")).await;
     assert_error(response, 503, "STORAGE_UNAVAILABLE").await;
@@ -371,7 +371,7 @@ async fn disconnected_readiness_clients_do_not_add_probes() {
         }
         Ok(())
     };
-    let options = Options { fault: Some(Box::new(hook)) };
+    let options = Options { fault: Some(Box::new(hook)), ..Options::default() };
     let base = serve(Store::open(dir.path(), options).unwrap()).await;
     let url = format!("{base}/v1/admin/ready");
     let impatient = Client::builder().timeout(Duration::from_millis(40)).build().unwrap();

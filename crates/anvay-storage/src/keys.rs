@@ -8,6 +8,8 @@ pub const ACCESS: &str = "access";
 pub const EVENTS: &str = "events";
 pub const JOBS: &str = "jobs";
 pub const CHANGES: &str = "changes";
+/// Only in stores that have used vectors, since older servers cannot open it.
+pub const VECTORS: &str = "vectors";
 pub const FAMILIES: [&str; 5] = [META, ACCESS, EVENTS, JOBS, CHANGES];
 
 pub const STORE_ID: &[u8] = b"store_id";
@@ -29,6 +31,11 @@ pub enum Kind {
     /// Work that is left, ordered by when it is due.
     Queue = 10,
     FailedJob = 11,
+    VectorSet = 12,
+    Vector = 13,
+    /// The scope that an event's vector is under.
+    VectorPlace = 14,
+    VectorPosition = 15,
 }
 
 pub struct Key(Vec<u8>);
