@@ -183,6 +183,11 @@ def variant_median(results: list, variant: tuple, name: str) -> float:
     )
 
 
+def measurement_keys(results: list) -> list[str]:
+    """Which run and load each measurement is for, in a comparable form."""
+    return sorted(json.dumps([r["run"], r["variant"]], sort_keys=True) for r in results)
+
+
 def check_regression(workload: dict, reports: list, results: list, baseline: str) -> list[str]:
     """Compares with paired runs of the last accepted commit. The limits are the
     project's defaults: 10% for p95 and memory, and 5% for throughput."""
@@ -194,6 +199,14 @@ def check_regression(workload: dict, reports: list, results: list, baseline: str
     ]
     if not earlier:
         return [f"no paired measurements of the accepted baseline {baseline}"]
+    # One report comes from one benchmark process, which alternates the servers.
+    for report in reports:
+        ours, theirs = (report.get(name, []) for name in ("results", "baseline_results"))
+        if (ours or theirs) and (
+            report.get("baseline_commit") != baseline
+            or measurement_keys(ours) != measurement_keys(theirs)
+        ):
+            return ["measurements are not paired with the baseline in the same report"]
     reference = workload["reference"]
     paced = (reference["clients"], reference["writes_per_second"], 0)
     medians = [
@@ -336,9 +349,8 @@ def check_tested_commit(
         for commit in git("rev-list", f"{tested}..{ref}").decode().split()
     ):
         return ["a commit after the tested one changed more than evidence"]
-    if current:
-        return check_append_only(tested, ref)
-    return []
+    # Evidence for an earlier revision is published too, so it gets the same check.
+    return check_append_only(tested, ref)
 
 
 def check_result(

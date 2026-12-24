@@ -146,6 +146,22 @@ async fn v02a_04_repeated_identity_headers_are_refused() {
 }
 
 #[tokio::test]
+async fn v02a_04_a_unicode_actor_header_must_match_exactly() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let tenant = store.create_tenant().unwrap();
+    let actor = Principal::parse("user:José").unwrap();
+    store.add_credential(tenant, &actor, TOKEN, None).unwrap();
+    let url = format!("{}/v1/events/{}", serve(store).await, uuid::Uuid::nil());
+    // With no grant, a verified actor is told only that nothing was found.
+    let latin1: &[u8] = b"user:Jos\xe9";
+    for (header, status) in [("user:José".as_bytes(), 404), (b"user:Jose", 403), (latin1, 401)] {
+        let request = Client::new().get(&url).bearer_auth(TOKEN).header("X-Cortex-Actor", header);
+        assert_eq!(request.send().await.unwrap().status(), status, "{header:?}");
+    }
+}
+
+#[tokio::test]
 async fn v02a_08_09_other_workspaces_are_denied_without_details() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path(), Options::default()).unwrap();

@@ -71,7 +71,7 @@ components:
     Actor:
       name: X-Cortex-Actor
       in: header
-      description: Optional. Must equal the credential's actor; it never changes identity.
+      description: Optional. Must equal the credential's actor; it never changes identity. Encoded as UTF-8.
       schema: { type: string, examples: ["agent:prospector"] }
   responses:
     Error:

@@ -16,14 +16,18 @@ pub fn now() -> Timestamp {
     Timestamp::from_micros(i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX))
 }
 
-/// A header's only value. Repeated values could disagree, so they are refused.
+/// A header's only value, as UTF-8 because actor ids may use any script.
+/// Repeated values could disagree, so they are refused.
 fn single<'a>(parts: &'a Parts, name: &str) -> Result<Option<&'a str>, ApiError> {
     let mut values = parts.headers.get_all(name).iter();
     let first = values.next();
     if values.next().is_some() {
         return Err(ApiError::unauthenticated());
     }
-    first.map(|value| value.to_str().map_err(|_| ApiError::unauthenticated())).transpose()
+    first
+        .map(|value| std::str::from_utf8(value.as_bytes()))
+        .transpose()
+        .map_err(|_| ApiError::unauthenticated())
 }
 
 /// The verified caller. The actor header may repeat the credential's actor but

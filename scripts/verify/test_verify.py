@@ -159,9 +159,9 @@ class GateTest(unittest.TestCase):
 
     def test_regressions_against_the_accepted_baseline_block(self):
         def check(changes=None, commit="old"):
-            reports = [{"baseline_commit": commit, "baseline_results": self.sweep()}]
             results = [result | {n: result[n] * f for n, f in (changes or {}).items()} for result in self.sweep()]
-            return verify.check_regression(SWEEP, reports, results, "old")
+            report = {"results": results, "baseline_commit": commit, "baseline_results": self.sweep()}
+            return verify.check_regression(SWEEP, [report], results, "old")
 
         self.assertEqual(check(), [])
         self.assertEqual(check({"p95_ms": 1.09, "attempts_per_second": 0.96}), [])
@@ -173,6 +173,25 @@ class GateTest(unittest.TestCase):
             ("logical_events_per_second", 0.94),
         ):
             self.assertIn(f"{name} regressed", check({name: factor})[0])
+
+    def test_baseline_runs_must_be_paired_within_one_report(self):
+        def check(*reports):
+            results = [result for report in reports for result in report["results"]]
+            return " ".join(verify.check_regression(SWEEP, list(reports), results, "old"))
+
+        def report(results, baseline, commit="old"):
+            return {"results": results, "baseline_commit": commit, "baseline_results": baseline}
+
+        sweep = self.sweep()
+        self.assertEqual(check(report(sweep, sweep)), "")
+        self.assertEqual(check(report(sweep[:5], sweep[:5]), report(sweep[5:], sweep[5:])), "")
+        # Measured apart, whether in separate reports or in swapped halves.
+        self.assertIn("not paired", check(report(sweep, [], None), report([], sweep)))
+        self.assertIn("not paired", check(report(sweep[:5], sweep[5:]), report(sweep[5:], sweep[:5])))
+        # Paired runs must also carry the same load.
+        lighter = self.sweep()
+        lighter[0]["variant"]["requests"] = 200
+        self.assertIn("not paired", check(report(sweep, lighter)))
 
     def test_the_newest_accepted_evidence_is_the_baseline(self):
         self.assertIsNone(verify.accepted_baseline("HEAD", "V1"))
@@ -191,6 +210,16 @@ class GateTest(unittest.TestCase):
         self.write(f"{folder}/manifest.json", good)
         self.commit()
         self.assertIn("edited or deleted", verify.check_evidence("HEAD")[0])
+
+    def test_edited_evidence_for_an_intermediate_revision_blocks(self):
+        folder = self.add_evidence(decision="FAIL")
+        good = Path(f"{folder}/manifest.json").read_text().replace("FAIL", "PASS")
+        self.write(f"{folder}/manifest.json", good)
+        self.commit()
+        self.write("code.rs", "two")
+        self.commit()
+        self.add_evidence()
+        self.assertIn("edited or deleted", " ".join(verify.check_evidence("HEAD", self.base)))
 
     def test_new_results_are_compared_with_the_accepted_baseline(self):
         self.add_evidence()
