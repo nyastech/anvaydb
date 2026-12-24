@@ -61,6 +61,8 @@ async fn v03a_01_04_08_client_contract_for_json_conflicts_and_bad_input() {
     assert_eq!(stored["content"], structured["content"]);
 
     let id = event_id(capture(&server.base, TOKEN, &body("k", "a")).await).await;
+    let stored: Value = lookup(&server.base, TOKEN, &id).await.json().await.unwrap();
+    assert_eq!(stored["content"], json!({ "kind": "text", "text": "a" }));
     let conflict = capture(&server.base, TOKEN, &body("k", "b")).await;
     let conflict = assert_error(conflict, 409, "PAYLOAD_MISMATCH").await;
     assert_eq!(conflict["details"]["existing_event_id"], id.as_str());

@@ -164,6 +164,10 @@ def check_sweep(workload: dict, results: list, metrics: dict) -> list[str]:
                 result["logical_events_per_second"], unique, rel_tol=0.01
             ):
                 errors.append(f"contradictory measurements for variant {key}")
+            # Request n of a paced run is never sent before (n - 1) / rate seconds.
+            count, rate = variant["requests"], key[1]
+            if rate and result["attempts_per_second"] * (count - 1) > rate * count:
+                errors.append(f"faster than the paced load for variant {key}")
     if set(found) != {(key, run) for key in variants for run in runs} or len(found) != len(results):
         return [*errors, "raw report does not hold each variant and run exactly once"]
     median = statistics.median_low([found[paced, run][0]["p95_ms"] for run in runs])

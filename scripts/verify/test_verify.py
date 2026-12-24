@@ -129,7 +129,8 @@ class GateTest(unittest.TestCase):
                 "p95_ms": 2.0 + run,
             }
             | {name: 100.0 for name in verify.MEASURED if name != "p95_ms"}
-            | {"p50_ms": 1.0, "logical_events_per_second": 100.0 - duplicates}
+            | {"p50_ms": 1.0, "attempts_per_second": rate or 100.0}
+            | {"logical_events_per_second": rate or 100.0 - duplicates}
             for run in range(3)
             for clients, rate, duplicates in keys
         ]
@@ -158,6 +159,21 @@ class GateTest(unittest.TestCase):
                 broken = self.sweep()
                 broken[3][name] = value
                 self.assertTrue(verify.check_sweep(SWEEP, broken, metrics), (name, value))
+
+    def test_paced_runs_cannot_be_faster_than_their_rate(self):
+        metrics = {
+            "reference_p95_ms": 3.0,
+            "reference_requests": 100,
+            "sweep_measurements": 15,
+            "runs": 3,
+        }
+        # 100 requests at 5 per second take at least 99 / 5 seconds.
+        for speed, accepted in ((5.05, True), (5.06, False), (100.0, False)):
+            sweep = self.sweep()
+            sweep[0] |= {"attempts_per_second": speed, "logical_events_per_second": speed}
+            errors = " ".join(verify.check_sweep(SWEEP, sweep, metrics))
+            self.assertEqual("faster than the paced load" not in errors, accepted, speed)
+            self.assertEqual(errors == "", accepted, errors)
 
     def test_sweep_measurements_must_not_contradict_each_other(self):
         metrics = {
