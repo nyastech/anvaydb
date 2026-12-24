@@ -83,6 +83,22 @@ def _left(deadline: float) -> float:
     return left
 
 
+def _connect(host: str, port: int, deadline: float) -> socket.socket:
+    """Tries every address of the host until the deadline."""
+    failure: OSError = OSError("the host has no address")
+    for family, kind, protocol, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        connection = socket.socket(family, kind, protocol)
+        try:
+            connection.settimeout(_left(deadline))
+            connection.connect(address)
+        except OSError as error:
+            connection.close()
+            failure = error
+        else:
+            return connection
+    raise failure
+
+
 class _Reader(io.RawIOBase):
     def __init__(self, connection: socket.socket, deadline: float) -> None:
         self._connection = connection
@@ -249,10 +265,10 @@ class Client:
     def _exchange(
         self, method: str, path: str, payload: bytes | None, headers: dict[str, str], limit: float
     ) -> tuple[int, bytes]:
-        """The time limit covers the whole exchange, not each part of it."""
+        """The time limit covers the whole exchange, not each part of it. Only the
+        system's name lookup has a limit of its own."""
         deadline = time.monotonic() + limit
-        address = (self._host, self._port)
-        with socket.create_connection(address, timeout=limit) as plain:
+        with _connect(self._host, self._port, deadline) as plain:
             if self._tls is None:
                 return self._talk(_Timed(plain, deadline), method, path, payload, headers)
             plain.settimeout(_left(deadline))

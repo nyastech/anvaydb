@@ -202,7 +202,8 @@ impl TextIndex {
     pub fn step(&self) -> Result<Progress, IndexError> {
         let live = self.live();
         let Some(live) = live.as_ref().filter(|live| !live.stale.load(Ordering::Relaxed)) else {
-            self.rebuild(live.map(|live| live.id))?;
+            // Without one in use, the one on disk may still open at the next start.
+            self.rebuild(live.map(|live| live.id).or_else(|| self.folder.live()))?;
             return Ok(Progress::Rebuilt);
         };
         match follow(&self.store, live) {
@@ -213,7 +214,7 @@ impl TextIndex {
                 // replaces lost files. It would not help against a full disk.
                 let damaged = match &error {
                     IndexError::Store(error) => error.is_damage(),
-                    _ => !live.generation.is_complete(),
+                    _ => !live.generation.is_intact(),
                 };
                 if damaged {
                     tracing::error!("the text index cannot follow and will be rebuilt");
@@ -230,10 +231,10 @@ impl TextIndex {
         self.stopping.store(true, Ordering::Relaxed);
     }
 
-    /// `serving` still answers searches until the new generation replaces it.
-    fn rebuild(&self, serving: Option<Uuid>) -> Result<(), IndexError> {
+    /// `keep` stays until the new generation replaces it.
+    fn rebuild(&self, keep: Option<Uuid>) -> Result<(), IndexError> {
         // What earlier attempts left behind could fill the disk.
-        clean(&self.folder, serving);
+        clean(&self.folder, keep);
         let id = self.folder.start()?;
         let result = self.build(id);
         if result.is_err() && self.folder.live() != Some(id) {
@@ -249,9 +250,15 @@ impl TextIndex {
         let generation = Generation::create(&self.folder.path(id))?;
         let live = Live::new(id, generation, Positions::new());
         // Noted before the first event is read. See decision 0007.
-        let noted = newest(&self.store)?;
-        for tenant in noted.keys() {
-            self.fill(&live, *tenant)?;
+        let mut noted = newest(&self.store)?;
+        for (tenant, position) in &mut noted {
+            match self.fill(&live, *tenant) {
+                Err(IndexError::Store(error)) if error.is_damage() => {
+                    tracing::error!(%error, "a list of events is damaged; replaying all changes");
+                    *position = 0;
+                }
+                filled => filled?,
+            }
         }
         live.apply(&[], noted)?;
         // Only up to here. Under constant writes the end itself may never be
@@ -291,6 +298,7 @@ impl TextIndex {
                 bytes += event.bytes();
                 events.push(event);
                 if bytes >= COMMIT_BYTES {
+                    self.check_running()?;
                     live.apply(&std::mem::take(&mut events), Positions::new())?;
                     bytes = 0;
                 }

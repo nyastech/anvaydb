@@ -36,6 +36,10 @@ can be deleted at any time without losing anything.
   the generation cannot follow any more. It keeps answering, marked as behind,
   until a rebuilt one replaces it. A full or read-only disk causes no rebuild,
   since that would not help. Indexing goes on once the disk can be written.
+- If a tenant's list of events is damaged, a rebuild replays all of its changes
+  instead. If its change log is damaged too, the rebuild cannot finish and search
+  stays unavailable for all tenants, because they share one index. The store then
+  has to be repaired. Failed attempts are repeated after 5 to 60 seconds.
 - A damaged event is left out of the index and of recall, with an error in the
   server's log. An error of the disk that may pass is tried again instead. While
   it lasts, indexing waits, because skipping the event could lose it for search.

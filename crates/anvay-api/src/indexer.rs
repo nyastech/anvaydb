@@ -13,7 +13,9 @@ const IDLE: Duration = Duration::from_millis(500);
 /// Between commits while there is more to do, so captures get their turn at the
 /// disk.
 const BUSY: Duration = Duration::from_millis(20);
+/// Doubled for every further failure, since a failed rebuild is costly.
 const AFTER_FAILURE: Duration = Duration::from_secs(5);
+const LONGEST: Duration = Duration::from_secs(60);
 /// A large commit can take longer. It is then abandoned, as in a crash.
 const GRACE: Duration = Duration::from_secs(5);
 
@@ -31,11 +33,12 @@ impl Indexer {
         let shared = Arc::clone(&index);
         // Not a runtime task, since the runtime would wait for a long rebuild.
         thread::Builder::new().name("text-index".into()).spawn(move || {
-            let mut wait = Duration::ZERO;
+            let (mut wait, mut after_failure) = (Duration::ZERO, AFTER_FAILURE);
             // A dropped sender also means stop.
             while stopped.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
                 // A panic must not end indexing while the server goes on.
                 let result = catch_unwind(AssertUnwindSafe(|| index.step()));
+                let succeeded = matches!(result, Ok(Ok(_)));
                 wait = match result.unwrap_or(Err(IndexError::Damaged("indexing panicked"))) {
                     Ok(Progress::Idle) => IDLE,
                     Ok(Progress::Applied) => BUSY,
@@ -46,9 +49,13 @@ impl Indexer {
                     Err(IndexError::Stopped) => Duration::ZERO,
                     Err(error) => {
                         tracing::error!(%error, "the text index could not be updated");
-                        AFTER_FAILURE
+                        after_failure = (2 * after_failure).min(LONGEST);
+                        after_failure / 2
                     }
                 };
+                if succeeded {
+                    after_failure = AFTER_FAILURE;
+                }
             }
             drop(index);
             let _ = ending.send(());

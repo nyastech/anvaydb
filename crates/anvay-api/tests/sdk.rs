@@ -22,5 +22,5 @@ fn v09a_12_the_python_sdk_tells_results_and_errors_apart() {
         .unwrap();
     let report = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{report}");
-    assert!(report.contains("Ran 9 tests") && !report.contains("skipped"), "{report}");
+    assert!(report.contains("Ran 10 tests") && !report.contains("skipped"), "{report}");
 }

@@ -219,3 +219,66 @@ fn only_the_owner_can_look_into_the_index() {
     let mode = std::fs::metadata(dir.path().join("index")).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o700);
 }
+
+#[test]
+fn a_damaged_list_of_events_is_replaced_by_replaying_the_changes() {
+    const EVENTS: usize = 1_500;
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = tenant(&store, "token");
+    for n in 0..EVENTS {
+        capture(&store, &caller, &format!("alpha {n}"));
+    }
+    drop(store);
+    let path = dir.path().join("db");
+    let files = {
+        let options = rocksdb::Options::default();
+        let names = rocksdb::DB::list_cf(&options, &path).unwrap();
+        let db = rocksdb::DB::open_cf(&options, &path, names).unwrap();
+        db.flush_cf(db.cf_handle("events").unwrap()).unwrap();
+        db.live_files().unwrap()
+    };
+    let file = files.iter().filter(|file| file.column_family_name == "events");
+    let file = file.max_by_key(|file| file.size).unwrap();
+    let file = path.join(file.name.trim_start_matches('/'));
+    let intact = std::fs::read(&file).unwrap();
+    // Blocks follow each other in the order of their keys. Only damage that hits
+    // the list, and not just events, makes reading the list fail.
+    let hit = (1..40).any(|part| {
+        let mut bytes = intact.clone();
+        bytes[intact.len() * part / 40] ^= 1;
+        std::fs::write(&file, bytes).unwrap();
+        let store = open(dir.path());
+        let listed = store.event_ids_after(caller.tenant(), None, EVENTS);
+        listed.is_err_and(|error| error.is_damage())
+    });
+    assert!(hit, "no block of the list was damaged");
+    let store = open(dir.path());
+    let index = TextIndex::open(Arc::clone(&store), dir.path());
+    assert_eq!(index.step().unwrap(), Progress::Rebuilt);
+    let found = index.entries().unwrap().len();
+    assert!((EVENTS / 2..EVENTS).contains(&found), "{found}");
+}
+
+#[test]
+fn a_damaged_index_file_is_noticed_when_a_change_cannot_be_applied() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = tenant(&store, "token");
+    capture(&store, &caller, "alpha");
+    let index = TextIndex::open(Arc::clone(&store), dir.path());
+    catch_up(&index);
+    // Failing to write alone is no reason to rebuild, but damage is.
+    damage_file(dir.path(), ".term");
+    let folder = live_folder(dir.path());
+    let mode = |mode| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o500);
+    capture(&store, &caller, "alpha");
+    index.step().unwrap_err();
+    mode(0o700);
+    assert_eq!(index.step().unwrap(), Progress::Rebuilt);
+    assert_eq!(find(&index, &caller, "alpha").len(), 2);
+}

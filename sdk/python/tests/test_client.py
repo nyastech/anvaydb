@@ -7,6 +7,7 @@ import socket
 import threading
 import time
 import unittest
+import unittest.mock
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
@@ -145,6 +146,25 @@ class StandIns(unittest.TestCase):
 
         with stand_in(refuse) as base, self.assertRaises(anvaydb.AccessDenied):
             Client(base, "token").capture(SCOPE, text="a" * 20_000_000)
+
+    def test_connecting_has_the_same_deadline_for_all_addresses(self):
+        # Full, so that further connections wait without an answer.
+        with socket.socket() as full:
+            full.bind(("127.0.0.1", 0))
+            full.listen(0)
+            address = full.getsockname()
+            waiting = [socket.socket() for _ in range(4)]
+            for connection in waiting:
+                connection.setblocking(False)
+                connection.connect_ex(address)
+            found = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", address)] * 4
+            started = time.monotonic()
+            with unittest.mock.patch("socket.getaddrinfo", return_value=found):
+                with self.assertRaises(anvaydb.RequestTimeout):
+                    self.recall(f"http://127.0.0.1:{address[1]}")
+            self.assertLess(time.monotonic() - started, 1)
+            for connection in waiting:
+                connection.close()
 
     def test_broken_connections(self):
         def broken(connection):

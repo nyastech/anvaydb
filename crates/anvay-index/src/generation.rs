@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -6,6 +7,7 @@ use anvay_core::{ScopePath, Timestamp};
 use anvay_storage::StoreError;
 use serde::{Deserialize, Serialize};
 use tantivy::columnar::Column;
+use tantivy::directory::error::OpenReadError;
 use tantivy::directory::{Directory, MmapDirectory};
 use tantivy::schema::{
     FAST, Field, INDEXED, IndexRecordOption, STRING, Schema, TextFieldIndexing, TextOptions,
@@ -187,18 +189,24 @@ impl Generation {
         Ok(index)
     }
 
-    /// Whether every file of the last commit is still there. It does not look for
-    /// damage inside them.
-    pub(crate) fn is_complete(&self) -> bool {
+    /// Whether every file of the last commit is there and undamaged. This reads
+    /// them all, so ask only after a failure. If they cannot be read at the
+    /// moment, it assumes that they are fine.
+    pub(crate) fn is_intact(&self) -> bool {
         let directory = self.index.directory();
-        let written = directory.list_managed_files();
-        // Without an answer, assume that the disk only fails for the moment.
         let exists = |file: &Path| directory.exists(file).unwrap_or(true);
+        let metas = match self.index.load_metas() {
+            Err(TantivyError::OpenReadError(OpenReadError::IoError { io_error, .. })) => {
+                return io_error.kind() != ErrorKind::InvalidData;
+            }
+            Err(_) => return false,
+            Ok(metas) => metas,
+        };
+        // The list also names files that this index never needed.
+        let written = directory.list_managed_files();
         exists(Path::new(FILE_LIST))
-            && self.index.load_metas().is_ok_and(|metas| {
-                // The list also names files that this index never needed.
-                metas.list_segment_files().intersection(&written).all(|file| exists(file))
-            })
+            && metas.list_segment_files().intersection(&written).all(|file| exists(file))
+            && self.index.validate_checksum().map_or(true, |damaged| damaged.is_empty())
     }
 
     fn with(index: Index) -> Result<Self, IndexError> {
