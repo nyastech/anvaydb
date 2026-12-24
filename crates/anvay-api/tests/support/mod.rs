@@ -96,6 +96,7 @@ pub async fn assert_error(response: Response, status: u16, code: &str) -> Value 
     assert_eq!(response.status(), status);
     let challenge = response.headers().get("WWW-Authenticate").map(|value| value.to_str().unwrap());
     assert_eq!(challenge, (status == 401).then_some("Bearer"));
+    assert_eq!(response.headers()["Cache-Control"], "no-store");
     let body: Value = response.json().await.unwrap();
     assert_eq!(body["error_code"], code);
     body

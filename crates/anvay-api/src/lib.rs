@@ -12,6 +12,10 @@ use std::sync::Arc;
 use anvay_storage::{Store, StoreError};
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
+use axum::http::HeaderValue;
+use axum::http::header::CACHE_CONTROL;
+use axum::middleware::map_response;
+use axum::response::Response;
 use axum::routing::{get, post};
 use tokio::sync::Semaphore;
 
@@ -56,6 +60,12 @@ impl AppState {
     }
 }
 
+/// A cached copy would skip the access check, even after access was revoked.
+async fn forbid_caching(mut response: Response) -> Response {
+    response.headers_mut().insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 pub fn router(store: Arc<Store>) -> Router {
     let state = AppState {
         store,
@@ -68,5 +78,6 @@ pub fn router(store: Arc<Store>) -> Router {
         .route("/v1/experience", post(events::capture))
         .route("/v1/events/{event_id}", get(events::lookup))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .layer(map_response(forbid_caching))
         .with_state(state)
 }

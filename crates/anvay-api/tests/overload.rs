@@ -103,6 +103,8 @@ async fn large_bodies_are_processed_off_the_async_threads() {
     let started = Instant::now();
     let found = lookup(&base, TOKEN, &id).await;
     assert_eq!(found.headers()["content-type"], "application/json");
+    // A cached copy would still be readable after access is revoked.
+    assert_eq!(found.headers()["cache-control"], "no-store");
     assert!(found.bytes().await.unwrap().len() > 800_000);
     let (reading, read_gap) = (started.elapsed(), gap.load(Ordering::Relaxed));
     ticker.abort();
