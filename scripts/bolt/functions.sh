@@ -122,15 +122,44 @@ build_baseline() {
     (cd target/baseline/source && cargo build --release --locked -p anvay-api --target-dir ../build)
 }
 
+# Runs one benchmark and stamps its report. A failed run reports what it
+# measured. Without a report there is nothing to stamp.
+measure() {
+    local digest="$1" report="$2" status=0
+    shift 2
+    "$@" >"${report}" || status=$?
+    if [ ! -s "${report}" ]; then rm -f "${report}"; fi
+    stamp "${digest}" "${report}"
+    if [ "${status}" -ne 0 ]; then return "${status}"; fi
+    echo "[OK] Benchmark written to ${report}"
+}
+
 # A short development run by default. Pass --full for the acceptance workload,
-# which counts only on an isolated runner. BASELINE=<commit> also builds that
-# commit and measures it in turn, so the report cannot name the wrong binary.
+# which counts only on an isolated runner. Name a benchmark to run only that one.
 bench() {
-    if [ "$#" -gt 1 ] || [ "${1:---full}" != --full ]; then
-        echo "[ERROR] usage: [BASELINE=<commit>] ./bolt bench [--full]" >&2
+    local which=(capture jobs) full=() name
+    case "${1:-}" in capture | jobs) which=("$1") && shift ;; esac
+    if [ "${1:-}" = --full ]; then full=(--full) && shift; fi
+    if [ "$#" -gt 0 ]; then
+        echo "[ERROR] usage: [BASELINE=<commit>] ./bolt bench [capture|jobs] [--full]" >&2
         return 2
     fi
-    local digest status=0 report=target/v03a-metrics.json
+    for name in "${which[@]}"; do "bench_${name}" ${full[@]+"${full[@]}"}; done
+}
+
+bench_jobs() {
+    local digest report=target/v04-metrics.json
+    unstamp "${report}"
+    digest="$(provenance)"
+    rm -f target/release/jobs-bench
+    cargo build --release --locked -p jobs-bench
+    measure "${digest}" "${report}" ./target/release/jobs-bench "$@"
+}
+
+# BASELINE=<commit> also builds that commit and measures it in turn, so the
+# report cannot name the wrong binary.
+bench_capture() {
+    local digest report=target/v03a-metrics.json
     unstamp "${report}"
     digest="$(provenance)"
     # Never measure an older build, whatever Cargo is configured to do.
@@ -142,12 +171,7 @@ bench() {
         build_baseline "${commit}"
         options+=(--baseline-server target/baseline/build/release/anvaydb --baseline-commit "${commit}")
     fi
-    ./target/release/capture-bench "${options[@]}" >"${report}" || status=$?
-    # A failed run reports what it measured. Without a report there is nothing to stamp.
-    if [ ! -s "${report}" ]; then rm -f "${report}"; fi
-    stamp "${digest}" "${report}"
-    if [ "${status}" -ne 0 ]; then return "${status}"; fi
-    echo "[OK] Benchmark written to ${report}"
+    measure "${digest}" "${report}" ./target/release/capture-bench "${options[@]}"
 }
 
 # V01a-01. Reuses compiled dependencies unless CLEAN=1, as acceptance requires.

@@ -325,11 +325,45 @@ def check_decisions(decisions: list, metrics: dict) -> list[str]:
     return []
 
 
+def check_backlogs(workload: dict, runs: list, metrics: dict) -> list[str]:
+    """Every backlog run must be there, be complete and support the summary."""
+    if sorted(run["run"] for run in runs) != list(range(workload["runs"])):
+        return ["raw report does not hold each backlog run exactly once"]
+    for run in runs:
+        sent = run["backlog"] + run["steady_requests"] + run["arrivals_during_drain"]
+        # One more may have been on its way when the backlog ran out.
+        if run["steady_requests"] < workload["steady_requests"] or run["events"] not in (sent, sent + 1):
+            return [f"backlog run {run['run']} did not measure the whole workload"]
+        for name in ("drain_seconds", "capture_p50_ms", "capture_p95_ms", "capture_p99_ms", "lag_p50_ms", "lag_p95_ms", "lag_p99_ms"):
+            value = run[name]
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                return [f"unusable {name} for backlog run {run['run']}"]
+        if any(not run[f"{kind}_p50_ms"] <= run[f"{kind}_p95_ms"] <= run[f"{kind}_p99_ms"] for kind in ("capture", "lag")):
+            return [f"contradictory times for backlog run {run['run']}"]
+        # Every injected failure costs another call, and every call a claim. Half
+        # the expected number leaves room for chance.
+        failures = run["backlog"] * workload["first_attempt_failure_ratio"] / 2
+        if not run["events"] + failures <= run["provider_calls"] <= run["attempts"]:
+            return [f"backlog run {run['run']} shows no injected failures"]
+    summary = {
+        "backlog_runs": len(runs),
+        "backlog_jobs": min(run["backlog"] for run in runs),
+        "drain_jobs_per_second": min(run["backlog"] / run["drain_seconds"] for run in runs),
+        "unfinished_jobs": sum(run["unfinished_jobs"] for run in runs),
+        "wrong_results": sum(run["wrong_results"] for run in runs),
+        "max_attempts_per_event": max(run["max_attempts_per_event"] for run in runs),
+        "steady_capture_p95_ms": statistics.median_low([run["capture_p95_ms"] for run in runs]),
+        "steady_lag_p95_ms": max(run["lag_p95_ms"] for run in runs),
+    }
+    wrong = [name for name, value in summary.items() if not math.isclose(metrics[name], value, rel_tol=1e-9)]
+    return [f"{name} does not match the raw report" for name in wrong]
+
+
 def check_raw(
     ref: str, folder: str, names: list[str], workload: dict, metrics: dict, baseline: str | None
 ) -> list[str]:
     """metrics.json must be exactly what the raw reports say."""
-    combined, results, installs, decisions = {}, [], [], []
+    combined, results, installs, decisions, backlogs = {}, [], [], [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -340,12 +374,15 @@ def check_raw(
         results += report.get("results", [])
         installs += report.get("installs", [])
         decisions += report.get("decisions", [])
+        backlogs += report.get("backlogs", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
         return check_installs(workload, installs, metrics)
     if "decisions" in workload:
         return check_decisions(decisions, metrics)
+    if "backlog" in workload:
+        return check_backlogs(workload, backlogs, metrics)
     if "reference" not in workload:
         return []
     errors = check_sweep(workload, results, metrics)

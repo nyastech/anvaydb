@@ -3,13 +3,17 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anvay_core::JobError;
-use anvay_storage::{Exchange, Finished, Lease, Outcome, Store, StoreError};
+use anvay_storage::{Exchange, ExchangeRequest, Finished, Lease, Outcome, Store, StoreError};
 use tokio::sync::oneshot;
 use tokio::task::{self, JoinError, JoinHandle, JoinSet, spawn_blocking};
 use tokio::time::{Instant, sleep_until, timeout, timeout_at};
 use uuid::Uuid;
 
 use crate::{Counters, Options, Processor, now};
+
+/// How long a busy worker waits for a capture to carry its changes. A steady
+/// stream of captures brings one within this time, and otherwise it costs little.
+const BUSY_PATIENCE: Duration = Duration::from_millis(5);
 
 /// A running worker. Dropping it abandons its jobs, as a crash would.
 pub struct Worker {
@@ -48,6 +52,7 @@ impl Worker {
             running: JoinSet::new(),
             leases: HashMap::new(),
             finished: Vec::new(),
+            busy: false,
         };
         let task = tokio::spawn(runner.run(stopped));
         let abort = AbortOnDrop(task.abort_handle());
@@ -86,6 +91,7 @@ struct Runner<P> {
     leases: HashMap<task::Id, Lease>,
     /// Outcomes not yet stored.
     finished: Vec<Finished>,
+    busy: bool,
 }
 
 /// One attempt at one job.
@@ -156,17 +162,21 @@ impl<P: Processor> Runner<P> {
 
     /// Stores outcomes and starts up to `claim` new jobs.
     async fn exchange(&mut self, claim: usize) -> Result<(), StoreError> {
-        let (store, finished) = (Arc::clone(&self.store), self.finished.clone());
-        let (id, policy) = (self.id, self.options.policy);
+        let store = Arc::clone(&self.store);
+        let (finished, policy) = (self.finished.clone(), self.options.policy);
+        let request = ExchangeRequest { worker: self.id, finished, claim, policy };
+        let patience = if self.busy { BUSY_PATIENCE } else { self.options.poll };
         let done = blocking(move || {
-            if finished.is_empty() && !store.may_have_due_job(now()) {
+            if request.finished.is_empty() && !store.may_have_due_job(now()) {
                 return Ok(Exchange::default());
             }
-            store.exchange(id, &finished, claim, &policy, now)
+            store.exchange_shared(&request, patience, now)
         })
         .await?;
         self.counters.record(&self.finished, &done);
         self.finished.clear();
+        // Every free place was filled, so more is probably waiting.
+        self.busy = claim > 0 && done.claimed.len() == claim;
         for lease in done.claimed {
             // Ends before the lease does, leaving time to store the outcome.
             let limit = policy.lease * 3 / 4;

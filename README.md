@@ -5,7 +5,8 @@ what happened, what an agent concluded, which evidence supports that, and when
 the answer changed, in one process with no external database.
 
 **Status: early development.** Today it stores events durably, suppresses
-duplicate requests and enforces scoped access. Search, corrections, deletion and
+duplicate requests, enforces scoped access and processes events in background
+jobs that survive crashes. Search, corrections, deletion and
 backup are not built yet. The storage format may change without migration.
 
 ## Try it
@@ -31,7 +32,10 @@ curl -fsS -X POST 'http://127.0.0.1:3141/v1/experience?wait=captured' \
   }'
 ```
 
-Run it again and the same `event_id` comes back. The API is described in
+Run it again and the same `event_id` comes back. To see whether the event has
+been processed, call `GET /v1/events/{event_id}/status` with the same token.
+`--metrics-listen` serves totals for operators on a separate, private address.
+The API is described in
 [api/openapi.yaml](api/openapi.yaml).
 
 ## License

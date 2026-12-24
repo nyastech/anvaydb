@@ -70,6 +70,73 @@ paths:
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /v1/events/{event_id}/status:
+    get:
+      summary: Report how far an event's background processing is
+      description: >
+        Needs the same access as reading the event, and returns the same 404
+        otherwise.
+      parameters:
+        - { name: event_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { $ref: "#/components/parameters/Actor" }
+      responses:
+        "200": { description: The status, content: { application/json: { schema: { $ref: "#/components/schemas/JobStatus" } } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/events/{event_id}/replay:
+    post:
+      summary: Process an event again whose job failed
+      description: >
+        Needs an operate grant for the event's exact scope; otherwise it returns
+        the same 404 as for an unknown event. The job gets a fresh set of
+        attempts. After a lost reply, repeat the request: a 409 then means that
+        the first one worked.
+      parameters:
+        - { name: event_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { $ref: "#/components/parameters/Actor" }
+      responses:
+        "202":
+          description: Queued again
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [event_id, status]
+                properties:
+                  event_id: { type: string, format: uuid }
+                  status: { const: captured }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409":
+          description: JOB_NOT_FAILED. Nothing was changed.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/jobs/failed:
+    get:
+      summary: List a scope's failed jobs, oldest event first
+      description: Needs an operate grant for exactly this scope.
+      parameters:
+        - { name: scope, in: query, required: true, schema: { $ref: "#/components/schemas/Scope" } }
+        - { name: after, in: query, description: The next_after of the previous page, schema: { type: string, format: uuid } }
+        - { $ref: "#/components/parameters/Actor" }
+      responses:
+        "200":
+          description: At most 100 jobs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs, next_after]
+                properties:
+                  jobs: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/JobStatus" } }
+                  next_after: { type: [string, "null"], format: uuid, description: Null on the last page }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     bearer: { type: http, scheme: bearer }
@@ -92,12 +159,25 @@ components:
       type: object
       required: [status]
       properties: { status: { enum: [ready, not_ready] } }
+    JobStatus:
+      type: object
+      required: [event_id, status, attempts, last_error, next_attempt_at]
+      properties:
+        event_id: { type: string, format: uuid }
+        status:
+          enum: [captured, processing, retrying, processed, failed, cancelled]
+          description: A failed job is not tried again unless it is replayed.
+        attempts: { type: integer, minimum: 0, description: Since the event was captured or last replayed }
+        last_error:
+          enum: [null, unavailable, timeout, crashed, worker_lost, unreadable]
+          description: Null once the event is processed
+        next_attempt_at: { type: [string, "null"], format: date-time, description: Set while retrying }
     Error:
       type: object
       required: [error_code, message, details]
       properties:
         error_code:
-          enum: [INVALID_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, PAYLOAD_MISMATCH, IDEMPOTENCY_KEY_TAKEN, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, REQUEST_TIMEOUT, SERVER_BUSY, STORAGE_UNAVAILABLE]
+          enum: [INVALID_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, PAYLOAD_MISMATCH, IDEMPOTENCY_KEY_TAKEN, JOB_NOT_FAILED, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, REQUEST_TIMEOUT, SERVER_BUSY, STORAGE_UNAVAILABLE]
         message: { type: string }
         details: { type: object }
     Content:

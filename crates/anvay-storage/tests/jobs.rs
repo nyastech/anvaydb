@@ -4,13 +4,14 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use anvay_core::{Action, CaptureRequest, Fingerprint, JobError, JobPolicy, ScopePath, Timestamp};
 use anvay_storage::{
-    Exchange, FaultPoint, Finished, Identity, Job, JobState, Lease, Options, Outcome, QueueStats,
-    Store, StoreError,
+    Exchange, ExchangeRequest, FaultPoint, Finished, Identity, Job, JobState, Lease, Options,
+    Outcome, QueueStats, Store, StoreError,
 };
 use support::{NOW, SCOPE, grant, login, open, request, tenant_with_access};
 use tempfile::{TempDir, tempdir};
@@ -414,4 +415,67 @@ fn a_due_job_is_always_found_whatever_happened_before() {
             }
         }
     }
+}
+
+/// Counts commits, and fails them once told to.
+fn counted(dir: &Path) -> (Store, Arc<AtomicUsize>, Arc<AtomicBool>) {
+    let (commits, fail) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
+    let (count, failing) = (Arc::clone(&commits), Arc::clone(&fail));
+    let hook = move |point| {
+        if point == FaultPoint::BeforeCommit {
+            count.fetch_add(1, Ordering::SeqCst);
+            if failing.load(Ordering::SeqCst) {
+                return Err(StoreError::Inconsistent("injected"));
+            }
+        }
+        Ok(())
+    };
+    (Store::open(dir, Options { fault: Some(Box::new(hook)) }).unwrap(), commits, fail)
+}
+
+/// Sends a claim that waits for a capture, and returns once it is waiting.
+fn waiting_claim(store: &Arc<Store>) -> std::thread::JoinHandle<Result<Exchange, StoreError>> {
+    let shared = Arc::clone(store);
+    let policy = JobPolicy::default();
+    let request = ExchangeRequest { worker: ONE, finished: vec![], claim: 8, policy };
+    let claim = std::thread::spawn(move || {
+        shared.exchange_shared(&request, Duration::from_secs(20), || NOW)
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    claim
+}
+
+#[test]
+fn job_updates_travel_in_a_captures_write_and_share_its_fate() {
+    let (dir, store, caller, event_id) = one_event();
+    drop(store);
+    let (store, commits, fail) = counted(dir.path());
+    let store = Arc::new(store);
+
+    // Nobody writes, so in the end the worker does.
+    let policy = JobPolicy::default();
+    let alone = ExchangeRequest { worker: ONE, finished: vec![], claim: 1, policy };
+    let lease = store.exchange_shared(&alone, Duration::from_millis(20), || NOW).unwrap().claimed;
+    assert_eq!((lease[0].event_id, commits.load(Ordering::SeqCst)), (event_id, 1));
+    report(&store, lease[0], Outcome::Release, NOW).unwrap();
+
+    // One write for the capture and the claim, and the same once reopened.
+    let before = commits.load(Ordering::SeqCst);
+    let claim = waiting_claim(&store);
+    store.capture(&caller, &numbered(1), || NOW).unwrap();
+    let claimed = claim.join().unwrap().unwrap().claimed;
+    assert_eq!((claimed.len(), claimed[0].event_id), (1, event_id));
+    assert_eq!(commits.load(Ordering::SeqCst), before + 1);
+    let expected = QueueStats { ready: 1, leased: 1, oldest: Some(NOW), ..QueueStats::default() };
+    assert_eq!(store.queue_stats(NOW).unwrap(), expected);
+
+    // A write that fails takes the claim with it, and the worker is told.
+    let claim = waiting_claim(&store);
+    fail.store(true, Ordering::SeqCst);
+    assert!(store.capture(&caller, &numbered(2), || NOW).is_err());
+    assert!(claim.join().unwrap().is_err());
+    drop(store);
+    let store = open(dir.path());
+    assert_eq!(store.queue_stats(NOW).unwrap(), expected);
+    assert_eq!(store.record_counts(caller.tenant()).unwrap().events, 2);
 }

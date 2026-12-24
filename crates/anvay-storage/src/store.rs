@@ -15,6 +15,7 @@ use crate::format::{DataDir, Format, create_private};
 use crate::keys::{CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, Key, Kind, META, STORE_ID};
 use crate::queue::QueueIndex;
 use crate::records::{decode, encode};
+use crate::share::Passenger;
 use crate::wal::LiveLog;
 use crate::{StoreError, wal};
 
@@ -66,6 +67,7 @@ pub struct Store {
     id: Uuid,
     coordinator: Mutex<()>,
     pub(crate) queue: Mutex<QueueIndex>,
+    pub(crate) passenger: Mutex<Option<Passenger>>,
     writable: AtomicBool,
     fault: Option<FaultHook>,
 }
@@ -143,6 +145,7 @@ impl Store {
             id: format.store_id,
             coordinator: Mutex::new(()),
             queue: Mutex::default(),
+            passenger: Mutex::default(),
             writable: AtomicBool::new(true),
             fault: options.fault,
         };

@@ -49,7 +49,7 @@ impl Store {
             self.confirm_durable()?;
             return Ok(captured);
         }
-        let mut batch = WriteBatch::default();
+        let (mut batch, aboard) = self.board(now);
         let tenant = identity.tenant();
         let sequence_key = Key::tenant(Kind::Sequence, tenant).into_bytes();
         let event = Event {
@@ -62,6 +62,7 @@ impl Store {
         let queued = self.add_event(&mut batch, tenant, &event, fingerprint)?;
         self.commit(batch)?;
         self.requeue([queued]);
+        self.arrive(aboard);
         Ok(Captured { event_id: event.event_id, replayed: false })
     }
 

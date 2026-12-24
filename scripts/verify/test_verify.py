@@ -194,6 +194,43 @@ class GateTest(unittest.TestCase):
         for unusable in ([True, True, 0], [True, True, 1.5], [1, True, 1], [True, 1, 1]):
             self.assertIn("unusable", check([unusable, *raw[1:]])[0], unusable)
 
+    def test_backlog_runs_must_each_support_the_summary(self):
+        run = {
+            "backlog": 1000, "steady_requests": 50, "arrivals_during_drain": 9, "events": 1060,
+            "drain_seconds": 5.0, "attempts": 1320, "provider_calls": 1310,
+            "capture_p50_ms": 4.0, "capture_p95_ms": 6.0, "capture_p99_ms": 7.0,
+            "lag_p50_ms": 100.0, "lag_p95_ms": 200.0, "lag_p99_ms": 300.0,
+            "unfinished_jobs": 0, "wrong_results": 0, "max_attempts_per_event": 3,
+        }
+        workload = {"runs": 2, "backlog": 1000, "steady_requests": 50, "first_attempt_failure_ratio": 0.2}
+        summary = {
+            "backlog_runs": 2, "backlog_jobs": 1000, "drain_jobs_per_second": 200.0,
+            "unfinished_jobs": 0, "wrong_results": 0, "max_attempts_per_event": 3,
+            "steady_capture_p95_ms": 6.0, "steady_lag_p95_ms": 200.0,
+        }
+
+        def check(change=None, runs=(0, 1), **claimed):
+            rows = [run | {"run": number} for number in runs]
+            rows[-1] |= change or {}
+            return " ".join(verify.check_backlogs(workload, rows, summary | claimed))
+
+        self.assertEqual(check(), "")
+        for name in summary:
+            self.assertIn(f"{name} does not match", check(**{name: summary[name] + 1}))
+        self.assertIn("exactly once", check(runs=(0,)))
+        self.assertIn("exactly once", check(runs=(0, 0)))
+        for change, reason in (
+            ({"steady_requests": 49, "events": 1059}, "whole workload"),
+            ({"events": 1070}, "whole workload"),
+            ({"drain_seconds": 0}, "unusable"),
+            ({"lag_p95_ms": None}, "unusable"),
+            ({"capture_p95_ms": 8.0}, "contradictory"),
+            ({"provider_calls": 1060, "attempts": 1060}, "injected"),
+            ({"provider_calls": 1330}, "injected"),
+            ({"unfinished_jobs": 1}, "unfinished_jobs"),
+        ):
+            self.assertIn(reason, check(change), change)
+
     def test_a_report_of_a_failed_run_cannot_pass(self):
         for error, accepted in ((None, True), ("server hung at startup", False)):
             self.git("reset", "-q", "--hard", self.base)

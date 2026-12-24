@@ -10,6 +10,7 @@ mod keys;
 mod operate;
 mod queue;
 mod records;
+mod share;
 mod store;
 mod wal;
 
@@ -20,4 +21,5 @@ pub use jobs::{Exchange, Finished, Lease, Outcome};
 pub use operate::FailedPage;
 pub use queue::QueueStats;
 pub use records::{Event, EventText, Job, JobState};
+pub use share::ExchangeRequest;
 pub use store::{FaultPoint, Options, RecordCounts, Store};

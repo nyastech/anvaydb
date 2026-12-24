@@ -9,7 +9,7 @@ use uuid::Uuid;
 use crate::keys::{JOBS, Key, Kind, META, PIPELINE};
 use crate::queue::{QueueChange, queue_key};
 use crate::records::{Event, Job, JobState, QueueEntry};
-use crate::{Store, StoreError};
+use crate::{ExchangeRequest, Store, StoreError};
 
 /// One worker's hold on one job. Passing it back proves which claim it was.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +43,12 @@ pub struct Exchange {
     pub claimed: Vec<Lease>,
     /// Jobs that ran out of attempts because their workers were lost.
     pub abandoned: usize,
+}
+
+/// An exchange that is in a batch but not committed.
+pub struct Prepared {
+    pub done: Exchange,
+    pub queue: Vec<QueueChange>,
 }
 
 fn job_key(tenant: Uuid, event_id: Uuid) -> Vec<u8> {
@@ -130,10 +136,31 @@ impl Store {
         &self, worker: Uuid, finished: &[Finished], claim: usize, policy: &JobPolicy,
         clock: impl FnOnce() -> Timestamp,
     ) -> Result<Exchange, StoreError> {
+        let finished = finished.to_vec();
+        self.exchange_now(&ExchangeRequest { worker, finished, claim, policy: *policy }, clock)
+    }
+
+    pub(crate) fn exchange_now(
+        &self, request: &ExchangeRequest, clock: impl FnOnce() -> Timestamp,
+    ) -> Result<Exchange, StoreError> {
         let _guard = self.begin()?;
         // Read after any wait for the lock, or an expired lease could still count.
         let now = clock();
         let mut batch = WriteBatch::default();
+        let Prepared { done, queue } = self.prepare_exchange(&mut batch, request, now)?;
+        if !batch.is_empty() {
+            self.commit(batch)?;
+            self.requeue(queue);
+        }
+        Ok(done)
+    }
+
+    /// Adds an exchange to an empty batch. The caller must hold the coordinator
+    /// lock until the batch is committed and the queue changes are noted.
+    pub(crate) fn prepare_exchange(
+        &self, batch: &mut WriteBatch, request: &ExchangeRequest, now: Timestamp,
+    ) -> Result<Prepared, StoreError> {
+        let ExchangeRequest { worker, finished, claim, policy } = request;
         let mut done = Exchange::default();
         let mut queue = Vec::new();
         // The batch is not readable yet, so a repeat would look valid again.
@@ -142,22 +169,18 @@ impl Store {
             let state = if seen.contains(&(lease.tenant, lease.event_id)) {
                 None
             } else {
-                self.finish((&mut batch, &mut queue), lease, *outcome, policy, now)?
+                self.finish((batch, &mut queue), lease, *outcome, policy, now)?
             };
             if state.is_some() {
                 seen.insert((lease.tenant, lease.event_id));
             }
             done.finished.push(state);
         }
-        for (tenant, event_id) in self.due_jobs(now, claim)? {
-            let job = (tenant, event_id, worker);
-            queue.push(self.claim(&mut batch, job, policy, now, &mut done)?);
+        for (tenant, event_id) in self.due_jobs(now, *claim)? {
+            let job = (tenant, event_id, *worker);
+            queue.push(self.claim(batch, job, policy, now, &mut done)?);
         }
-        if !batch.is_empty() {
-            self.commit(batch)?;
-            self.requeue(queue);
-        }
-        Ok(done)
+        Ok(Prepared { done, queue })
     }
 
     /// Returns `None`, changing nothing, unless the lease is still in force and

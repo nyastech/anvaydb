@@ -14,5 +14,6 @@ crates/anvay-core/src/scope.rs
 crates/anvay-storage/src/access.rs
 crates/anvay-storage/src/format.rs
 crates/anvay-storage/src/keys.rs
+crates/anvay-storage/src/operate.rs
 crates/anvay-api/src/auth.rs
 migrations/*
