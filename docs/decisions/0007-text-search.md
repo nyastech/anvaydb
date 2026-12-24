@@ -11,6 +11,9 @@ can be deleted at any time without losing anything.
   its event. Phase 3 adds replace and remove entries next to insert.
 - One indexer applies each tenant's changes in order. It replaces documents by
   event ID, so applying a change twice leaves one document.
+- New changes are committed to the index at most every half second, unless more
+  than one page of them is waiting. Each commit competes with captures for the
+  disk: committing every 20 ms cost them up to 15% of their throughput.
 - The applied position of every tenant is stored **inside the index commit**.
   Text and position therefore become durable together, and a crash at any moment
   only repeats work.

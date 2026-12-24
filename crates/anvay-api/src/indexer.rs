@@ -8,9 +8,10 @@ use anvay_index::{IndexError, Progress, TextIndex};
 use tokio::sync::oneshot;
 use tokio::time::timeout;
 
-/// Waiting groups new changes, so they need fewer index commits.
+/// Waiting groups new changes, so they need fewer index commits. Each commit
+/// competes with captures for the disk.
 const IDLE: Duration = Duration::from_millis(500);
-/// Between commits while there is more to do, so captures get their turn at the
+/// Between commits while changes are known to wait, so captures get their turn at the
 /// disk.
 const BUSY: Duration = Duration::from_millis(20);
 /// Doubled for every further failure, since a failed rebuild is costly.
@@ -40,8 +41,8 @@ impl Indexer {
                 let result = catch_unwind(AssertUnwindSafe(|| index.step()));
                 let succeeded = matches!(result, Ok(Ok(_)));
                 wait = match result.unwrap_or(Err(IndexError::Damaged("indexing panicked"))) {
-                    Ok(Progress::Idle) => IDLE,
-                    Ok(Progress::Applied) => BUSY,
+                    Ok(Progress::Idle | Progress::Applied) => IDLE,
+                    Ok(Progress::Behind) => BUSY,
                     Ok(Progress::Rebuilt) => {
                         tracing::info!("the text index was built");
                         BUSY

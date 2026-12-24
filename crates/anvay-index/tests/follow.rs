@@ -190,9 +190,13 @@ fn v05a_11_a_backlog_of_one_tenant_does_not_hold_up_another() {
         capture(&store, &large, &format!("alpha {n}"));
     }
     capture(&store, &small, "alpha");
-    assert_eq!(index.step().unwrap(), Progress::Applied);
+    assert_eq!(index.step().unwrap(), Progress::Behind);
     assert_eq!(find(&index, &small, "alpha").len(), 1);
     assert!(index.position(large.tenant()).unwrap() < 1_000);
+    // The server waits longer once nothing is left behind.
+    assert!((0..10).any(|_| index.step().unwrap() == Progress::Applied));
+    assert_eq!(index.position(large.tenant()), Some(1_000));
+    assert_eq!(index.step().unwrap(), Progress::Idle);
     assert_matches_rebuild(&store, &index);
 }
 
