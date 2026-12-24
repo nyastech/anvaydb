@@ -109,7 +109,7 @@ components:
         - type: object
           additionalProperties: false
           required: [kind, data]
-          properties: { kind: { const: json }, data: { description: Any non-empty JSON value nesting at most 64 levels. Numbers that a 64-bit integer or double cannot hold exactly are refused. } }
+          properties: { kind: { const: json }, data: { description: Any non-empty JSON value nesting at most 64 levels. The whole body may hold at most 10,000 objects and arrays. Numbers that a 64-bit integer or double cannot hold exactly are refused. } }
     Context:
       type: object
       additionalProperties: false

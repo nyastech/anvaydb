@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use anvay_core::{Action, Grant, Principal, ScopePath};
 use anvay_storage::{Options, Store};
 use reqwest::Client;
+use serde_json::json;
 use support::{ACTOR, SCOPE, Server, TOKEN, assert_error, body, capture, event_id, lookup, serve};
+use tokio::task::JoinSet;
 
 /// Starts one upload per capture slot, each promising a body that never comes.
 fn stall_every_slot(address: &str) -> Vec<TcpStream> {
@@ -164,8 +166,61 @@ fn a_large_log_is_not_read_into_memory_at_startup() {
     let log = std::fs::File::create(dir.path().join("db/999999.log")).unwrap();
     log.set_len(64 << 20).unwrap();
     let server = Server::start(dir.path());
+    let peak = peak_mib(&server);
+    assert!(peak < 64, "{peak} MiB");
+}
+
+#[cfg(target_os = "linux")]
+fn peak_mib(server: &Server) -> u64 {
     let status = std::fs::read_to_string(format!("/proc/{}/status", server.id())).unwrap();
     let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:")).unwrap();
-    let peak_kib: u64 = peak.trim().trim_end_matches(" kB").parse().unwrap();
-    assert!(peak_kib < 64 << 10, "{peak_kib} KiB");
+    peak.trim().trim_end_matches(" kB").parse::<u64>().unwrap() / 1024
+}
+
+/// Decoded, a tiny object takes about 100 times its size as text.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn bodies_full_of_tiny_objects_do_not_exhaust_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let send = |key: String, data: String| {
+        let mut sent = body(&key, "");
+        sent["content"] = json!({ "kind": "json", "data": "DATA" });
+        let raw = sent.to_string().replace("\"DATA\"", &data);
+        let request = Client::new().post(format!("{}/v1/experience", server.base));
+        request.bearer_auth(TOKEN).header("Content-Type", "application/json").body(raw).send()
+    };
+    let objects = |count: usize| format!("[{}]", vec!["{\"\":0}"; count].join(","));
+    let mut requests = JoinSet::new();
+    for index in 0..16 {
+        requests.spawn(send(format!("many{index}"), objects(145_000)));
+    }
+    for response in requests.join_all().await {
+        assert_error(response.unwrap(), 400, "INVALID_REQUEST").await;
+    }
+    // The body, its content, context and labels, and the outer array count too.
+    let accepted = send("most".into(), objects(10_000 - 5)).await.unwrap();
+    event_id(accepted).await;
+    assert_error(send("over".into(), objects(10_000 - 4)).await.unwrap(), 400, "INVALID_REQUEST")
+        .await;
+    let peak = peak_mib(&server);
+    assert!(peak < 192, "{peak} MiB");
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn many_lookups_of_a_large_event_do_not_exhaust_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let mut sent = body("numbers", "");
+    sent["content"] = json!({ "kind": "json", "data": vec![0; 520_000] });
+    let id = event_id(capture(&server.base, TOKEN, &sent).await).await;
+    let mut requests = JoinSet::new();
+    for _ in 0..64 {
+        let (base, id) = (server.base.clone(), id.clone());
+        requests.spawn(async move { lookup(&base, TOKEN, &id).await.status() });
+    }
+    assert!(requests.join_all().await.iter().all(|status| *status == 200));
+    let peak = peak_mib(&server);
+    assert!(peak < 1024, "{peak} MiB");
 }

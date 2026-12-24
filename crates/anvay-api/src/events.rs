@@ -17,6 +17,7 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::auth::{Caller, now};
+use crate::containers::{self, MAX_CONTAINERS};
 use crate::error::ApiError;
 use crate::object::Object;
 use crate::{AppState, numbers};
@@ -61,6 +62,11 @@ struct CaptureBody {
 }
 
 fn parse(bytes: &[u8]) -> Result<CaptureRequest, ApiError> {
+    // Before decoding, which is what uses the memory.
+    if containers::count(bytes) > MAX_CONTAINERS {
+        let limit = format!("a body may hold at most {MAX_CONTAINERS} objects and arrays");
+        return Err(ApiError::invalid(limit));
+    }
     // serde's message can quote the input, so only the position is returned.
     let Object(body): Object<CaptureBody> = serde_json::from_slice(bytes).map_err(|error| {
         let (line, column) = (error.line(), error.column());
@@ -155,9 +161,15 @@ pub async fn lookup(
     // Not an ID, so no such event. That includes a path that is not UTF-8.
     let Path(event_id) = path.map_err(|_| ApiError::not_found())?;
     let event_id = Uuid::parse_str(&event_id).map_err(|_| ApiError::not_found())?;
+    let slot = Arc::clone(&state.lookups).acquire_owned();
+    let slot = slot.await.map_err(|_| ApiError::unavailable())?;
     // Rendered there too, because a large event would hold up other requests.
     let event = state
-        .storage(move |store| Ok(store.event(&identity, event_id, now)?.map(render)))
+        .storage(move |store| {
+            // Held while decoded, even if the client disconnects.
+            let _slot = slot;
+            Ok(store.event(&identity, event_id, now)?.map(render))
+        })
         .await?
         .ok_or_else(ApiError::not_found)??;
     Ok(([(CONTENT_TYPE, "application/json")], event))

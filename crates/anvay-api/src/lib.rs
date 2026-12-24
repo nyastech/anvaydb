@@ -1,6 +1,7 @@
 //! HTTP routes for `AnvayDB`.
 
 mod auth;
+mod containers;
 mod error;
 mod events;
 mod numbers;
@@ -30,12 +31,16 @@ const MAX_STORAGE_CALLS: usize = 64;
 /// Captures whose bodies may be in memory at once. Writes are serialized, so
 /// more would only use memory. The rest wait before their bodies are read.
 const MAX_CAPTURES: usize = 16;
+/// Lookups that may decode an event at once, which can take over 30 times its
+/// stored size. Decoding keeps a processor busy, so more would not be faster.
+const MAX_LOOKUPS: usize = 16;
 
 #[derive(Clone)]
 struct AppState {
     store: Arc<Store>,
     storage_calls: Arc<Semaphore>,
     captures: Arc<Semaphore>,
+    lookups: Arc<Semaphore>,
     readiness: Readiness,
 }
 
@@ -71,6 +76,7 @@ pub fn router(store: Arc<Store>) -> Router {
         store,
         storage_calls: Arc::new(Semaphore::new(MAX_STORAGE_CALLS)),
         captures: Arc::new(Semaphore::new(MAX_CAPTURES)),
+        lookups: Arc::new(Semaphore::new(MAX_LOOKUPS)),
         readiness: Readiness::default(),
     };
     Router::new()
