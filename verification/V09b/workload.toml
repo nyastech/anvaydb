@@ -1,0 +1,60 @@
+seed = 20261225
+runs = 5
+events = 100000
+workspaces = 100
+dimension = 1536
+# An agent and six peers.
+scopes_per_batch = 7
+batches_per_second = 5
+recalls_per_second = 20
+writes_per_second = 5
+clients = 16
+# How long the test provider takes for each call.
+provider_delay_ms = 100
+minimum_recalls = 10000
+frozen_queries = 2000
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "hybrid_runs"
+min = 5
+
+[[gate]]
+metric = "hybrid_requests"
+min = 10000
+
+[[gate]]
+metric = "hybrid_p95_ms"
+max = 200
+
+[[gate]]
+metric = "hybrid_p99_ms"
+max = 1200
+
+[[gate]]
+metric = "batch_p95_ms"
+max = 350
+
+[[gate]]
+metric = "hybrid_errors"
+max = 0
+
+[[gate]]
+metric = "unauthorized_results"
+max = 0
+
+[[gate]]
+metric = "capture_p95_ms"
+max = 20
+
+[[gate]]
+metric = "frozen_queries"
+min = 2000
+
+[[gate]]
+metric = "lexical_changes"
+max = 0
+
+[[gate]]
+metric = "recall_at_10_difference_lower"
+min = -0.01

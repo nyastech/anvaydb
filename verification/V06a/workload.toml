@@ -1,0 +1,33 @@
+seed = 20261225
+runs = 5
+events = 100000
+workspaces = 100
+dimension = 1536
+# Workspaces are of very different sizes. Report each group separately.
+selectivity = ["largest", "median", "smallest"]
+queries_per_group = 700
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "vector_runs"
+min = 5
+
+[[gate]]
+metric = "vector_events"
+min = 100000
+
+[[gate]]
+metric = "vector_dimension"
+min = 1536
+
+[[gate]]
+metric = "exact_mismatches"
+max = 0
+
+[[gate]]
+metric = "vector_query_p95_ms"
+max = 100
+
+[[gate]]
+metric = "vector_peak_rss_mib"
+max = 1024
