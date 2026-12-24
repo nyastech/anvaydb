@@ -39,11 +39,11 @@ enum Command {
         data_dir: PathBuf,
         #[arg(long, default_value = "127.0.0.1:3141")]
         listen: SocketAddr,
-        /// Enables synthetic demo access. Never use it with real data.
+        /// Enables synthetic demo access. Never use it with real data. The
+        /// token comes only from `ANVAY_DEMO_TOKEN`, since other users of the
+        /// machine can read a command line.
         #[arg(long)]
         profile: Option<Profile>,
-        #[arg(long, env = "ANVAY_DEMO_TOKEN", hide_env_values = true)]
-        demo_token: Option<String>,
     },
 }
 
@@ -85,12 +85,13 @@ fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
-    let Command::Serve { data_dir, listen, profile, demo_token } = Cli::parse().command;
+    let Command::Serve { data_dir, listen, profile } = Cli::parse().command;
     // Checked before the store opens, so a refused start changes no files.
     let demo_token = match profile {
         None => None,
         Some(Profile::Demo) => Some(
-            demo_token
+            std::env::var("ANVAY_DEMO_TOKEN")
+                .ok()
                 .filter(|token| token.len() >= MIN_TOKEN_BYTES && token.bytes().all(is_token_byte))
                 .ok_or("the demo profile needs ANVAY_DEMO_TOKEN with at least 32 letters, digits or -._~+/=")?,
         ),

@@ -237,6 +237,11 @@ fn v01a_04_demo_without_a_token_fails_and_creates_nothing() {
         refused.args(["--profile", "demo"]).env("ANVAY_DEMO_TOKEN", token);
         assert!(!refused.status().unwrap().success(), "{token}");
     }
+    // On the command line, other users of the machine could read it.
+    let mut exposed = command(&data);
+    exposed.args(["--profile", "demo", "--demo-token", TOKEN]).env("ANVAY_DEMO_TOKEN", TOKEN);
+    let output = exposed.stderr(std::process::Stdio::piped()).output().unwrap();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unexpected argument"));
     assert!(!data.exists());
 }
 
