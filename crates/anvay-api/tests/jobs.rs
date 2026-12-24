@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use anvay_api::{Config, Limits};
 use anvay_core::{Action, Fingerprint, Grant, JobError, JobPolicy, Principal, ScopePath};
 use anvay_storage::{Event, Options, Store};
 use anvay_worker::Processor;
@@ -64,6 +65,7 @@ struct Local {
 }
 
 async fn serve(store: Arc<Store>, provider: &Arc<Provider>) -> Local {
+    let index = Arc::new(support::index(&store));
     let listen = async || TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (public, metrics) = (listen().await, listen().await);
     let base = format!("http://{}", public.local_addr().unwrap());
@@ -75,10 +77,14 @@ async fn serve(store: Arc<Store>, provider: &Arc<Provider>) -> Local {
         ..anvay_worker::Options::default()
     };
     let (stop, stopped) = oneshot::channel::<()>();
-    let processor = Remote(Arc::clone(provider));
+    let config = Config {
+        processor: Remote(Arc::clone(provider)),
+        jobs: options,
+        limits: Limits::default(),
+    };
     let task = tokio::spawn(async move {
         let stopped = async { drop(stopped.await) };
-        anvay_api::serve(store, processor, options, public, Some(metrics), stopped).await.unwrap();
+        anvay_api::serve(store, index, config, public, Some(metrics), stopped).await.unwrap();
     });
     Local { base, metrics: metrics_url, stop, task }
 }
@@ -171,7 +177,7 @@ async fn v04_01_a_captured_event_is_processed_and_stays_so() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::start(dir.path());
     let id = event_id(capture(&server.base, TOKEN, &sent).await).await;
-    let done = wait_for(&server.base, &id, "processed").await.pop().unwrap();
+    let done = wait_for(&server.base, &id, "indexed").await.pop().unwrap();
     assert_eq!((&done["attempts"], &done["last_error"]), (&json!(1), &Value::Null));
     drop(server);
     let server = Server::start(dir.path());
@@ -264,7 +270,7 @@ async fn v04_08_a_failed_job_is_replayed_once_and_no_other_is() {
     server.task.await.unwrap();
     provider.hangs.store(false, Ordering::Relaxed);
     let server = serve(Arc::clone(&store), &provider).await;
-    let done = wait_for(&server.base, &id, "processed").await.pop().unwrap();
+    let done = wait_for(&server.base, &id, "indexed").await.pop().unwrap();
     assert_error(replay(&server.base, TOKEN, &id).await, 409, "JOB_NOT_FAILED").await;
     assert_eq!(status(&server.base, &id).await, done);
 }
@@ -343,7 +349,7 @@ async fn v04_13_stopping_releases_a_running_job_at_once() {
     drop(store);
     provider.hangs.store(false, Ordering::Relaxed);
     let server = serve(open(dir.path()), &provider).await;
-    let done = wait_for(&server.base, &id, "processed").await.pop().unwrap();
+    let done = wait_for(&server.base, &id, "indexed").await.pop().unwrap();
     assert_eq!(done["attempts"], 1, "the stopped attempt was given back");
 }
 

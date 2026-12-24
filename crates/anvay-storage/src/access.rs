@@ -200,18 +200,25 @@ impl Store {
         &self, identity: &Identity, scope: &ScopePath, action: Action,
         clock: impl FnOnce() -> Timestamp,
     ) -> Result<(), StoreError> {
+        self.check_access_at(&self.snapshot(), identity, scope, action, clock)
+    }
+
+    /// Like [`Self::check_access`], in a view that the caller also reads from.
+    pub(crate) fn check_access_at(
+        &self, view: &Snapshot<'_>, identity: &Identity, scope: &ScopePath, action: Action,
+        clock: impl FnOnce() -> Timestamp,
+    ) -> Result<(), StoreError> {
         // One view, so the credential and grant were live at the same moment.
         // The time is read after it: an earlier time could match a grant added
         // since with a credential that expired before that grant existed.
-        let view = self.snapshot();
         let now = clock();
-        let live = self.live_credential(&view, identity.credential, now)?;
+        let live = self.live_credential(view, identity.credential, now)?;
         // Callers read records using `identity`, so it must be what is checked.
         if live.tenant != identity.tenant || live.principal != identity.principal {
             return Err(StoreError::Denied);
         }
         let key = grant_key(live.tenant, &live.principal, scope, action);
-        let grant: Option<Grant> = self.get_at(&view, ACCESS, &key)?;
+        let grant: Option<Grant> = self.get_at(view, ACCESS, &key)?;
         authorize(&grant, &live.principal, scope, action, now).map_err(|_| StoreError::Denied)
     }
 

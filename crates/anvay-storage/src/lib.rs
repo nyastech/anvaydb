@@ -10,6 +10,7 @@ mod jobs;
 mod keys;
 mod operate;
 mod queue;
+mod recall;
 mod records;
 mod share;
 mod store;

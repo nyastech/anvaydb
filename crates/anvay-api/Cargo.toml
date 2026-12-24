@@ -14,9 +14,12 @@ path = "src/main.rs"
 
 [dependencies]
 anvay-core.workspace = true
+anvay-index.workspace = true
+anvay-recall.workspace = true
 anvay-storage.workspace = true
 anvay-worker.workspace = true
 axum.workspace = true
+bytes.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

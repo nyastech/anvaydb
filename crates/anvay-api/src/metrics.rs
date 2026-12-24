@@ -1,6 +1,7 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
+use anvay_index::{IndexError, TextIndex};
 use anvay_storage::{QueueStats, Store};
 use anvay_worker::{Counters, Totals, now};
 use axum::Router;
@@ -15,17 +16,18 @@ use tokio::sync::Mutex;
 struct Source {
     store: Arc<Store>,
     counters: Arc<Counters>,
+    index: Arc<TextIndex>,
     turn: Arc<Mutex<()>>,
 }
 
 /// Totals for the whole server, without a login. Serve it only on an address
 /// that the operator alone can reach.
-pub fn router(store: Arc<Store>, counters: Arc<Counters>) -> Router {
-    let source = Arc::new(Source { store, counters, turn: Arc::default() });
+pub fn router(store: Arc<Store>, index: Arc<TextIndex>, counters: Arc<Counters>) -> Router {
+    let source = Arc::new(Source { store, counters, index, turn: Arc::default() });
     Router::new().route("/metrics", get(metrics)).with_state(source)
 }
 
-fn render(stats: QueueStats, totals: Totals, writable: bool) -> String {
+fn render(stats: QueueStats, lag: Option<u64>, totals: Totals, writable: bool) -> String {
     let mut text = String::new();
     let mut family = |name: &str, kind: &str, help: &str, rows: &[(&str, String)]| {
         // Writing to a string cannot fail.
@@ -45,6 +47,13 @@ fn render(stats: QueueStats, totals: Totals, writable: bool) -> String {
     family("anvay_jobs", "gauge", "Jobs that are not finished, by state.", &rows);
     let name = "anvay_oldest_job_age_seconds";
     family(name, "gauge", "Age of the oldest unfinished job.", &[("", age)]);
+    let ready = u8::from(lag.is_some()).to_string();
+    family("anvay_text_index_ready", "gauge", "0 while it is being rebuilt.", &[("", ready)]);
+    // Left out while there is no index, since any number would mislead.
+    if let Some(lag) = lag {
+        let name = "anvay_text_index_lag_changes";
+        family(name, "gauge", "Changes not searchable yet.", &[("", lag.to_string())]);
+    }
     let writable = u8::from(writable).to_string();
     family("anvay_store_writable", "gauge", "0 after a storage failure.", &[("", writable)]);
     for (name, help, value) in [
@@ -63,17 +72,18 @@ fn render(stats: QueueStats, totals: Totals, writable: bool) -> String {
 async fn metrics(State(source): State<Arc<Source>>) -> impl IntoResponse {
     let turn = Arc::clone(&source.turn).lock_owned().await;
     let store = Arc::clone(&source.store);
+    let index = Arc::clone(&source.index);
     let stats = tokio::task::spawn_blocking(move || {
         // Held by the count itself: a disconnected client must not free it early.
         let _turn = turn;
-        store.queue_stats(now())
+        Ok::<_, IndexError>((store.queue_stats(now())?, index.lag()?))
     })
     .await;
-    if let Ok(Ok(stats)) = stats {
-        let text = render(stats, source.counters.totals(), source.store.is_writable());
+    if let Ok(Ok((stats, lag))) = stats {
+        let text = render(stats, lag, source.counters.totals(), source.store.is_writable());
         Ok(([(CONTENT_TYPE, "text/plain; version=0.0.4")], text))
     } else {
-        tracing::error!("the job queue could not be counted");
+        tracing::error!("the job queue or the index lag could not be counted");
         Err(StatusCode::SERVICE_UNAVAILABLE)
     }
 }

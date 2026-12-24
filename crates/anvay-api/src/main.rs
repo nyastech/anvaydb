@@ -7,7 +7,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
+use anvay_api::{Config, Limits};
 use anvay_core::{Action, Grant, Principal, ScopePath};
+use anvay_index::TextIndex;
 use anvay_storage::{Options, Store};
 use anvay_worker::Fingerprinter;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -109,6 +111,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         // An earlier demo run must not leave its access behind.
         None => store.revoke_credentials(DEMO_TENANT)?,
     }
+    let store = Arc::new(store);
+    let index = Arc::new(TextIndex::open(Arc::clone(&store), &data_dir));
     // Before the address is announced, since a stop signal may follow at once.
     let stop = stop_signal()?;
     writeln!(std::io::stdout(), "listening on http://{}", listener.local_addr()?)?;
@@ -116,8 +120,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
         // Not on stdout, which whoever reads the address above may have closed.
         tracing::info!("metrics on http://{}/metrics", metrics.local_addr()?);
     }
-    let options = anvay_worker::Options::default();
-    anvay_api::serve(Arc::new(store), Fingerprinter, options, listener, metrics, stop).await?;
+    let config = Config {
+        processor: Fingerprinter,
+        jobs: anvay_worker::Options::default(),
+        limits: Limits::default(),
+    };
+    anvay_api::serve(store, index, config, listener, metrics, stop).await?;
     Ok(())
 }
 

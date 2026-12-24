@@ -11,10 +11,12 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use anvay_api::{Config, Limits};
 use anvay_core::{
     Action, CaptureRequest, Content, Fingerprint, Grant, JobError, JobPolicy, Modality, Principal,
     ScopePath,
 };
+use anvay_index::TextIndex;
 use anvay_storage::{Event, Identity, JobState, Store};
 use anvay_worker::{Options, Processor, Worker, now};
 use clap::Parser;
@@ -212,9 +214,11 @@ async fn drain(
         return Err("the lost worker held no jobs".into());
     }
     let (shared, processor) = (Arc::clone(store), Provider(Arc::clone(provider)));
+    let index = Arc::new(TextIndex::open(Arc::clone(store), store.data_dir()));
+    let config = Config { processor, jobs: options, limits: Limits::default() };
     let stopped = async { drop(stop.await) };
     let server = tokio::spawn(async move {
-        anvay_api::serve(shared, processor, options, listener, None, stopped).await?;
+        anvay_api::serve(shared, index, config, listener, None, stopped).await?;
         Ok(())
     });
     arrivals.start();

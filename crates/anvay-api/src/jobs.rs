@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use anvay_core::{ScopePath, Timestamp};
 use anvay_storage::{Job, JobState};
 use anvay_worker::now;
@@ -15,7 +17,7 @@ use crate::error::ApiError;
 
 const PAGE: usize = 100;
 
-fn time(value: Timestamp) -> Result<String, ApiError> {
+pub fn time(value: Timestamp) -> Result<String, ApiError> {
     value.to_rfc3339().map_err(|_| ApiError::unavailable())
 }
 
@@ -25,12 +27,13 @@ pub fn event_id(path: Result<Path<String>, PathRejection>) -> Result<Uuid, ApiEr
     Uuid::parse_str(&id).map_err(|_| ApiError::not_found())
 }
 
-fn describe(event_id: Uuid, job: &Job) -> Result<Value, ApiError> {
+fn describe(event_id: Uuid, job: &Job, indexed: bool) -> Result<Value, ApiError> {
     let (status, next) = match job.state {
         // An attempt was made and failed, so this is a retry.
         JobState::Pending { due } if job.error.is_some() => ("retrying", Some(due)),
         JobState::Pending { .. } => ("captured", None),
         JobState::Leased { .. } => ("processing", None),
+        JobState::Done { .. } if indexed => ("indexed", None),
         JobState::Done { .. } => ("processed", None),
         JobState::Failed { .. } => ("failed", None),
         // Its event was removed, so it is as unknown as the event.
@@ -50,8 +53,20 @@ pub async fn status(
     path: Result<Path<String>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let id = event_id(path)?;
-    let job = state.storage(move |store| store.job_status(&identity, id, now)).await?;
-    describe(id, &job.ok_or_else(ApiError::not_found)?).map(Json)
+    let index = Arc::clone(&state.index);
+    let found = state
+        .storage(move |store| {
+            let Some(job) = store.job_status(&identity, id, now)? else { return Ok(None) };
+            let revision = store.event_revision(identity.tenant(), id)?;
+            // The index's position moves only once searches can see the change.
+            let indexed = revision
+                .zip(index.position(identity.tenant()))
+                .is_some_and(|(revision, position)| position >= revision);
+            Ok(Some((job, indexed)))
+        })
+        .await?;
+    let (job, indexed) = found.ok_or_else(ApiError::not_found)?;
+    describe(id, &job, indexed).map(Json)
 }
 
 /// Replays only a failed job. A repeated request gets a 409, since the first
@@ -84,6 +99,6 @@ pub async fn failed(
         .await?;
     let next = page.jobs.last().filter(|_| page.more).map(|(id, _)| *id);
     let jobs: Vec<Value> =
-        page.jobs.iter().map(|(id, job)| describe(*id, job)).collect::<Result<_, _>>()?;
+        page.jobs.iter().map(|(id, job)| describe(*id, job, false)).collect::<Result<_, _>>()?;
     Ok(Json(json!({ "jobs": jobs, "next_after": next })))
 }

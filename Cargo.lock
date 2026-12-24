@@ -66,9 +66,12 @@ name = "anvay-api"
 version = "0.0.1"
 dependencies = [
  "anvay-core",
+ "anvay-index",
+ "anvay-recall",
  "anvay-storage",
  "anvay-worker",
  "axum",
+ "bytes",
  "clap",
  "reqwest",
  "serde",
@@ -109,6 +112,18 @@ dependencies = [
  "tracing",
  "unicode-normalization",
  "unicode-segmentation",
+ "uuid",
+]
+
+[[package]]
+name = "anvay-recall"
+version = "0.0.1"
+dependencies = [
+ "anvay-core",
+ "anvay-index",
+ "anvay-storage",
+ "tempfile",
+ "thiserror",
  "uuid",
 ]
 
@@ -1024,6 +1039,7 @@ version = "0.0.1"
 dependencies = [
  "anvay-api",
  "anvay-core",
+ "anvay-index",
  "anvay-storage",
  "anvay-worker",
  "clap",

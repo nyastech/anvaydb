@@ -6,7 +6,9 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use anvay_api::Limits;
 use anvay_core::Timestamp;
+use anvay_index::TextIndex;
 use anvay_storage::{Options, Store};
 use reqwest::{Client, RequestBuilder, Response};
 use serde_json::{Value, json};
@@ -131,10 +133,16 @@ pub fn assert_hidden(errors: &[Value], private: &[String]) {
     }
 }
 
+pub fn index(store: &Arc<Store>) -> TextIndex {
+    TextIndex::open(Arc::clone(store), store.data_dir())
+}
+
 pub async fn serve(store: impl Into<Arc<Store>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let app = anvay_api::router(store.into());
+    let store = store.into();
+    let index = Arc::new(index(&store));
+    let app = anvay_api::router(store, index, Limits::default());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     base
 }

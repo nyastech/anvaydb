@@ -42,7 +42,7 @@ can be deleted at any time without losing anything.
 - **Results do not depend on data the caller cannot read.** Word statistics
   over the whole index would let one tenant's text change another's ranking, so
   scoring uses only the requested scope's documents. Scores are not returned.
-- Ties are broken by newest observation, then event ID, so that equal requests
+- Ties are broken by newest observation, then highest event ID, so that equal requests
   get equal answers.
 - Words are split on Unicode boundaries, lower-cased and compatibility-folded.
   Exact IDs and domains match as a whole and by their parts.
@@ -53,7 +53,26 @@ can be deleted at any time without losing anything.
 - Content is untrusted. It is returned as data with its source, never as advice.
 - Only the `events` layer has data in this phase. The other known layers return
   empty lists. An unknown layer is an error.
+- `max_text_bytes` limits all texts together. Each result may use an equal share
+  of what the results before it left over. A cut text is marked, and a lookup
+  returns all of it.
+- A reply says whether its scope has events that the search could not see yet. It
+  looks at the scope's own changes, so other scopes do not show. Only a backlog
+  of 200 changes or more in the tenant is reported as behind without looking.
+- An event whose text changed after it was indexed is left out until the index
+  has the new text, since it may no longer match.
 
 ## Opening the server to a network
 A container listens on a network, so decision 0002's limits come first: open
 connections, memory held by unsent replies, and the time a reply may take.
+
+- 512 connections. The operating system keeps the next ones waiting.
+- A connection may be idle for 30 seconds, a request may take 60 seconds, and the
+  client may take 30 seconds to read a reply. Time counts for the whole reply, so
+  reading a byte at a time gains nothing.
+- 128 MiB for replies that are not read yet, and 32 MiB for one caller, set aside
+  before a reply is built. Without it a request waits 5 seconds and then gets a
+  503 `SERVER_BUSY`.
+
+These limits keep one slow caller from stopping the others. They are no defence
+against a flood of connections, which belongs to a proxy in front of the server.

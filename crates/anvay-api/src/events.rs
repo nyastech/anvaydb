@@ -25,6 +25,10 @@ use crate::jobs::event_id;
 use crate::object::Object;
 use crate::{AppState, numbers};
 
+/// More than any event takes. A stored event is no larger than its request, and
+/// a lookup adds only names and times.
+const MAX_EVENT_REPLY: usize = crate::MAX_BODY_BYTES + 64 * 1024;
+
 /// A stalled upload must not keep its capture slot.
 const BODY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -91,14 +95,14 @@ fn parse(bytes: &[u8]) -> Result<CaptureRequest, ApiError> {
     })
 }
 
-fn is_json(headers: &HeaderMap) -> bool {
+pub fn is_json(headers: &HeaderMap) -> bool {
     let value = headers.get(CONTENT_TYPE).and_then(|value| value.to_str().ok());
     // Parameters such as a charset may follow. JSON is always UTF-8.
     let kind = value.and_then(|value| value.split(';').next());
     kind.is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
 }
 
-async fn read_body(request: Request) -> Result<Bytes, ApiError> {
+pub async fn read_body(request: Request) -> Result<Bytes, ApiError> {
     let body = timeout(BODY_TIMEOUT, Bytes::from_request(request, &()))
         .await
         .map_err(|_| ApiError::body_timeout())?;
@@ -179,6 +183,7 @@ pub async fn lookup(
     path: Result<Path<String>, PathRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     let event_id = event_id(path)?;
+    let reserved = state.replies.reserve(&identity, MAX_EVENT_REPLY).await?;
     let slot = Arc::clone(&state.lookups).acquire_owned();
     let slot = slot.await.map_err(|_| ApiError::unavailable())?;
     // Rendered there too, because a large event would hold up other requests.
@@ -190,5 +195,5 @@ pub async fn lookup(
         })
         .await?
         .ok_or_else(ApiError::not_found)??;
-    Ok(([(CONTENT_TYPE, "application/json")], event))
+    Ok(([(CONTENT_TYPE, "application/json")], reserved.hold(event)))
 }

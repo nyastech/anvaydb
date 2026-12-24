@@ -142,6 +142,20 @@ impl TextIndex {
         self.live().map(|live| live.position(tenant))
     }
 
+    /// Changes that searches cannot see yet, over all tenants, or `None` while no
+    /// complete index exists.
+    ///
+    /// # Errors
+    /// Fails if the store cannot be read.
+    pub fn lag(&self) -> Result<Option<u64>, IndexError> {
+        let Some(live) = self.live() else { return Ok(None) };
+        let covered = live.positions();
+        let behind = newest(&self.store)?.into_iter().map(|(tenant, newest)| {
+            newest.saturating_sub(covered.get(&tenant).copied().unwrap_or(0))
+        });
+        Ok(Some(behind.sum()))
+    }
+
     /// Events of exactly this scope that may match, best first. Read each from
     /// the store before showing it.
     ///
