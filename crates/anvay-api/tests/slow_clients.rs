@@ -39,7 +39,7 @@ async fn serve(dir: &std::path::Path, limits: Limits) -> String {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let index = Arc::new(support::index(&store));
     let jobs = anvay_worker::Options::default();
-    let config = Config { processor: Fingerprinter, jobs, limits };
+    let config = Config { processor: Fingerprinter, jobs, limits, embeddings: None };
     tokio::spawn(anvay_api::serve(store, index, config, listener, None, std::future::pending()));
     base
 }

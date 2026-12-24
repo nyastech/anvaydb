@@ -178,8 +178,13 @@ fn unsafe_or_impossible_settings_are_refused_without_naming_the_key() {
     let settings = |url: &str, model: &str, dimension, key: &str| {
         let space =
             anvay_storage::VectorSpace { model: model.into(), version: "1".into(), dimension };
-        Provider::new(anvay_embedding::Settings { url: url.into(), key: Some(key.into()), space })
-            .err()
+        Provider::new(anvay_embedding::Settings {
+            url: url.into(),
+            key: Some(key.into()),
+            space,
+            minimum_similarity: 0.0,
+        })
+        .err()
     };
     let https = "https://example.com/v1/embeddings";
     for (url, model, dimension, key, expected) in [

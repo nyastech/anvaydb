@@ -81,6 +81,7 @@ async fn serve(store: Arc<Store>, provider: &Arc<Provider>) -> Local {
         processor: Remote(Arc::clone(provider)),
         jobs: options,
         limits: Limits::default(),
+        embeddings: None,
     };
     let task = tokio::spawn(async move {
         let stopped = async { drop(stopped.await) };

@@ -115,6 +115,11 @@ impl Embeddings {
     }
 
     #[must_use]
+    pub const fn minimum_similarity(&self) -> f32 {
+        self.provider.minimum_similarity()
+    }
+
+    #[must_use]
     pub fn totals(&self) -> Totals {
         let Counters { embedded, skipped, failures } = &self.counters;
         let [embedded, skipped, failures] =

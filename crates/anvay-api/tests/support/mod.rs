@@ -142,7 +142,7 @@ pub async fn serve(store: impl Into<Arc<Store>>) -> String {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let store = store.into();
     let index = Arc::new(index(&store));
-    let app = anvay_api::router(store, index, Limits::default());
+    let app = anvay_api::router(store, index, None, Limits::default());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     base
 }

@@ -1,5 +1,7 @@
 //! The `anvaydb` server executable.
 
+mod embedding_options;
+
 use std::error::Error;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
@@ -10,6 +12,7 @@ use std::time::Duration;
 
 use anvay_api::{Config, Limits};
 use anvay_core::{Action, Grant, Principal, ScopePath};
+use anvay_embedding::{Embeddings, Provider};
 use anvay_index::TextIndex;
 use anvay_storage::{Options, Store};
 use anvay_worker::Fingerprinter;
@@ -17,6 +20,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use uuid::Uuid;
+
+use crate::embedding_options::EmbeddingOptions;
 
 const DEMO_TENANT: Uuid = Uuid::from_u128(0xde30);
 const DEMO_ACTOR: &str = "agent:prospector";
@@ -50,6 +55,8 @@ enum Command {
         /// machine can read a command line.
         #[arg(long)]
         profile: Option<Profile>,
+        #[command(flatten)]
+        embedding: EmbeddingOptions,
     },
     /// Succeed if the server at this address can store events now.
     Health {
@@ -115,33 +122,37 @@ fn check_health(mut address: SocketAddr) -> Result<(), Box<dyn Error>> {
 async fn run() -> Result<(), Box<dyn Error>> {
     match Cli::parse().command {
         Command::Health { address } => check_health(address),
-        Command::Serve { data_dir, listen, metrics_listen, profile } => {
-            serve(data_dir, listen, metrics_listen, profile).await
+        Command::Serve { data_dir, listen, metrics_listen, profile, embedding } => {
+            // Checked before the store opens, so a refused start changes no files.
+            let provider = embedding.provider()?;
+            serve(data_dir, listen, metrics_listen, demo_token(profile)?, provider).await
         }
     }
 }
 
+fn demo_token(profile: Option<Profile>) -> Result<Option<String>, &'static str> {
+    let Some(Profile::Demo) = profile else { return Ok(None) };
+    let token = std::env::var("ANVAY_DEMO_TOKEN").ok();
+    token
+        .filter(|token| token.len() >= MIN_TOKEN_BYTES && token.bytes().all(is_token_byte))
+        .ok_or(
+            "the demo profile needs ANVAY_DEMO_TOKEN with at least 32 letters, digits or -._~+/=",
+        )
+        .map(Some)
+}
+
 async fn serve(
     data_dir: PathBuf, listen: SocketAddr, metrics_listen: Option<SocketAddr>,
-    profile: Option<Profile>,
+    demo_token: Option<String>, provider: Option<Provider>,
 ) -> Result<(), Box<dyn Error>> {
-    // Checked before the store opens, so a refused start changes no files.
-    let demo_token = match profile {
-        None => None,
-        Some(Profile::Demo) => Some(
-            std::env::var("ANVAY_DEMO_TOKEN")
-                .ok()
-                .filter(|token| token.len() >= MIN_TOKEN_BYTES && token.bytes().all(is_token_byte))
-                .ok_or("the demo profile needs ANVAY_DEMO_TOKEN with at least 32 letters, digits or -._~+/=")?,
-        ),
-    };
     // Bound first, so a busy address changes neither the store nor its access.
     let listener = TcpListener::bind(listen).await?;
     let metrics = match metrics_listen {
         Some(address) => Some(TcpListener::bind(address).await?),
         None => None,
     };
-    let store = Store::open(&data_dir, Options::default())?;
+    let store =
+        Store::open(&data_dir, Options { vectors: provider.is_some(), ..Options::default() })?;
     match demo_token {
         Some(token) => provision_demo(&store, &token)?,
         // An earlier demo run must not leave its access behind.
@@ -149,6 +160,10 @@ async fn serve(
     }
     let store = Arc::new(store);
     let index = Arc::new(TextIndex::open(Arc::clone(&store), &data_dir));
+    let embeddings = match provider {
+        Some(provider) => Some(Arc::new(Embeddings::new(Arc::clone(&store), provider)?)),
+        None => None,
+    };
     // Before the address is announced, since a stop signal may follow at once.
     let stop = stop_signal()?;
     writeln!(std::io::stdout(), "listening on http://{}", listener.local_addr()?)?;
@@ -160,6 +175,7 @@ async fn serve(
         processor: Fingerprinter,
         jobs: anvay_worker::Options::default(),
         limits: Limits::default(),
+        embeddings,
     };
     anvay_api::serve(store, index, config, listener, metrics, stop).await?;
     Ok(())

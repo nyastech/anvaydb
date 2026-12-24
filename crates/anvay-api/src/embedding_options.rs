@@ -1,0 +1,64 @@
+//! The embedding options of `anvaydb serve`.
+
+use std::error::Error;
+
+use anvay_embedding::{Provider, Settings};
+use anvay_storage::VectorSpace;
+use clap::Args;
+
+/// Read only from here, since other users of the machine can read a command line.
+const KEY: &str = "ANVAY_EMBEDDING_KEY";
+
+#[derive(Args)]
+pub struct EmbeddingOptions {
+    /// Also search by meaning, with vectors from this address. It must accept
+    /// the common `POST /embeddings` body. The text of all events and queries
+    /// is sent there. The key comes only from `ANVAY_EMBEDDING_KEY`.
+    #[arg(id = "embedding-url", long = "embedding-url", env = "ANVAY_EMBEDDING_URL")]
+    url: Option<String>,
+    #[arg(id = "embedding-model", long = "embedding-model", env = "ANVAY_EMBEDDING_MODEL")]
+    model: Option<String>,
+    /// Change this if the model changes under the same name. All events are then
+    /// embedded again.
+    #[arg(
+        id = "embedding-version",
+        long = "embedding-version",
+        env = "ANVAY_EMBEDDING_VERSION",
+        default_value = "1"
+    )]
+    version: String,
+    /// How many numbers a vector of the model has.
+    #[arg(
+        id = "embedding-dimension",
+        long = "embedding-dimension",
+        env = "ANVAY_EMBEDDING_DIMENSION"
+    )]
+    dimension: Option<usize>,
+    /// Ignore events that are less similar to the query than this, from -1 to 1.
+    #[arg(
+        id = "embedding-minimum-similarity",
+        long = "embedding-minimum-similarity",
+        env = "ANVAY_EMBEDDING_MINIMUM_SIMILARITY",
+        default_value_t = 0.0
+    )]
+    minimum_similarity: f32,
+}
+
+impl EmbeddingOptions {
+    /// The provider, if one is configured. It is not contacted yet.
+    pub fn provider(self) -> Result<Option<Provider>, Box<dyn Error>> {
+        let (url, model, dimension) = match (self.url, self.model, self.dimension) {
+            (None, None, None) => return Ok(None),
+            (Some(url), Some(model), Some(dimension)) => (url, model, dimension),
+            _ => return Err("embeddings need an address, a model and a dimension".into()),
+        };
+        let space = VectorSpace { model, version: self.version, dimension };
+        let key = match std::env::var(KEY) {
+            Ok(key) if !key.is_empty() => Some(key),
+            Ok(_) | Err(std::env::VarError::NotPresent) => None,
+            Err(_) => return Err(format!("{KEY} is not valid text").into()),
+        };
+        let minimum_similarity = self.minimum_similarity;
+        Ok(Some(Provider::new(Settings { url, key, space, minimum_similarity })?))
+    }
+}

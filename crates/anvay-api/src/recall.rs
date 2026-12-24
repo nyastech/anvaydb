@@ -1,199 +1,136 @@
+//! Recall of one scope, and of several with one query.
+
+mod body;
+mod reply;
+
 use std::sync::Arc;
 use std::time::Duration;
 
-use anvay_core::{Modality, Principal, ScopePath};
-use anvay_recall::{Found, Pack};
+use anvay_core::{Action, ScopePath};
+use anvay_recall::{Meaning, Pack, Question, Recall, RecallError};
+use anvay_storage::{Identity, StoreError, UnitVector};
 use anvay_worker::now;
 use axum::extract::{Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::response::IntoResponse;
-use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
-use uuid::Uuid;
 
+use self::body::{Ask, MAX_BATCH_EVENTS, MAX_TEXT_BYTES, parse, parse_batch};
+use self::reply::{render, render_batch};
 use crate::AppState;
 use crate::auth::Caller;
 use crate::error::ApiError;
 use crate::events::{is_json, read_body};
-use crate::jobs::time;
-use crate::object::Object;
 
-/// Leaves room for 4,000 characters of any script.
-const MAX_QUERY_BYTES: usize = 16 * 1024;
-const MAX_LAYER_LIMIT: usize = 50;
-const MAX_TEXT_BYTES: usize = 256 * 1024;
-/// More than a reply takes, with 50 events of 16 labels each. Text can grow
-/// sixfold as JSON.
-const MAX_REPLY: usize = 6 * (MAX_TEXT_BYTES + 512 * 1024);
+/// More than one event takes besides its text, with 16 labels.
+const EVENT_BYTES: usize = 10 * 1024;
+/// More than any reply takes. Text can grow sixfold as JSON.
+const MAX_REPLY: usize = 6 * (MAX_TEXT_BYTES + MAX_BATCH_EVENTS * EVENT_BYTES);
 /// Recalls are short, and callers would rather have a refusal than a late answer.
 const SLOT_TIMEOUT: Duration = Duration::from_secs(5);
+/// After this, a recall goes on without the query's meaning.
+const EMBEDDING_TIMEOUT: Duration = Duration::from_millis(800);
 
-const fn default_limit() -> usize {
-    10
+type Packs = Vec<(ScopePath, Option<Pack>)>;
+
+/// The vector of a query, or why there is none.
+enum Embedded {
+    Off,
+    Failed,
+    Vector(UnitVector),
 }
 
-const fn default_text_bytes() -> usize {
-    64 * 1024
-}
-
-#[derive(Deserialize, PartialEq, Eq, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-enum Layer {
-    Events,
-    Episodes,
-    Facts,
-    Beliefs,
-    Understanding,
-}
-
-const fn all_layers() -> [Layer; 5] {
-    [Layer::Events, Layer::Episodes, Layer::Facts, Layer::Beliefs, Layer::Understanding]
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct LayerLimits {
-    #[serde(default = "default_limit")]
-    events: usize,
-    #[serde(default = "default_limit")]
-    episodes: usize,
-    #[serde(default = "default_limit")]
-    facts: usize,
-    #[serde(default = "default_limit")]
-    beliefs: usize,
-    #[serde(default = "default_limit")]
-    understanding: usize,
-}
-
-impl Default for LayerLimits {
-    fn default() -> Self {
-        let limit = default_limit();
-        Self { events: limit, episodes: limit, facts: limit, beliefs: limit, understanding: limit }
+async fn embed(state: &AppState, ask: &Ask) -> Embedded {
+    let Some(embeddings) = &state.embeddings else { return Embedded::Off };
+    match embeddings.query(&ask.query, EMBEDDING_TIMEOUT).await {
+        Ok(vector) => Embedded::Vector(vector),
+        Err(error) => {
+            tracing::warn!(%error, "a recall goes on without the meaning of its query");
+            Embedded::Failed
+        }
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Budgets {
-    #[serde(default = "no_limits")]
-    per_layer_limits: Object<LayerLimits>,
-    #[serde(default = "default_text_bytes")]
-    max_text_bytes: usize,
-}
-
-fn no_limits() -> Object<LayerLimits> {
-    Object(LayerLimits::default())
-}
-
-fn no_budgets() -> Object<Budgets> {
-    Object(Budgets { per_layer_limits: no_limits(), max_text_bytes: default_text_bytes() })
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RecallBody {
-    scope: ScopePath,
-    query: String,
-    #[serde(default = "every_layer")]
-    include: Vec<Layer>,
-    #[serde(default = "no_budgets")]
-    budgets: Object<Budgets>,
-}
-
-fn every_layer() -> Vec<Layer> {
-    all_layers().to_vec()
-}
-
-fn parse(bytes: &[u8]) -> Result<RecallBody, ApiError> {
-    // serde's message can quote the input, so only the position is returned.
-    let Object(body): Object<RecallBody> = serde_json::from_slice(bytes).map_err(|error| {
-        let (line, column) = (error.line(), error.column());
-        ApiError::invalid(format!("body does not match the schema at line {line} column {column}"))
-    })?;
-    if body.query.trim().is_empty() || body.query.len() > MAX_QUERY_BYTES {
-        return Err(ApiError::invalid(format!("query must have 1 to {MAX_QUERY_BYTES} bytes")));
+/// `None` stands for a scope that the caller may not recall.
+fn permitted<T>(result: Result<T, RecallError>) -> Result<Option<T>, RecallError> {
+    match result {
+        Err(RecallError::Store(StoreError::Denied)) => Ok(None),
+        other => other.map(Some),
     }
-    let limits = &body.budgets.0.per_layer_limits.0;
-    let largest = [limits.events, limits.episodes, limits.facts, limits.beliefs];
-    if largest.into_iter().chain([limits.understanding]).any(|limit| limit > MAX_LAYER_LIMIT) {
-        return Err(ApiError::invalid(format!("a layer limit may be at most {MAX_LAYER_LIMIT}")));
+}
+
+/// Which of the scopes the caller may recall. Nobody else learns of a query, and
+/// that includes the embedding provider.
+async fn check(
+    state: &AppState, identity: &Identity, scopes: Vec<ScopePath>,
+) -> Result<Vec<(ScopePath, bool)>, ApiError> {
+    let caller = identity.clone();
+    let checked = state.storage(move |store| {
+        let check =
+            |scope: ScopePath| match store.check_access(&caller, &scope, Action::Recall, now) {
+                Ok(()) => Ok((scope, true)),
+                Err(StoreError::Denied) => Ok((scope, false)),
+                Err(error) => Err(error),
+            };
+        scopes.into_iter().map(check).collect::<Result<Vec<_>, _>>()
+    });
+    let checked = checked.await?;
+    if checked.iter().any(|(_, allowed)| *allowed) {
+        Ok(checked)
+    } else {
+        Err(ApiError::forbidden())
     }
-    if body.budgets.0.max_text_bytes > MAX_TEXT_BYTES {
-        return Err(ApiError::invalid(format!("max_text_bytes may be at most {MAX_TEXT_BYTES}")));
+}
+
+/// Every scope gets an equal share of the text budget, whether it uses it or not.
+fn search(
+    recall: &Recall, identity: &Identity, scopes: Vec<(ScopePath, bool)>, ask: &Ask,
+    meaning: Meaning<'_>,
+) -> Result<Packs, RecallError> {
+    let share = ask.budgets.max_text_bytes / scopes.len().max(1);
+    let question = Question { text: &ask.query, meaning, limit: ask.events() };
+    let mut packs = Vec::with_capacity(scopes.len());
+    for (scope, allowed) in scopes {
+        let pack = if allowed {
+            let found = recall.search(identity, &scope, &question, now);
+            permitted(found.and_then(|found| recall.deliver(identity, found, share, now)))?
+        } else {
+            None
+        };
+        packs.push((scope, pack));
     }
-    Ok(body)
+    Ok(packs)
 }
 
-#[derive(Serialize)]
-struct Context<'a> {
-    observed_at: String,
-    labels: &'a [String],
-}
-
-#[derive(Serialize)]
-struct Item<'a> {
-    id: Uuid,
-    text: &'a str,
-    truncated: bool,
-    scope: &'a ScopePath,
-    actor: &'a Principal,
-    modality: Modality,
-    context: Context<'a>,
-    recorded_at: String,
-}
-
-/// A layer that was not asked for is left out.
-#[derive(Serialize)]
-struct Layers<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    events: Option<Vec<Item<'a>>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    episodes: Option<[(); 0]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    facts: Option<[(); 0]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    beliefs: Option<[(); 0]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    understanding: Option<[(); 0]>,
-}
-
-#[derive(Serialize)]
-struct Index {
-    up_to_date: bool,
-}
-
-#[derive(Serialize)]
-struct Reply<'a> {
-    layers: Layers<'a>,
-    index: Index,
-}
-
-fn item(found: &Found) -> Result<Item<'_>, ApiError> {
-    Ok(Item {
-        id: found.event_id,
-        text: &found.text,
-        truncated: found.truncated,
-        scope: &found.scope,
-        actor: &found.actor,
-        modality: found.modality,
-        context: Context { observed_at: time(found.observed_at)?, labels: &found.labels },
-        recorded_at: time(found.recorded_at)?,
+async fn answer(
+    state: AppState, identity: Identity, scopes: Vec<ScopePath>, ask: Ask,
+    render: impl FnOnce(Packs, &Ask) -> Result<Vec<u8>, ApiError> + Send + 'static,
+) -> Result<impl IntoResponse, ApiError> {
+    let scopes = check(&state, &identity, scopes).await?;
+    let embedded = embed(&state, &ask).await;
+    let reserved = state.replies.reserve(&identity, MAX_REPLY).await?;
+    let slot = timeout(SLOT_TIMEOUT, Arc::clone(&state.recalls).acquire_owned())
+        .await
+        .map_err(|_| ApiError::busy())?
+        .map_err(|_| ApiError::unavailable())?;
+    let reply = spawn_blocking(move || {
+        // Held while it runs, even if the client has given up.
+        let _slot = slot;
+        let meaning = match (&embedded, &state.embeddings) {
+            (Embedded::Vector(query), Some(embeddings)) => Meaning::Vector {
+                set: embeddings.set(),
+                query,
+                minimum: embeddings.minimum_similarity(),
+            },
+            (Embedded::Failed, _) => Meaning::Unavailable,
+            _ => Meaning::Off,
+        };
+        render(search(&state.recall, &identity, scopes, &ask, meaning)?, &ask)
     })
-}
-
-fn render(pack: &Pack, include: &[Layer]) -> Result<Vec<u8>, ApiError> {
-    let events: Vec<_> = pack.events.iter().map(item).collect::<Result<_, _>>()?;
-    let empty = |layer| include.contains(&layer).then_some([]);
-    let layers = Layers {
-        events: include.contains(&Layer::Events).then_some(events),
-        episodes: empty(Layer::Episodes),
-        facts: empty(Layer::Facts),
-        beliefs: empty(Layer::Beliefs),
-        understanding: empty(Layer::Understanding),
-    };
-    let reply = Reply { layers, index: Index { up_to_date: pack.up_to_date } };
-    serde_json::to_vec(&reply).map_err(|_| ApiError::unavailable())
+    .await
+    .map_err(|_| ApiError::unavailable())??;
+    Ok(([(CONTENT_TYPE, "application/json")], reserved.hold(reply)))
 }
 
 pub async fn recall(
@@ -202,24 +139,27 @@ pub async fn recall(
     if !is_json(request.headers()) {
         return Err(ApiError::not_json());
     }
-    let body = parse(&read_body(request).await?)?;
-    let reserved = state.replies.reserve(&identity, MAX_REPLY).await?;
-    let slot = timeout(SLOT_TIMEOUT, Arc::clone(&state.recalls).acquire_owned())
-        .await
-        .map_err(|_| ApiError::busy())?
-        .map_err(|_| ApiError::unavailable())?;
-    let recall = state.recall.clone();
-    let reply = spawn_blocking(move || {
-        // Held while it runs, even if the client has given up.
-        let _slot = slot;
-        let budgets = body.budgets.0;
-        let wanted = body.include.contains(&Layer::Events);
-        let limit = if wanted { budgets.per_layer_limits.0.events } else { 0 };
-        let found = recall.search(&identity, &body.scope, &body.query, limit, now)?;
-        let pack = recall.deliver(&identity, found, budgets.max_text_bytes, now)?;
-        render(&pack, &body.include)
+    let (scope, ask) = parse(&read_body(request).await?)?;
+    answer(state, identity, vec![scope], ask, |packs, ask| {
+        let pack = packs.into_iter().next().and_then(|(_, pack)| pack);
+        render(&pack.ok_or_else(ApiError::forbidden)?, &ask.include)
     })
     .await
-    .map_err(|_| ApiError::unavailable())??;
-    Ok(([(CONTENT_TYPE, "application/json")], reserved.hold(reply)))
+}
+
+pub async fn recall_batch(
+    State(state): State<AppState>, Caller(identity): Caller, request: Request,
+) -> Result<impl IntoResponse, ApiError> {
+    if !is_json(request.headers()) {
+        return Err(ApiError::not_json());
+    }
+    let (scopes, ask) = parse_batch(&read_body(request).await?)?;
+    answer(state, identity, scopes, ask, |packs, ask| {
+        // As if all had been denied from the start.
+        if packs.iter().all(|(_, pack)| pack.is_none()) {
+            return Err(ApiError::forbidden());
+        }
+        render_batch(&packs, &ask.include)
+    })
+    .await
 }

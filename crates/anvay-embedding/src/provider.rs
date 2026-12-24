@@ -20,6 +20,8 @@ pub struct Settings {
     pub url: String,
     pub key: Option<String>,
     pub space: VectorSpace,
+    /// Only events more similar than this to a query are found by it.
+    pub minimum_similarity: f32,
 }
 
 /// None of these messages contains the key or the address, which may hold one.
@@ -33,6 +35,8 @@ pub enum SettingsError {
     Model,
     #[error("the embedding dimension must be 1 to {MAX_DIMENSION}")]
     Dimension,
+    #[error("the minimum similarity must be at least -1 and less than 1")]
+    Minimum,
     #[error("the embedding key contains characters that cannot be sent")]
     Key,
     #[error("the client for the embedding provider could not be set up")]
@@ -58,6 +62,7 @@ pub struct Provider {
     url: Url,
     authorization: Option<HeaderValue>,
     space: VectorSpace,
+    minimum_similarity: f32,
 }
 
 #[derive(Serialize)]
@@ -90,7 +95,7 @@ impl Provider {
     /// # Errors
     /// Fails if they cannot work, or would send texts over an open network.
     pub fn new(settings: Settings) -> Result<Self, SettingsError> {
-        let Settings { url, key, space } = settings;
+        let Settings { url, key, space, minimum_similarity } = settings;
         let url = Url::parse(&url).map_err(|_| SettingsError::Address)?;
         if !url.has_host() || !url.username().is_empty() || url.password().is_some() {
             return Err(SettingsError::Address);
@@ -107,6 +112,9 @@ impl Provider {
         if !(1..=MAX_DIMENSION).contains(&space.dimension) {
             return Err(SettingsError::Dimension);
         }
+        if !(-1.0..1.0).contains(&minimum_similarity) {
+            return Err(SettingsError::Minimum);
+        }
         let authorization = key.map(|key| {
             let mut value =
                 HeaderValue::try_from(format!("Bearer {key}")).map_err(|_| SettingsError::Key)?;
@@ -116,12 +124,23 @@ impl Provider {
         // Another address could receive the texts and the key by a redirect.
         let client = Client::builder().redirect(Policy::none()).no_proxy().build();
         let client = client.map_err(|_| SettingsError::Client)?;
-        Ok(Self { client, url, authorization: authorization.transpose()?, space })
+        Ok(Self {
+            client,
+            url,
+            authorization: authorization.transpose()?,
+            space,
+            minimum_similarity,
+        })
     }
 
     #[must_use]
     pub const fn space(&self) -> &VectorSpace {
         &self.space
+    }
+
+    #[must_use]
+    pub const fn minimum_similarity(&self) -> f32 {
+        self.minimum_similarity
     }
 
     /// One vector per text, in order. All of it takes at most `limit`.

@@ -93,7 +93,7 @@ impl Fake {
 
     pub fn settings(&self) -> Settings {
         let space = VectorSpace { model: "test".into(), version: "1".into(), dimension: DIMENSION };
-        Settings { url: self.url.clone(), key: Some(KEY.into()), space }
+        Settings { url: self.url.clone(), key: Some(KEY.into()), space, minimum_similarity: 0.0 }
     }
 
     pub fn connect(&self, store: &Arc<Store>) -> Embeddings {

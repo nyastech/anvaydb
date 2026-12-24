@@ -6,7 +6,7 @@ use anvay_core::{
     Action, CaptureRequest, Content, Grant, Modality, Principal, ScopePath, Timestamp,
 };
 use anvay_index::{Progress, TextIndex};
-use anvay_recall::{Pack, Recall, RecallError};
+use anvay_recall::{Meaning, Pack, Question, Recall, RecallError};
 use anvay_storage::{Identity, Options, Store, StoreError};
 use tempfile::{TempDir, tempdir};
 use uuid::Uuid;
@@ -66,7 +66,8 @@ impl Fixture {
     fn recall_between(
         &self, query: &str, limit: usize, budget: usize, change: impl FnOnce(),
     ) -> Result<Pack, RecallError> {
-        let found = self.recall.search(&self.caller, &scope(SCOPE), query, limit, || NOW)?;
+        let question = Question { text: query, meaning: Meaning::Off, limit };
+        let found = self.recall.search(&self.caller, &scope(SCOPE), &question, || NOW)?;
         change();
         self.recall.deliver(&self.caller, found, budget, || LATER)
     }
