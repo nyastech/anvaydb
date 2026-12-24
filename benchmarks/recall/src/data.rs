@@ -13,7 +13,7 @@ use crate::Result;
 
 pub const WORKSPACES: usize = 100;
 pub const TENANTS: usize = 4;
-const VOCABULARY: usize = 5_000;
+pub const VOCABULARY: usize = 5_000;
 const NOW: Timestamp = Timestamp::from_micros(0);
 
 /// A small generator (`SplitMix64`), so that a seed gives the same data anywhere.
@@ -46,7 +46,7 @@ impl Random {
 }
 
 /// A different made-up word for every number.
-fn word(number: usize) -> String {
+pub fn word(number: usize) -> String {
     const START: [&str; 16] =
         ["b", "ch", "d", "f", "g", "k", "l", "m", "n", "p", "r", "s", "t", "v", "w", "z"];
     const END: [&str; 5] = ["a", "e", "i", "o", "u"];

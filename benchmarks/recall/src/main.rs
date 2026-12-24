@@ -2,6 +2,7 @@
 //! load. Prints JSON. See `verification/V05a`, `V03b` and `V09a`.
 
 mod data;
+mod frozen;
 mod index;
 mod recall;
 mod server;
@@ -27,6 +28,9 @@ enum Measure {
     Index,
     Visibility,
     Recall,
+    /// Prints the queries of V09b with what text search finds, one per line.
+    /// The committed file must not change once vector search exists.
+    Freeze,
 }
 
 #[derive(Parser)]
@@ -130,6 +134,10 @@ async fn main() -> Result<()> {
             let outcome = visibility::run(&args.server, &args.work_dir, args.full, &mut runs).await;
             report(&args, "visibility", &outcome, &runs, &visibility::metrics(&runs))?;
             outcome
+        }
+        Measure::Freeze => {
+            let dir = tempfile::tempdir_in(&args.fill_dir)?;
+            frozen::write(&frozen::build(dir.path())?, std::io::stdout().lock())
         }
         Measure::Recall => {
             let mut runs = Vec::new();
