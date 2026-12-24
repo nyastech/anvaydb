@@ -40,7 +40,7 @@ paths:
                   status: { const: captured }
                   replayed: { type: boolean }
         "400": { $ref: "#/components/responses/Error" }
-        "401": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Error" }
         "409":
           description: >
@@ -60,7 +60,7 @@ paths:
         - { $ref: "#/components/parameters/Actor" }
       responses:
         "200": { description: The event, content: { application/json: { schema: { $ref: "#/components/schemas/Event" } } } }
-        "401": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -74,6 +74,10 @@ components:
       description: Optional. Must equal the credential's actor; it never changes identity. Encoded as UTF-8.
       schema: { type: string, examples: ["agent:prospector"] }
   responses:
+    Unauthenticated:
+      description: Valid credentials are required
+      headers: { WWW-Authenticate: { schema: { const: Bearer } } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
     Error:
       description: Request refused
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }

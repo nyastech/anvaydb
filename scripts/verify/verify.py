@@ -388,8 +388,9 @@ def check_result(
     for name in present & set(checksums):
         if hashlib.sha256(show(ref, f"{folder}/{name}")).hexdigest() != checksums[name]:
             errors.append(f"checksum mismatch: {name}")
-    # Evidence for an earlier revision answers to the requirements of that one.
-    rules = tested if digest is None else ref
+    # New evidence for an earlier revision answers to the requirements of that
+    # one. Once merged, that commit may be gone, so the current ones apply.
+    rules = tested if digest is None and not merged else ref
     return errors or check_outcomes(ref, rules, folder.split("/")[1], folder, present, baseline)
 
 

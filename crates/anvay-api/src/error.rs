@@ -1,6 +1,7 @@
 use anvay_storage::StoreError;
 use axum::Json;
 use axum::http::StatusCode;
+use axum::http::header::WWW_AUTHENTICATE;
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
@@ -83,6 +84,11 @@ impl IntoResponse for ApiError {
             "message": self.message,
             "details": self.details,
         });
-        (self.status, Json(body)).into_response()
+        let response = (self.status, Json(body));
+        if self.status == StatusCode::UNAUTHORIZED {
+            // HTTP requires every 401 to name the scheme that would work.
+            return ([(WWW_AUTHENTICATE, "Bearer")], response).into_response();
+        }
+        response.into_response()
     }
 }

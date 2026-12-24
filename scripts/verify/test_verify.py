@@ -355,6 +355,27 @@ class GateTest(unittest.TestCase):
         # V1 is accepted; only the new phase's step is open.
         self.assertEqual(verify.check_evidence(head, base=head), ["V2: BLOCKED, no evidence"])
 
+    def test_closed_phases_verify_in_a_fresh_clone_without_the_squashed_commits(self):
+        self.git("switch", "-q", "-c", "work")
+        self.write("code.rs", "two")
+        tested = self.commit()
+        self.add_evidence()
+        self.git("switch", "-q", "main")
+        self.git("merge", "-q", "--squash", "work")
+        self.commit()
+        with tempfile.TemporaryDirectory() as clone:
+            self.git("clone", "-q", "--single-branch", f"file://{os.getcwd()}", clone)
+            os.chdir(clone)
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.git("cat-file", "-e", tested)
+            self.assertEqual(verify.check_evidence("HEAD", merged=True), [])
+            base = self.git("rev-parse", "HEAD")
+            self.write("verification/steps.toml", STEPS.format(2) + STEP_2)
+            self.write("code.rs", "phase two")
+            head = self.commit()
+            self.assertEqual(verify.check_history(base, head), [])
+            self.assertEqual(verify.check_evidence(head, base), ["V2: BLOCKED, no evidence"])
+
     def test_a_phase_advances_only_after_the_base_closed_it(self):
         def advance(steps):
             self.write("verification/steps.toml", steps)
