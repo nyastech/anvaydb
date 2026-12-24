@@ -284,6 +284,31 @@ class GateTest(unittest.TestCase):
         self.commit()
         self.assertIn("changed more than evidence", verify.check_evidence("HEAD")[0])
 
+    def test_published_evidence_still_applies_after_a_change_is_reverted(self):
+        self.add_evidence()
+        published = self.git("rev-parse", "HEAD")
+        self.write("code.rs", "two")
+        self.commit()
+        self.assertNotEqual(verify.check_evidence("HEAD", published), [])
+        self.write("code.rs", "one")
+        self.commit()
+        self.assertEqual(verify.check_evidence("HEAD", published), [])
+
+    def test_intermediate_evidence_is_judged_by_the_requirements_it_was_tested_on(self):
+        self.add_evidence()
+        self.write("verification/V1/cases.md", "| V1-01 |\n| V1-02 |\n| V1-03 |\n")
+        self.commit()
+        both = " ".join(verify.check_evidence("HEAD", self.base))
+        self.assertNotIn("invalid new evidence", both)
+        self.assertIn("BLOCKED", both)
+        # The current result must still meet the current requirements.
+        head = self.git("rev-parse", "HEAD")
+        self.add_evidence()
+        self.assertIn("V1-03", " ".join(verify.check_evidence("HEAD", self.base)))
+        self.git("reset", "-q", "--hard", head)
+        self.add_evidence({"tests.xml": '<testsuites><testcase name="v1_01_02_03"/></testsuites>'})
+        self.assertEqual(verify.check_evidence("HEAD", self.base), [])
+
     def test_mode_change_is_an_input_change(self):
         before = verify.input_digest("HEAD")
         os.chmod("code.rs", 0o755)

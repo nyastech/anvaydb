@@ -284,12 +284,12 @@ def check_raw(
 
 
 def check_outcomes(
-    ref: str, step: str, folder: str, names: set[str], baseline: str | None
+    ref: str, rules: str, step: str, folder: str, names: set[str], baseline: str | None
 ) -> list[str]:
-    """The artifacts must show every case passing and every limit met."""
+    """The artifacts must show every case and limit defined at `rules` is met."""
     try:
-        required = set(re.findall(rf"\b{step}-\d\d\b", show(ref, f"verification/{step}/cases.md").decode()))
-        workload = tomllib.loads(show(ref, f"verification/{step}/workload.toml").decode())
+        required = set(re.findall(rf"\b{step}-\d\d\b", show(rules, f"verification/{step}/cases.md").decode()))
+        workload = tomllib.loads(show(rules, f"verification/{step}/workload.toml").decode())
         gates = workload["gate"]
         covered = covered_cases(step, show(ref, f"{folder}/tests.xml"))
         metrics = json.loads(show(ref, f"{folder}/metrics.json"))["metrics"]
@@ -344,7 +344,8 @@ def check_tested_commit(
     if input_digest(tested) != recorded:
         return ["tested commit has different inputs from the evidence"]
     expected = inputs(tested)
-    if current and any(
+    # Published evidence applies to any tree with the same inputs (decision 0002).
+    if current and not merged and any(
         inputs(commit) != expected
         for commit in git("rev-list", f"{tested}..{ref}").decode().split()
     ):
@@ -387,7 +388,9 @@ def check_result(
     for name in present & set(checksums):
         if hashlib.sha256(show(ref, f"{folder}/{name}")).hexdigest() != checksums[name]:
             errors.append(f"checksum mismatch: {name}")
-    return errors or check_outcomes(ref, folder.split("/")[1], folder, present, baseline)
+    # Evidence for an earlier revision answers to the requirements of that one.
+    rules = tested if digest is None else ref
+    return errors or check_outcomes(ref, rules, folder.split("/")[1], folder, present, baseline)
 
 
 def check_new_results(ref: str, files: dict, published: dict, base: str | None) -> list[str]:
