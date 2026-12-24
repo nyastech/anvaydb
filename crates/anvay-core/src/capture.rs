@@ -126,6 +126,8 @@ impl CaptureRequest {
         if self.labels.iter().any(|label| label.is_empty() || label.len() > MAX_LABEL_BYTES) {
             return Err(InvalidInput::new("context.labels", "each must be 1 to 480 bytes"));
         }
+        // An event is returned with its times as text, so they must convert.
+        self.observed_at.to_rfc3339()?;
         Ok(())
     }
 

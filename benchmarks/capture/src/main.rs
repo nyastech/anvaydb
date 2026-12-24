@@ -3,13 +3,13 @@
 
 use std::collections::BTreeMap;
 use std::error::Error;
-use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
+use std::{fs, thread};
 
 use anvay_core::Timestamp;
 use anvay_storage::{Options, Store};
@@ -20,6 +20,9 @@ use serde_json::{Value, json};
 use tokio::task::JoinSet;
 use tokio::time::sleep_until;
 use uuid::Uuid;
+
+/// Far above any acceptable time. A server that hangs must fail the run.
+const HANG_TIMEOUT: Duration = Duration::from_secs(60);
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -76,16 +79,25 @@ struct Server {
 
 impl Server {
     fn start(program: &Path, dir: &Path) -> Result<Self> {
-        let mut child = Command::new(program)
+        let child = Command::new(program)
             .args(["serve", "--listen", "127.0.0.1:0", "--profile", "demo", "--data-dir"])
             .arg(dir)
             .env("ANVAY_DEMO_TOKEN", TOKEN)
             .stdout(Stdio::piped())
             .spawn()?;
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().ok_or("no stdout")?).read_line(&mut line)?;
+        // Owned from here on, so any failure below also stops the process.
+        let mut server = Self { child, base: String::new() };
+        let output = server.child.stdout.take().ok_or("no stdout")?;
+        let (sender, receiver) = mpsc::channel();
+        thread::spawn(move || {
+            let mut line = String::new();
+            let read = BufReader::new(output).read_line(&mut line);
+            sender.send(read.map(|_| line))
+        });
+        let line = receiver.recv_timeout(HANG_TIMEOUT).map_err(|_| "server hung at startup")??;
         let base = line.trim().strip_prefix("listening on ").ok_or("server did not start")?;
-        Ok(Self { child, base: base.to_owned() })
+        base.clone_into(&mut server.base);
+        Ok(server)
     }
 
     fn peak_rss_kib(&self) -> Result<u64> {
@@ -256,7 +268,7 @@ async fn measure(
 ) -> Result<Measurement> {
     let dir = tempfile::tempdir_in(work_dir)?;
     let server = Server::start(server, dir.path())?;
-    let http = Client::new();
+    let http = Client::builder().timeout(HANG_TIMEOUT).build()?;
     let url = format!("{}/v1/experience?wait=captured", server.base);
     // Warm-up finishes first, so latency and throughput cover the same requests.
     let (warmup, _) = load(&http, &url, variant, (0, variant.warmup)).await?;

@@ -16,7 +16,7 @@ fn store_with_wal(dir: &Path) -> (std::path::PathBuf, Vec<u8>) {
     tenant_with_access(&store, "t1");
     for index in 0..20 {
         let key = Some(format!("k{index}"));
-        let request = anvay_core::CaptureRequest { idempotency_key: key, ..request("a") };
+        let request = CaptureRequest { idempotency_key: key, ..request("a") };
         store.capture(&login(&store, "t1"), &request, || NOW).unwrap();
     }
     drop(store);
@@ -209,8 +209,7 @@ enum Loss {
 fn capture_after_losing_the_log(write_first: bool, loss: Loss, key: &str) {
     let dir = tempfile::tempdir().unwrap();
     let capture = |store: &Store, key: &str| {
-        let request =
-            anvay_core::CaptureRequest { idempotency_key: Some(key.to_owned()), ..request("a") };
+        let request = CaptureRequest { idempotency_key: Some(key.to_owned()), ..request("a") };
         store.capture(&login(store, "t1"), &request, || NOW)
     };
     let store = open(dir.path());
@@ -261,14 +260,29 @@ fn a_log_lost_while_running_stops_acknowledgements_of_writes_and_retries() {
 }
 
 #[test]
+fn times_that_could_not_be_read_back_are_refused_before_storing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let tenant = tenant_with_access(&store, "t1");
+    for extreme in [i64::MIN, i64::MAX].map(anvay_core::Timestamp::from_micros) {
+        let observed = CaptureRequest { observed_at: extreme, ..request("a") };
+        let result = store.capture(&login(&store, "t1"), &observed, || NOW);
+        assert!(matches!(result, Err(StoreError::Invalid(_))), "{result:?}");
+        let result = store.capture(&login(&store, "t1"), &request("a"), || extreme);
+        assert!(matches!(result, Err(StoreError::Inconsistent(_))), "{result:?}");
+    }
+    assert_eq!(store.record_counts(tenant).unwrap().events, 0);
+    store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
+}
+
+#[test]
 fn counts_taken_during_captures_agree_with_each_other() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let tenant = tenant_with_access(&store, "t1");
     std::thread::scope(|scope| {
         let writer = scope.spawn(|| {
-            let sent =
-                |key| anvay_core::CaptureRequest { idempotency_key: Some(key), ..request("a") };
+            let sent = |key| CaptureRequest { idempotency_key: Some(key), ..request("a") };
             (0..300).for_each(|n| {
                 store.capture(&login(&store, "t1"), &sent(format!("{n}")), || NOW).unwrap();
             });
