@@ -211,6 +211,17 @@ class GateTest(unittest.TestCase):
         self.commit()
         self.assertIn("edited or deleted", verify.check_evidence("HEAD")[0])
 
+    def test_after_a_revert_the_restored_inputs_are_the_baseline(self):
+        first = self.git("rev-parse", "HEAD")
+        self.add_evidence()
+        self.write("code.rs", "two")
+        second = self.commit()
+        self.add_evidence()
+        self.assertEqual(verify.accepted_baseline("HEAD", "V1"), second)
+        self.write("code.rs", "one")
+        self.commit()
+        self.assertEqual(verify.accepted_baseline("HEAD", "V1"), first)
+
     def test_edited_evidence_for_an_intermediate_revision_blocks(self):
         folder = self.add_evidence(decision="FAIL")
         good = Path(f"{folder}/manifest.json").read_text().replace("FAIL", "PASS")

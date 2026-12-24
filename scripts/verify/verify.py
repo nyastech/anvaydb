@@ -244,7 +244,14 @@ def accepted_baseline(base: str, step: str) -> str | None:
     """The tested commit of the evidence for the newest inputs accepted on base.
 
     One merge can add results for several revisions. Only the one matching the
-    merged inputs was accepted."""
+    merged inputs was accepted. After a revert, that is the older evidence for
+    the inputs base holds now."""
+    current = input_digest(base)
+    for path in tree(base):
+        if re.fullmatch(rf"verification/{re.escape(step)}/results/[^/]+/manifest\.json", path):
+            manifest = json.loads(show(base, path))
+            if manifest["decision"] == "PASS" and manifest["input_digest"] == current:
+                return manifest["commit"]
     pattern = f":(glob)verification/{step}/results/*/manifest.json"
     log = git("log", "--diff-filter=A", "--format=commit %H", "--name-only", base, "--", pattern)
     merge, passed = "", False
