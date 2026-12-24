@@ -462,13 +462,16 @@ fn a_lookup_reads_the_time_only_once_it_can_check_access() {
     // Finding the event comes first, so a missing one never needs the time.
     let unused = || unreachable!("the time was read before the event was found");
     assert!(store.event(&identity, Uuid::nil(), unused).unwrap().is_none());
-    // A change made by the time the clock runs already counts.
-    let revoke = || {
-        let revoked = Grant { revoked: true, ..grant("agent:one", SCOPE, Action::Lookup) };
-        store.put_grant(tenant, &revoked).unwrap();
+    // A grant added while the clock runs may be newer than the time it returns,
+    // so it must not count.
+    let lookup = grant("agent:one", SCOPE, Action::Lookup);
+    store.put_grant(tenant, &Grant { revoked: true, ..lookup.clone() }).unwrap();
+    let add_grant = || {
+        store.put_grant(tenant, &lookup).unwrap();
         NOW
     };
-    assert!(store.event(&identity, id, revoke).unwrap().is_none());
+    assert!(store.event(&identity, id, add_grant).unwrap().is_none());
+    assert!(store.event(&identity, id, || NOW).unwrap().is_some());
 }
 
 #[test]

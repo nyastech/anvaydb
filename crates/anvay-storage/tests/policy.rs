@@ -128,7 +128,7 @@ fn v02a_02_06_07_ten_thousand_decisions_match_the_reference_policy() {
         let (identity, place) = (&identities[key.0][key.1], scope(key.2));
         let started = Instant::now();
         let result =
-            store.check_access(identity, &place, ACTIONS[key.3], Timestamp::from_micros(now));
+            store.check_access(identity, &place, ACTIONS[key.3], || Timestamp::from_micros(now));
         times.push(started.elapsed());
         // A storage failure is not a denial, so it must fail the test.
         let actual = match result {
@@ -163,7 +163,7 @@ fn credential_and_grant_are_checked_at_the_same_moment() {
             for _ in 0..2 {
                 threads.spawn(|| {
                     while !done.load(Ordering::Acquire) {
-                        let result = store.check_access(&identity, &place, Action::Lookup, now);
+                        let result = store.check_access(&identity, &place, Action::Lookup, || now);
                         assert!(matches!(result, Err(StoreError::Denied)), "{result:?}");
                     }
                 });
@@ -197,10 +197,10 @@ fn v02a_03_department_access_does_not_reach_a_restricted_hr_scope() {
     }
     let member = store.authenticate("member", now).unwrap();
     for action in ACTIONS {
-        assert!(store.check_access(&member, &department, action, now).is_ok());
+        assert!(store.check_access(&member, &department, action, || now).is_ok());
         for restricted in ["org:o/dept:people/hr:restricted", "org:o/hr:restricted"] {
             let scope = ScopePath::parse(restricted).unwrap();
-            let result = store.check_access(&member, &scope, action, now);
+            let result = store.check_access(&member, &scope, action, || now);
             assert!(matches!(result, Err(StoreError::Denied)), "{restricted}: {result:?}");
         }
     }

@@ -196,10 +196,14 @@ impl Store {
     /// # Errors
     /// Returns [`StoreError::Denied`] unless both are live.
     pub fn check_access(
-        &self, identity: &Identity, scope: &ScopePath, action: Action, now: Timestamp,
+        &self, identity: &Identity, scope: &ScopePath, action: Action,
+        clock: impl FnOnce() -> Timestamp,
     ) -> Result<(), StoreError> {
         // One view, so the credential and grant were live at the same moment.
+        // The time is read after it: an earlier time could match a grant added
+        // since with a credential that expired before that grant existed.
         let view = self.snapshot();
+        let now = clock();
         let live = self.live_credential(&view, identity.credential, now)?;
         // Callers read records using `identity`, so it must be what is checked.
         if live.tenant != identity.tenant || live.principal != identity.principal {

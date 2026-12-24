@@ -42,7 +42,7 @@ impl Store {
         // Read after any wait for the lock, so access that expired meanwhile is denied.
         let now = clock();
         now.to_rfc3339().map_err(|_| StoreError::Inconsistent("the clock is out of range"))?;
-        self.check_access(identity, &request.scope, Action::Capture, now)?;
+        self.check_access(identity, &request.scope, Action::Capture, || now)?;
         if let Some(captured) = self.replay(identity, request, fingerprint)? {
             self.confirm_durable()?;
             return Ok(captured);
@@ -113,8 +113,7 @@ impl Store {
         else {
             return Ok(None);
         };
-        // Read after the lookup above, so access that expired meanwhile is denied.
-        match self.check_access(identity, &location.scope, Action::Lookup, clock()) {
+        match self.check_access(identity, &location.scope, Action::Lookup, clock) {
             Ok(()) => self.get(EVENTS, &event_key(tenant, &location.scope, location.sequence)),
             Err(StoreError::Denied) => Ok(None),
             Err(error) => Err(error),
