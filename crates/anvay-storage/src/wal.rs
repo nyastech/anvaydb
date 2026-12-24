@@ -20,6 +20,7 @@ const HEADER: usize = 7;
 const PAGE: usize = 4 * 1024;
 const MISSING: StoreError = StoreError::Inconsistent("the write-ahead log is missing");
 const DAMAGED: StoreError = StoreError::Inconsistent("the write-ahead log is damaged");
+const FULL: u8 = 1;
 const FIRST: u8 = 2;
 const MIDDLE: u8 = 3;
 const LAST: u8 = 4;
@@ -44,8 +45,11 @@ fn record(block: &[u8], at: usize) -> Option<(u8, usize)> {
 /// What an invalid piece says about the write it belongs to.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Broken {
-    /// Nothing shows that this is the final write.
+    /// Nothing shows that this is the final write. `RocksDB` decides.
     Unclear,
+    /// A whole page is empty. `RocksDB` would take that for the end of the log, but
+    /// it is not if anything follows.
+    End,
     /// It is part of a large final write, if later pieces of that follow.
     TornIfContinued,
     /// It is part of a large final write of which a page never arrived.
@@ -67,17 +71,24 @@ fn judge(block: &[u8], at: usize, unfinished: bool) -> Broken {
     }
     let header = block.get(at..at + HEADER).and_then(<[u8]>::first_chunk::<HEADER>);
     match header {
-        // The page kept its earlier content before this piece, or the piece starts
-        // a block within a write. Either way no other write can have been here,
-        // provided that this one goes on in the next block.
-        Some([0, 0, 0, 0, 0, 0, 0]) if unfinished || !at.is_multiple_of(PAGE) => {
+        // The page still has its content from before this write, so it did arrive
+        // earlier, and only what this write added is missing. An empty page at the
+        // start of a block shows less: a write may have ended in it, and others
+        // may have followed.
+        Some([0, 0, 0, 0, 0, 0, 0]) if !unfinished && !at.is_multiple_of(PAGE) => {
             Broken::TornIfContinued
         }
+        Some([0, 0, 0, 0, 0, 0, 0]) => Broken::End,
         // The header arrived, and nothing comes after what it announces.
         Some([_, _, _, _, low, high, kind]) => {
             let end = at + HEADER + usize::from(u16::from_le_bytes([*low, *high]));
-            let expected = if unfinished { matches!(*kind, MIDDLE | LAST) } else { *kind == FIRST };
-            if expected && end >= block.len() { Broken::Torn } else { Broken::Unclear }
+            let torn = match *kind {
+                FULL => !unfinished && end == block.len() && end < BLOCK,
+                FIRST => !unfinished && end >= block.len(),
+                MIDDLE | LAST => unfinished && end >= block.len(),
+                _ => false,
+            };
+            if torn { Broken::Torn } else { Broken::Unclear }
         }
         None => Broken::Unclear,
     }
@@ -138,16 +149,27 @@ impl Reader {
     /// that a finished write was damaged.
     fn invalid(&mut self, block: &[u8], from: usize) -> Result<(), StoreError> {
         let mut at = from;
+        let rest = block.get(from..).unwrap_or_default();
+        if self.ended == Some(Broken::End) && rest.iter().any(|byte| *byte != 0) {
+            return Err(DAMAGED);
+        }
+        // Nothing at all may follow the last piece of the final write.
+        if self.later == Some(LAST) {
+            return Err(DAMAGED);
+        }
         while at < block.len() {
             let Some((kind, end)) = record(block, at) else {
                 at += 1;
                 continue;
             };
             let same_write = at == 0 && matches!(kind, MIDDLE | LAST) && self.later != Some(LAST);
-            if self.ended == Some(Broken::Unclear) || !same_write {
+            if matches!(self.ended, Some(Broken::Unclear | Broken::End)) || !same_write {
                 return Err(DAMAGED);
             }
             self.later = Some(kind);
+            if kind == LAST && end < block.len() {
+                return Err(DAMAGED);
+            }
             at = end;
         }
         Ok(())
@@ -168,7 +190,7 @@ fn scan(mut log: impl Read) -> Result<Scan, StoreError> {
             let torn = match ended {
                 Some(Broken::Torn) => true,
                 Some(Broken::TornIfContinued) => later.is_some(),
-                Some(Broken::Unclear) | None => false,
+                Some(Broken::Unclear | Broken::End) | None => false,
             };
             return Ok(Scan { whole, records, torn: torn.then_some(start) });
         }
@@ -258,8 +280,11 @@ pub fn check(database: &Path, acknowledged: u64) -> Result<(), StoreError> {
         return Err(MISSING);
     }
     let (mut ended, mut last) = (false, None);
-    for (_, path) in logs {
+    for (number, path) in logs {
         let Scan { whole, records, torn } = scan(File::open(&path)?)?;
+        if number == acknowledged && records == 0 {
+            return Err(DAMAGED);
+        }
         if ended && (records > 0 || torn.is_some()) {
             return Err(DAMAGED);
         }

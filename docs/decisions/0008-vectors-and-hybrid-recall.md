@@ -22,11 +22,15 @@ Status: accepted for phase 4.
   made from. Wrong dimensions, zero length, infinity and NaN are refused.
 - A batch of vectors is a large write. A power loss while it is synced can leave
   its later parts in the log without an earlier page. The server drops such a
-  final write, but only if the log shows that the missing page held nothing else.
-  Otherwise startup stops, as for any other damage. That includes a few torn
-  writes, such as one whose first page started exactly at the write.
-- A disk that loses pages of the last confirmed write looks the same as a power
-  loss, and cannot be told apart.
+  final write, unless the missing page may have held other writes too. Then
+  startup stops, as for any other damage. This includes a torn write that lacks
+  the first page of one of its 32 KiB blocks, about one page in eight. Somebody
+  then has to decide whether to cut the log or to restore a backup.
+- A disk that loses pages it had confirmed is not a power loss, but can look like
+  one. Losing one page can cost the last confirmed write. Losing a longer run of
+  pages can cost all writes from the first of them on. Only the length of the
+  confirmed log, stored separately, could show this. That would take two more
+  syncs for each large write.
 - An older server cannot open a store that has this column family.
 
 ## Following the change log
@@ -43,7 +47,9 @@ Status: accepted for phase 4.
   includes a refused key or model.
 - An event that is refused alone, or fails alone 8 times over two minutes while
   the harmless text works, is recorded as skipped until the model or its version
-  changes. Other tenants go on meanwhile.
+  changes. Other tenants go on meanwhile. An event refused with status 429 is
+  never skipped, since that is usually a quota. It waits up to about a minute
+  between tries.
 - Only the first 8 KiB of a text are embedded, or less if the provider refuses
   that much. Text search covers all of it.
 - If one tenant's change log is damaged, only its vectors stop advancing. They

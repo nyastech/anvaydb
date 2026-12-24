@@ -15,7 +15,7 @@ use tempfile::tempdir;
 
 #[tokio::test]
 async fn a_text_that_always_fails_holds_up_neither_its_tenant_nor_others() {
-    let statuses = [403, 404, 409, 429, 500].map(|status| Behaviour::FailText("poison", status));
+    let statuses = [403, 404, 409, 500].map(|status| Behaviour::FailText("poison", status));
     for trouble in statuses.into_iter().chain([Behaviour::ZeroText("poison")]) {
         let dir = tempdir().unwrap();
         let store = open(dir.path());
@@ -91,6 +91,28 @@ async fn an_event_that_starts_with_much_white_space_still_gets_a_vector() {
     let caller = tenant(&store, "token");
     let id = capture(&store, &caller, &format!("{}alpha", " ".repeat(9_000)));
     let embeddings = provider().await.connect(&store);
+    catch_up(&embeddings).await;
+    assert_eq!(find(&store, &embeddings, &caller, "alpha").await, [id]);
+}
+
+#[tokio::test]
+async fn an_event_that_meets_a_quota_waits_and_is_never_skipped() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = tenant(&store, "token");
+    let id = capture(&store, &caller, "alpha");
+    let fake = provider().await;
+    fake.set(Behaviour::FailText("alpha", 429));
+    let mut settings = fake.settings();
+    settings.retry = Duration::from_micros(10);
+    let embeddings = connect(&store, settings);
+    for _ in 0..30 {
+        assert_eq!(embeddings.step().await.unwrap(), Progress::Applied);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(embeddings.totals().failures > 10);
+    assert_eq!(embeddings.totals().skipped, 0);
+    fake.set(Behaviour::Work);
     catch_up(&embeddings).await;
     assert_eq!(find(&store, &embeddings, &caller, "alpha").await, [id]);
 }

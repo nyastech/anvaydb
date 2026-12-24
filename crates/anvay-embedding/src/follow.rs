@@ -23,6 +23,7 @@ const PROBE: &str = "test";
 /// How often a text may fail alone, while the provider works for others. With a
 /// first wait of a second, doubled each time, that takes two minutes.
 const MOST_TRIES: u32 = 8;
+const TOO_MANY: ProviderError = ProviderError::Status(429);
 /// A damaged change log rarely repairs itself.
 const AFTER_DAMAGE: Duration = Duration::from_secs(60);
 
@@ -312,11 +313,15 @@ impl Embeddings {
             return Ok(Some(Progress::Behind));
         }
         self.require_provider(error).await?;
-        if error == ProviderError::Refused || care.tries + 1 == MOST_TRIES {
+        // A quota can refuse real texts and still accept the short one. That is not
+        // the text's fault, so it only waits.
+        let most = if error == TOO_MANY { MOST_TRIES - 1 } else { MOST_TRIES };
+        let tries = (care.tries + 1).min(most);
+        if error == ProviderError::Refused || tries == MOST_TRIES {
             return Ok(None);
         }
-        let not_before = Some(Instant::now() + self.provider.retry() * 2_u32.pow(care.tries));
-        let care = Care { limit: 1, tries: care.tries + 1, not_before, damaged: false };
+        let not_before = Some(Instant::now() + self.provider.retry() * 2_u32.pow(tries - 1));
+        let care = Care { limit: 1, tries, not_before, damaged: false };
         self.set_care(tenant, care);
         Ok(Some(Progress::Applied))
     }
