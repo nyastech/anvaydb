@@ -51,7 +51,7 @@ impl Store {
         let sequence_key = Key::tenant(Kind::Sequence, tenant).into_bytes();
         let event = Event {
             event_id: Uuid::now_v7(),
-            sequence: self.advance(&mut batch, &sequence_key)?,
+            sequence: self.advance(&mut batch, &sequence_key, 1)?,
             recorded_at: now,
             actor: identity.principal().clone(),
             request: request.clone(),

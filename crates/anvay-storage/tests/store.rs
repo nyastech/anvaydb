@@ -371,19 +371,19 @@ fn concurrent_provisioning_leaves_one_live_credential() {
 }
 
 #[test]
-fn provisioning_restores_missing_grants_and_is_otherwise_a_no_op() {
+fn v02a_10_provisioning_restores_missing_grants_and_is_otherwise_a_no_op() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let (tenant, actor) = (Uuid::from_u128(1), Principal::parse("agent:one").unwrap());
     let capture = grant("agent:one", SCOPE, Action::Capture);
     let both = [capture.clone(), grant("agent:one", SCOPE, Action::Lookup)];
     store.provision(tenant, &actor, "t1", &both[..1]).unwrap();
+    assert_eq!(store.control_sequence().unwrap(), 3, "a tenant, a credential and a grant");
     store.provision(tenant, &actor, "t1", &both).unwrap();
     store.put_grant(tenant, &Grant { revoked: true, ..capture }).unwrap();
     store.provision(tenant, &actor, "t1", &both).unwrap();
-    let sequence = store.control_sequence().unwrap();
     store.provision(tenant, &actor, "t1", &both).unwrap();
-    assert_eq!(store.control_sequence().unwrap(), sequence);
+    assert_eq!(store.control_sequence().unwrap(), 6);
     let event = store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
     assert!(store.event(&login(&store, "t1"), event.event_id, || NOW).unwrap().is_some());
 }

@@ -247,10 +247,12 @@ impl Store {
         Ok(())
     }
 
-    /// Adds the next value of a counter to the batch and returns it. The caller
-    /// must hold the coordinator lock.
-    pub(crate) fn advance(&self, batch: &mut WriteBatch, key: &[u8]) -> Result<u64, StoreError> {
-        let next = self.get::<u64>(META, key)?.unwrap_or(0) + 1;
+    /// Raises a stored counter as part of the batch and returns its new value.
+    /// Call it once per batch, holding the coordinator lock.
+    pub(crate) fn advance(
+        &self, batch: &mut WriteBatch, key: &[u8], by: u64,
+    ) -> Result<u64, StoreError> {
+        let next = self.get::<u64>(META, key)?.unwrap_or(0) + by;
         self.put(batch, META, key, &next)?;
         Ok(next)
     }

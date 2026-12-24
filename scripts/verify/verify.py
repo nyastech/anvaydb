@@ -369,8 +369,11 @@ def check_result(
     digest: str | None,
     merged: bool,
     baseline: str | None = None,
+    historical: bool = False,
 ) -> list[str]:
-    """Returns the reasons one result folder is not valid PASS evidence."""
+    """Returns the reasons one result folder is not valid PASS evidence. As a
+    historical record it answers to the requirements of its tested commit, but
+    to satisfy a step it must meet the current ones."""
     try:
         manifest = json.loads(show(ref, f"{folder}/manifest.json"))
         decision, tested = manifest["decision"], manifest["commit"]
@@ -396,9 +399,7 @@ def check_result(
     for name in present & set(checksums):
         if hashlib.sha256(show(ref, f"{folder}/{name}")).hexdigest() != checksums[name]:
             errors.append(f"checksum mismatch: {name}")
-    # New evidence for an earlier revision answers to the requirements of that
-    # one. Once merged, that commit may be gone, so the current ones apply.
-    rules = tested if digest is None and not merged else ref
+    rules = tested if historical else ref
     return errors or check_outcomes(ref, rules, folder.split("/")[1], folder, present, baseline)
 
 
@@ -424,7 +425,7 @@ def check_new_results(ref: str, files: dict, published: dict, base: str | None) 
             continue
         # It could become the next baseline, so it must meet the current one.
         baseline = accepted_baseline(base, step) if base else None
-        if reasons := check_result(ref, folder, files, None, False, baseline):
+        if reasons := check_result(ref, folder, files, None, False, baseline, True):
             errors.append(f"invalid new evidence in {folder}: {', '.join(reasons)}")
     return errors
 

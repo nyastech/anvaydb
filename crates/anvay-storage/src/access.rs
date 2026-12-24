@@ -140,7 +140,10 @@ impl Store {
             let principal = principal.clone();
             let record = Credential { tenant, principal, expires_at: None, revoked: false };
             self.put(&mut batch, ACCESS, &key, &record)?;
-            self.put(&mut batch, ACCESS, &Key::tenant(Kind::Tenant, tenant).into_bytes(), &true)?;
+            let tenant = Key::tenant(Kind::Tenant, tenant).into_bytes();
+            if self.get::<bool>(ACCESS, &tenant)?.is_none() {
+                self.put(&mut batch, ACCESS, &tenant, &true)?;
+            }
         }
         if batch.is_empty() { self.confirm_durable() } else { self.commit_access(batch) }
     }
@@ -222,9 +225,11 @@ impl Store {
         self.commit_access(batch)
     }
 
-    /// The caller must hold the coordinator lock.
+    /// Every record in the batch is one change, and each takes one number. The
+    /// caller must hold the coordinator lock.
     fn commit_access(&self, mut batch: WriteBatch) -> Result<(), StoreError> {
-        self.advance(&mut batch, CONTROL_SEQUENCE)?;
+        let changes = batch.len() as u64;
+        self.advance(&mut batch, CONTROL_SEQUENCE, changes)?;
         self.commit(batch)
     }
 }

@@ -414,6 +414,16 @@ class GateTest(unittest.TestCase):
         base = self.commit()
         self.assertIn("different inputs", advance(STEPS.format(2) + STEP_2)[0])
 
+    def test_a_closed_step_meets_the_current_requirements_before_and_after_merge(self):
+        self.write("verification/steps.toml", STEPS.format(2) + STEP_2)
+        self.commit()
+        self.add_evidence()
+        self.assertEqual(verify.check_evidence("HEAD", self.base), ["V2: BLOCKED, no evidence"])
+        self.write("verification/V1/cases.md", "| V1-01 |\n| V1-02 |\n| V1-03 |\n")
+        self.commit()
+        for merged in (False, True):
+            self.assertIn("V1-03", " ".join(verify.check_evidence("HEAD", self.base, merged)))
+
     def test_a_phase_without_steps_blocks(self):
         self.add_evidence()
         self.write("verification/steps.toml", STEPS.format(2))
