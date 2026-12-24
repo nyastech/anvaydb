@@ -546,6 +546,14 @@ class GateTest(unittest.TestCase):
         self.assertIn("checksum", errors(lambda folder: self.write(f"{folder}/review.md", "x")))
         self.assertIn("files do not match", errors(lambda folder: os.remove(f"{folder}/tests.xml")))
         self.assertIn("missing artifacts", errors(files={}))
+
+        def drop_raw_report(folder):
+            manifest = json.loads(Path(f"{folder}/manifest.json").read_text())
+            del manifest["files"]["raw-metrics.json"]
+            os.remove(f"{folder}/raw-metrics.json")
+            self.write(f"{folder}/manifest.json", json.dumps(manifest))
+
+        self.assertIn("no raw measurement report", errors(drop_raw_report))
         self.assertIn("tested commit", errors(commit="0" * 40))
         self.assertIn("different inputs", errors(input_digest="0"))
         for malformed in ({"files": None}, {"performance": None}, {"commit": 1}):

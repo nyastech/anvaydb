@@ -17,6 +17,7 @@ import xml.etree.ElementTree as ElementTree
 COMMIT = re.compile(r"[0-9a-f]{40}")
 RESULTS = re.compile(r"^verification/[^/]+/results/")
 REQUIRED = {"tests.xml", "metrics.json", "review.md"}
+RAW_REPORT = re.compile(r"raw-.+\.json")
 
 
 MEASURED = (
@@ -338,7 +339,7 @@ def check_outcomes(
         covered = covered_cases(step, show(ref, f"{folder}/tests.xml"))
         metrics = json.loads(show(ref, f"{folder}/metrics.json"))["metrics"]
         review = show(ref, f"{folder}/review.md").decode()
-        raw = sorted(name for name in names if re.fullmatch(r"raw-.+\.json", name))
+        raw = sorted(name for name in names if RAW_REPORT.fullmatch(name))
         errors = check_raw(ref, folder, raw, workload, metrics, baseline)
     except (GateError, ElementTree.ParseError, ValueError, KeyError, TypeError) as error:
         return [f"unusable artifacts: {error}"]
@@ -407,6 +408,8 @@ def check_integrity(ref: str, folder: str, files: dict, manifest: dict, merged: 
         errors.append("folder does not match the tested commit")
     if missing := REQUIRED - set(checksums):
         errors.append(f"missing artifacts: {', '.join(sorted(missing))}")
+    if not any(RAW_REPORT.fullmatch(name) for name in checksums):
+        errors.append("missing artifacts: no raw measurement report")
     present = {path[len(folder) + 1 :] for path in files if path.startswith(f"{folder}/")}
     if present != set(checksums) | {"manifest.json"}:
         errors.append("files do not match the manifest")
