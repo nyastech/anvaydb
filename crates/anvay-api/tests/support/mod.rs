@@ -1,11 +1,15 @@
+#![allow(dead_code)] // Each test file uses its own part of these helpers.
+
 use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::Arc;
 
 use anvay_core::Timestamp;
 use anvay_storage::{Options, Store};
 use reqwest::{Client, RequestBuilder, Response};
 use serde_json::{Value, json};
+use tokio::net::TcpListener;
 
 pub const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 pub const ACTOR: &str = "agent:prospector";
@@ -86,4 +90,21 @@ pub async fn event_id(response: Response) -> String {
     assert_eq!(response.status(), 202);
     let body: Value = response.json().await.unwrap();
     body["event_id"].as_str().unwrap().to_owned()
+}
+
+pub async fn assert_error(response: Response, status: u16, code: &str) -> Value {
+    assert_eq!(response.status(), status);
+    let challenge = response.headers().get("WWW-Authenticate").map(|value| value.to_str().unwrap());
+    assert_eq!(challenge, (status == 401).then_some("Bearer"));
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["error_code"], code);
+    body
+}
+
+pub async fn serve(store: Store) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let app = anvay_api::router(Arc::new(store));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    base
 }

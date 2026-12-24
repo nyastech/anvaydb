@@ -36,6 +36,11 @@ impl ApiError {
         )
     }
 
+    /// Nothing was read or stored, so any request can be sent again.
+    pub fn busy() -> Self {
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "SERVER_BUSY", "too many captures; retry later")
+    }
+
     pub fn unauthenticated() -> Self {
         Self::new(StatusCode::UNAUTHORIZED, "UNAUTHENTICATED", "valid credentials are required")
     }

@@ -8,8 +8,11 @@ use axum::body::Bytes;
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{FromRequest, Path, Query, Request, State};
 use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
+use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 use uuid::Uuid;
 
@@ -20,6 +23,9 @@ use crate::{AppState, numbers};
 
 /// A stalled upload must not keep its capture slot.
 const BODY_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Longer than one round of stalled uploads, but a backlog must not grow.
+const SLOT_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -91,9 +97,16 @@ pub async fn capture(
     query: Result<Query<CaptureQuery>, QueryRejection>, request: Request,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     query.map_err(|_| ApiError::invalid("wait must be captured"))?;
-    let slot =
-        Arc::clone(&state.captures).acquire_owned().await.map_err(|_| ApiError::unavailable())?;
-    let request = parse(&read_body(request).await?)?;
+    let slot = timeout(SLOT_TIMEOUT, Arc::clone(&state.captures).acquire_owned())
+        .await
+        .map_err(|_| ApiError::busy())?
+        .map_err(|_| ApiError::unavailable())?;
+    let bytes = read_body(request).await?;
+    // Parsing a large body takes long enough to hold up other requests. The slot
+    // goes along, so a disconnected client cannot free it early.
+    let (slot, request) =
+        spawn_blocking(move || (slot, parse(&bytes))).await.map_err(|_| ApiError::unavailable())?;
+    let request = request?;
     let captured = state
         .storage(move |store| {
             // Held with the payload, even if the client disconnects.
@@ -109,10 +122,11 @@ pub async fn capture(
     Ok((StatusCode::ACCEPTED, Json(body)))
 }
 
-fn render(event: Event) -> Result<Value, ApiError> {
+/// The event as JSON text.
+fn render(event: Event) -> Result<Vec<u8>, ApiError> {
     let time = |value: Timestamp| value.to_rfc3339().map_err(|_| ApiError::unavailable());
     let request = event.request;
-    Ok(json!({
+    let body = json!({
         "id": event.event_id,
         "scope": request.scope,
         "actor": event.actor,
@@ -120,16 +134,21 @@ fn render(event: Event) -> Result<Value, ApiError> {
         "content": request.content,
         "context": { "observed_at": time(request.observed_at)?, "labels": request.labels },
         "recorded_at": time(event.recorded_at)?,
-    }))
+    });
+    serde_json::to_vec(&body).map_err(|_| ApiError::unavailable())
 }
 
 pub async fn lookup(
     State(state): State<AppState>, Caller(identity): Caller,
     path: Result<Path<String>, PathRejection>,
-) -> Result<Json<Value>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     // Not an ID, so no such event. That includes a path that is not UTF-8.
     let Path(event_id) = path.map_err(|_| ApiError::not_found())?;
     let event_id = Uuid::parse_str(&event_id).map_err(|_| ApiError::not_found())?;
-    let event = state.storage(move |store| store.event(&identity, event_id, now)).await?;
-    event.map_or_else(|| Err(ApiError::not_found()), |event| render(event).map(Json))
+    // Rendered there too, because a large event would hold up other requests.
+    let event = state
+        .storage(move |store| Ok(store.event(&identity, event_id, now)?.map(render)))
+        .await?
+        .ok_or_else(ApiError::not_found)??;
+    Ok(([(CONTENT_TYPE, "application/json")], event))
 }

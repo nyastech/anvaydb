@@ -1,0 +1,112 @@
+//! Slow and expensive requests must not hold up the others.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+
+mod support;
+
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use anvay_core::{Action, Grant, Principal, ScopePath};
+use anvay_storage::{Options, Store};
+use reqwest::Client;
+use support::{ACTOR, SCOPE, Server, TOKEN, assert_error, body, capture, event_id, lookup, serve};
+
+/// Starts one upload per capture slot, each promising a body that never comes.
+fn stall_every_slot(address: &str) -> Vec<TcpStream> {
+    let head = format!(
+        "POST /v1/experience HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {TOKEN}\r\n\
+         Content-Length: 100\r\n\r\n"
+    );
+    let mut uploads: Vec<_> = (0..16).map(|_| TcpStream::connect(address).unwrap()).collect();
+    for upload in &mut uploads {
+        upload.write_all(head.as_bytes()).unwrap();
+    }
+    uploads
+}
+
+#[tokio::test]
+async fn stalled_uploads_delay_captures_only_for_a_limited_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let address = server.base.trim_start_matches("http://");
+    let first = stall_every_slot(address);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let payload = body("k", "a");
+    let mut waiting = Box::pin(capture(&server.base, TOKEN, &payload));
+    assert!(tokio::time::timeout(Duration::from_secs(1), &mut waiting).await.is_err());
+    // Behind two rounds of stalled uploads, a capture is refused, not queued on.
+    let _second = stall_every_slot(address);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let payload = body("late", "a");
+    let started = Instant::now();
+    let refused = async {
+        let response = capture(&server.base, TOKEN, &payload).await;
+        assert_error(response, 503, "SERVER_BUSY").await;
+        assert!(started.elapsed() < Duration::from_secs(17), "{:?}", started.elapsed());
+    };
+    // Reads have their own limit, so they are not held back.
+    assert_eq!(lookup(&server.base, TOKEN, "none").await.status(), 404);
+    let accepted = async { event_id(waiting.await).await };
+    tokio::join!(accepted, refused);
+    for mut stream in first {
+        let mut status = [0; 12];
+        stream.read_exact(&mut status).unwrap();
+        assert_eq!(&status, b"HTTP/1.1 408");
+    }
+}
+
+fn store_with_access(dir: &std::path::Path) -> Store {
+    let store = Store::open(dir, Options::default()).unwrap();
+    let tenant = store.create_tenant().unwrap();
+    let principal = Principal::parse(ACTOR).unwrap();
+    store.add_credential(tenant, &principal, TOKEN, None).unwrap();
+    for action in [Action::Capture, Action::Lookup] {
+        let (principal, scope) = (principal.clone(), ScopePath::parse(SCOPE).unwrap());
+        let grant = Grant { principal, scope, action, expires_at: None, revoked: false };
+        store.put_grant(tenant, &grant).unwrap();
+    }
+    store
+}
+
+/// This test has one async thread, which the server shares with a ticker. Work
+/// done on that thread shows up as a gap between ticks.
+#[tokio::test]
+async fn large_bodies_are_processed_off_the_async_threads() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = serve(store_with_access(dir.path())).await;
+    let numbers = vec!["1"; 400_000].join(",");
+    let sent = body("k", "").to_string();
+    let text = r#"{"kind":"text","text":""}"#;
+    assert!(sent.contains(text), "{sent}");
+    let sent = sent.replace(text, &format!(r#"{{"kind":"json","data":[{numbers}]}}"#));
+
+    let gap = Arc::new(AtomicU64::new(0));
+    let ticker = {
+        let gap = Arc::clone(&gap);
+        tokio::spawn(async move {
+            loop {
+                let before = Instant::now();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                let passed = u64::try_from(before.elapsed().as_millis()).unwrap();
+                gap.fetch_max(passed, Ordering::Relaxed);
+            }
+        })
+    };
+    let url = format!("{base}/v1/experience");
+    let post = Client::new().post(url).bearer_auth(TOKEN).body(sent);
+    let started = Instant::now();
+    let id = event_id(post.send().await.unwrap()).await;
+    let (writing, write_gap) = (started.elapsed(), gap.swap(0, Ordering::Relaxed));
+    let started = Instant::now();
+    let found = lookup(&base, TOKEN, &id).await;
+    assert_eq!(found.headers()["content-type"], "application/json");
+    assert!(found.bytes().await.unwrap().len() > 800_000);
+    let (reading, read_gap) = (started.elapsed(), gap.load(Ordering::Relaxed));
+    ticker.abort();
+    for (name, total, gap) in [("write", writing, write_gap), ("read", reading, read_gap)] {
+        assert!(u128::from(gap) * 4 < total.as_millis(), "{name}: {gap} ms of {total:?}");
+    }
+}
