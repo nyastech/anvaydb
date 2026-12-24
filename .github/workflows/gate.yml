@@ -58,7 +58,9 @@ jobs:
           gh api --paginate --slurp "repos/${REPO}/pulls/${pr}/reviews" |
             jq 'add // []' >"${RUNNER_TEMP}/reviews.json"
           # Effective permission, not the reviewer's association with the organization.
-          jq -r '.[] | select(.user.type == "User") | .user.login' "${RUNNER_TEMP}/reviews.json" |
+          # The author's decides whether they need an approval at all.
+          { jq -r '.[] | select(.user.type == "User") | .user.login' "${RUNNER_TEMP}/reviews.json"
+            gh api "repos/${REPO}/pulls/${pr}" --jq '.user | select(.type == "User") | .login'; } |
             sort -u | while read -r login; do
               gh api "repos/${REPO}/collaborators/${login}/permission" \
                 --jq '{(.user.login): .permission}'

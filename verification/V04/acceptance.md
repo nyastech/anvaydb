@@ -11,4 +11,5 @@
   5 s, the source plan's index lag budget.
 - Report the oldest job age, attempts per event and drain time of every run.
 - Measured on an isolated runner. Otherwise this step is BLOCKED.
-- This step adds an access action, so it needs independent human approval.
+- This step adds an access action. No second person can approve it, so a separate
+  agent reviews it (decision 0006).

@@ -739,8 +739,8 @@ class GateTest(unittest.TestCase):
             user = {"login": login, "type": kind}
             return {"user": user, "state": state, "commit_id": commit}
 
-        def blocked(*reviews, role="write"):
-            permissions = {"a": "admin", "b": role}
+        def blocked(*reviews, role="write", author="write"):
+            permissions = {"a": author, "b": role}
             return bool(verify.check_approval(["x"], list(reviews), permissions, "a", "h"))
 
         self.assertFalse(blocked(review()))
@@ -752,6 +752,11 @@ class GateTest(unittest.TestCase):
         self.assertTrue(blocked(review(login="unknown")))
         self.assertTrue(blocked(review(), review(state="CHANGES_REQUESTED")))
         self.assertEqual(verify.check_approval([], [], {}, "a", "h"), [])
+        # Only an administrator's own changes are exempt.
+        self.assertFalse(blocked(author="admin"))
+        for author in ("maintain", "read", "none", None):
+            self.assertTrue(blocked(author=author), author)
+        self.assertTrue(verify.check_approval(["x"], [], {}, "a", "h"))
 
 
 if __name__ == "__main__":

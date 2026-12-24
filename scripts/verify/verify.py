@@ -615,7 +615,9 @@ def sensitive_changes(base: str, head: str) -> list[str]:
 def check_approval(
     changed: list[str], reviews: list, permissions: dict, author: str, head: str
 ) -> list[str]:
-    """A writer other than the author must have approved exactly this head."""
+    """A writer other than the author must have approved exactly this head. An
+    administrator's own changes are exempt while there is no second maintainer
+    (decision 0006)."""
     latest = {}
     for review in reviews:
         if review["state"] in {"APPROVED", "CHANGES_REQUESTED", "DISMISSED"}:
@@ -629,6 +631,9 @@ def check_approval(
         for login, review in latest.items()
     )
     if not changed or approved:
+        return []
+    if permissions.get(author) == "admin":
+        print(f"[NOTICE] no second person has to approve these changes (decision 0006): {', '.join(changed)}")
         return []
     return [f"independent approval of the latest commit is required for: {', '.join(changed)}"]
 

@@ -28,4 +28,5 @@ in full, whatever its result, if during it:
 If a quiet run cannot be obtained, V03a stays BLOCKED until a dedicated machine
 is available. A run that is quiet but misses a limit is a FAIL, not noise.
 
-Later phases need a dedicated machine or a new decision.
+Later phases need a dedicated machine or a new decision. Decision 0006 extends
+this to phase 2.
