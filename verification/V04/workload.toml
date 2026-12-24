@@ -1,0 +1,45 @@
+seed = 20261223
+runs = 5
+backlog = 10000
+tenants = 8
+# Deterministic, chosen by hashing the seed, the run and the event's number.
+first_attempt_failure_ratio = 0.2
+second_attempt_failure_ratio = 0.05
+lost_workers = 1
+arrivals_per_second = 5
+# Captured at the arrival rate after the backlog is empty, with workers running.
+steady_requests = 1000
+sync_wal = true
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "backlog_runs"
+min = 5
+
+[[gate]]
+metric = "backlog_jobs"
+min = 10000
+
+[[gate]]
+metric = "drain_jobs_per_second"
+min = 100
+
+[[gate]]
+metric = "unfinished_jobs"
+max = 0
+
+[[gate]]
+metric = "wrong_results"
+max = 0
+
+[[gate]]
+metric = "max_attempts_per_event"
+max = 8
+
+[[gate]]
+metric = "steady_capture_p95_ms"
+max = 20
+
+[[gate]]
+metric = "steady_lag_p95_ms"
+max = 5000
