@@ -5,5 +5,5 @@
   a recall that returns the event is at most 5 s, the source plan's lag budget.
 - Every acknowledged event is found, exactly once.
 - With indexing running, the median of run-level capture p95 stays at most 20 ms.
-- Measured on an isolated runner, or on the reserved development machine if the
-  owner extends decision 0004 to this phase. Otherwise this step is BLOCKED.
+- Measured on an isolated runner, or on the reserved development machine under
+  decisions 0004 and 0006. Otherwise this step is BLOCKED.
