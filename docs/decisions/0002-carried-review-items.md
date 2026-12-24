@@ -39,3 +39,7 @@ operators to reissue unconfirmed changes before enabling reads.
   digest. A matching digest means every input is byte-identical to what was
   tested, so the result still applies. Intermediate commits are checked for new
   evidence, before it is published.
+- **V03a-11 only injects a failure before the database write.** That is one of
+  two tests for the case. `v03a_11_a_real_write_failure_is_not_acknowledged_and_stops_writes`
+  limits the server's file size, so RocksDB's own write fails partway, and then
+  checks the reply, the refusal of later writes and the reopened record counts.

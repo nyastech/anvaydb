@@ -151,6 +151,8 @@ fn v03a_06_kill_after_commit_keeps_the_event() {
     assert_eq!(store.record_counts(identity.tenant()).unwrap(), ONE_OF_EACH);
 }
 
+/// Fails before the database is called. The HTTP test for this case makes the
+/// operating system refuse a real database write.
 #[test]
 fn v03a_11_failed_write_is_not_acknowledged_and_stops_writes() {
     let dir = tempfile::tempdir().unwrap();

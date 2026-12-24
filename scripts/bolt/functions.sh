@@ -87,20 +87,27 @@ unstamp() {
 
 # Writes FILE.digest beside each result: the inputs it came from and its own
 # checksum. A change of inputs meanwhile leaves a stamp that matches nothing.
+# Failed runs are stamped too, so that a failure can be recorded as evidence.
 stamp() {
     local digest="$1" file
     shift
     if [ "$(provenance)" != "${digest}" ]; then digest="changed-while-running"; fi
     for file in "$@"; do
+        [ -f "${file}" ] || continue
         echo "${digest} $(sha256sum <"${file}" | cut -d" " -f1)" >"${file}.digest"
     done
 }
 
 run_tests() {
-    local digest results=(target/nextest/default/tests.xml target/tmp/v02a-metrics.json)
+    local digest status=0 results=(target/nextest/default/tests.xml target/tmp/v02a-metrics.json)
     unstamp "${results[@]}"
     digest="$(provenance)"
-    cargo nextest run --workspace --locked --no-fail-fast
+    cargo nextest run --workspace --locked --no-fail-fast || status=$?
+    if [ "${status}" -ne 0 ]; then
+        stamp "${digest}" "${results[@]}"
+        return "${status}"
+    fi
+    # The report does not cover these, so if they fail it is left unusable.
     cargo test --workspace --locked --doc
     stamp "${digest}" "${results[@]}"
     echo "[OK] Testing completed!"
@@ -144,11 +151,13 @@ bench() {
 clean_install() {
     local cache=(--dependency-cache target)
     if [ "${CLEAN:-0}" = 1 ]; then cache=(); fi
-    local digest results=(target/clean-install/tests.xml target/clean-install/metrics.json)
+    local digest status=0 results=(target/clean-install/tests.xml target/clean-install/metrics.json)
     unstamp "${results[@]}"
     digest="$(provenance)"
-    python3 scripts/verify/clean_install.py --output target/clean-install "${cache[@]}" "$@"
+    python3 scripts/verify/clean_install.py --output target/clean-install "${cache[@]}" "$@" ||
+        status=$?
     stamp "${digest}" "${results[@]}"
+    return "${status}"
 }
 
 # Blocks until every step due in this phase has PASS evidence for these inputs.
