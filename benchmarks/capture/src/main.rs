@@ -300,14 +300,16 @@ async fn measure(
 }
 
 /// The figures acceptance is judged on: the median p95 of the paced runs.
-fn reference_metrics(results: &[Measurement], requests: usize, runs: usize) -> Value {
+/// Counts only what was measured, since a failed run is reported too.
+fn reference_metrics(results: &[Measurement]) -> Value {
     let paced = results.iter().filter(|result| result.variant.writes_per_second > 0);
+    let requests = paced.clone().map(|result| result.variant.requests).min();
     let mut p95: Vec<f64> = paced.map(|result| result.p95_ms).collect();
     p95.sort_unstable_by(f64::total_cmp);
     json!({
         "reference_p95_ms": p95.get(p95.len() / 2),
         "reference_requests": requests,
-        "runs": runs,
+        "runs": p95.len(),
         "sweep_measurements": results.len(),
     })
 }
@@ -336,11 +338,12 @@ fn sweep(full: bool, requests: usize, warmup: usize, paced: usize) -> Vec<Varian
     variants
 }
 
-/// Measures the candidate, and the baseline if there is one.
+/// Measures the candidate, and the baseline if there is one. After an error,
+/// `results` and `baseline_results` hold what was measured before it.
 async fn measure_all(
-    args: &Args, variants: &[Variant], runs: usize,
-) -> Result<(Vec<Measurement>, Vec<Measurement>)> {
-    let (mut results, mut baseline_results) = (Vec::new(), Vec::new());
+    args: &Args, variants: &[Variant], runs: usize, results: &mut Vec<Measurement>,
+    baseline_results: &mut Vec<Measurement>,
+) -> Result<()> {
     for run in 0..runs {
         // Reversing every other run keeps drift from favouring one variant.
         let mut order = variants.to_vec();
@@ -361,7 +364,7 @@ async fn measure_all(
             }
         }
     }
-    Ok((results, baseline_results))
+    Ok(())
 }
 
 #[tokio::main]
@@ -372,18 +375,20 @@ async fn main() -> Result<()> {
     let (runs, requests, warmup, paced) =
         if args.full { (5, 10_000, 1_000, 10_000) } else { (1, 1_000, 100, 50) };
     let variants = sweep(args.full, requests, warmup, paced);
-    let (results, baseline_results) = measure_all(&args, &variants, runs).await?;
-    let metrics = reference_metrics(&results, paced, runs);
+    let (mut results, mut baseline_results) = (Vec::new(), Vec::new());
+    let outcome = measure_all(&args, &variants, runs, &mut results, &mut baseline_results).await;
+    // Reported even after an error, so that a failure can be recorded as evidence.
     let report = json!({
         "step": "V03a",
         "full": args.full,
-        "metrics": metrics,
+        "error": outcome.as_ref().err().map(ToString::to_string),
+        "metrics": reference_metrics(&results),
         "results": results,
         "baseline_commit": args.baseline_commit,
         "baseline_results": baseline_results,
     });
     writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&report)?)?;
-    Ok(())
+    outcome
 }
 
 #[cfg(test)]

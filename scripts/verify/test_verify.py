@@ -161,6 +161,13 @@ class GateTest(unittest.TestCase):
                 broken[3][name] = value
                 self.assertTrue(verify.check_sweep(SWEEP, broken, metrics), (name, value))
 
+    def test_a_report_of_a_failed_run_cannot_pass(self):
+        for error, accepted in ((None, True), ("server hung at startup", False)):
+            self.git("reset", "-q", "--hard", self.base)
+            raw = json.dumps({"metrics": {"p95_ms": 5}, "error": error})
+            self.add_evidence({"raw-metrics.json": raw})
+            self.assertEqual("the run failed" not in " ".join(verify.check_evidence("HEAD")), accepted)
+
     def test_paced_runs_cannot_be_faster_than_their_rate(self):
         metrics = {
             "reference_p95_ms": 3.0,

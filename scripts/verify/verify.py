@@ -311,6 +311,8 @@ def check_raw(
     combined, results, installs = {}, [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
+        if report.get("error") is not None:
+            return [f"the run failed: {report['error']}"]
         if repeated := combined.keys() & report["metrics"].keys():
             return [f"metrics reported more than once: {', '.join(sorted(repeated))}"]
         combined |= report["metrics"]

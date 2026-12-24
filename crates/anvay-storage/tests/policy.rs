@@ -3,6 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -87,19 +88,34 @@ fn login_all(store: &Store, tenants: &[Uuid]) -> Vec<Vec<Identity>> {
     (0..tenants.len()).map(actors).collect()
 }
 
-/// Called only after every decision matched. The file becomes evidence.
-fn write_metrics(p95: Duration) {
+/// The file becomes evidence, also when decisions were wrong. Nothing is written
+/// for a store in memory, whose timing does not count.
+fn write_metrics(dir: &Path, mismatches: usize, p95: Duration) {
+    let kind = Command::new("stat").args(["-f", "-c", "%T"]).arg(dir).output().unwrap();
+    if !kind.status.success() || [&b"tmpfs"[..], b"ramfs"].contains(&kind.stdout.trim_ascii()) {
+        return;
+    }
     let metrics = format!(
-        r#"{{"metrics": {{"policy_mismatches": 0, "policy_decisions": {DECISIONS}, "check_p95_ms": {}}}}}"#,
+        r#"{{"metrics": {{"policy_mismatches": {mismatches}, "policy_decisions": {DECISIONS}, "check_p95_ms": {}}}}}"#,
         p95.as_secs_f64() * 1_000.0
     );
     std::fs::write(Path::new(env!("CARGO_TARGET_TMPDIR")).join("v02a-metrics.json"), metrics)
         .unwrap();
 }
 
+/// A storage failure is not a denial, so it never agrees.
+const fn agrees(result: &Result<(), StoreError>, expected: bool) -> bool {
+    match result {
+        Ok(()) => expected,
+        Err(StoreError::Denied) => !expected,
+        Err(_) => false,
+    }
+}
+
 #[test]
 fn ten_thousand_decisions_match_the_reference_policy() {
-    let dir = tempfile::tempdir().unwrap();
+    // Beside the build, since the system folder for temporary files may be in memory.
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let store = Store::open(dir.path(), Options::default()).unwrap();
     let mut random = Random(SEED);
     let tenants: Vec<Uuid> = (0..TENANTS).map(|_| store.create_tenant().unwrap()).collect();
@@ -112,6 +128,7 @@ fn ten_thousand_decisions_match_the_reference_policy() {
     };
 
     let (mut allowed, mut times) = (0, Vec::with_capacity(DECISIONS));
+    let mut mismatches = Vec::new();
     for _ in 0..DECISIONS {
         // Half start from a real grant, then half of those change one part.
         let mut key = granted[random.below(granted.len())];
@@ -130,18 +147,15 @@ fn ten_thousand_decisions_match_the_reference_policy() {
         let result =
             store.check_access(identity, &place, ACTIONS[key.3], || Timestamp::from_micros(now));
         times.push(started.elapsed());
-        // A storage failure is not a denial, so it must fail the test.
-        let actual = match result {
-            Ok(()) => true,
-            Err(StoreError::Denied) => false,
-            Err(error) => panic!("{key:?} at {now}: {error}"),
-        };
-        assert_eq!(actual, expected, "{key:?} at {now}");
-        allowed += usize::from(actual);
+        if !agrees(&result, expected) {
+            mismatches.push(format!("{key:?} at {now}: {result:?}"));
+        }
+        allowed += usize::from(result.is_ok());
     }
     times.sort_unstable();
     // The nearest-rank percentile, as in the capture benchmark.
-    write_metrics(times[(DECISIONS * 95).div_ceil(100) - 1]);
+    write_metrics(dir.path(), mismatches.len(), times[(DECISIONS * 95).div_ceil(100) - 1]);
+    assert!(mismatches.is_empty(), "{mismatches:?}");
     // Guards against a workload that only tests one answer.
     assert!((1_000..9_000).contains(&allowed), "{allowed}");
 }

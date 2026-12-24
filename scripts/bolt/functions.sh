@@ -130,7 +130,7 @@ bench() {
         echo "[ERROR] usage: [BASELINE=<commit>] ./bolt bench [--full]" >&2
         return 2
     fi
-    local digest report=target/v03a-metrics.json
+    local digest status=0 report=target/v03a-metrics.json
     unstamp "${report}"
     digest="$(provenance)"
     # Never measure an older build, whatever Cargo is configured to do.
@@ -142,8 +142,11 @@ bench() {
         build_baseline "${commit}"
         options+=(--baseline-server target/baseline/build/release/anvaydb --baseline-commit "${commit}")
     fi
-    ./target/release/capture-bench "${options[@]}" >"${report}"
+    ./target/release/capture-bench "${options[@]}" >"${report}" || status=$?
+    # A failed run reports what it measured. Without a report there is nothing to stamp.
+    if [ ! -s "${report}" ]; then rm -f "${report}"; fi
     stamp "${digest}" "${report}"
+    if [ "${status}" -ne 0 ]; then return "${status}"; fi
     echo "[OK] Benchmark written to ${report}"
 }
 

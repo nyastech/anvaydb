@@ -35,7 +35,8 @@ Squash merges drop tested commits from `main`. Fetch one from its pull request
 with `git fetch origin pull/<number>/head`.
 
 Timing data must come from a real disk. The benchmark and clean-install tools
-refuse in-memory folders, where a synced write costs nothing.
+refuse in-memory folders, where a synced write costs nothing, and the policy test
+writes no metrics for one.
 
 ## Evidence rules
 
