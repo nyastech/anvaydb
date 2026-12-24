@@ -275,6 +275,15 @@ class GateTest(unittest.TestCase):
         lighter[0]["variant"]["requests"] = 200
         self.assertIn("not paired", check(report(sweep, lighter)))
 
+    def test_evidence_for_other_inputs_is_refused_without_reading_history(self):
+        self.add_evidence()
+        self.write("code.rs", "two")
+        self.commit()
+        with unittest.mock.patch.object(verify, "check_tested_commit") as history:
+            errors = verify.check_evidence("HEAD", merged=True)
+        self.assertIn("different inputs", errors[0])
+        history.assert_not_called()
+
     def test_the_newest_accepted_evidence_is_the_baseline(self):
         self.assertIsNone(verify.accepted_baseline("HEAD", "V1"))
         self.add_evidence()

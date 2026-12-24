@@ -418,11 +418,12 @@ def check_result(
         performance = manifest["performance"]
     except (GateError, ValueError, KeyError, TypeError):
         return ["manifest is missing or malformed"]
+    if digest is not None and recorded != digest:
+        # Checked first, so old evidence costs no further reads as it piles up.
+        return ["evidence is for different inputs"]
     errors = []
     if decision != "PASS":
         errors.append(f"decision is {decision}")
-    if digest is not None and recorded != digest:
-        errors.append("evidence is for different inputs")
     errors += check_tested_commit(ref, tested, recorded, merged, digest is not None)
     if folder.rsplit("/", 1)[1] != tested:
         errors.append("folder does not match the tested commit")

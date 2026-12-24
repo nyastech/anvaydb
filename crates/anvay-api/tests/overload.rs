@@ -154,3 +154,18 @@ fn a_stop_signal_is_handled_once_the_address_is_announced() {
         assert!(stopped.expect("the server is still running").success());
     }
 }
+
+/// Startup checks every log, so its memory must not depend on their size.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_large_log_is_not_read_into_memory_at_startup() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(Server::start(dir.path()));
+    let log = std::fs::File::create(dir.path().join("db/999999.log")).unwrap();
+    log.set_len(64 << 20).unwrap();
+    let server = Server::start(dir.path());
+    let status = std::fs::read_to_string(format!("/proc/{}/status", server.id())).unwrap();
+    let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:")).unwrap();
+    let peak_kib: u64 = peak.trim().trim_end_matches(" kB").parse().unwrap();
+    assert!(peak_kib < 64 << 10, "{peak_kib} KiB");
+}
