@@ -12,7 +12,9 @@ use anvay_core::{Action, Grant, Principal, ScopePath};
 use anvay_storage::{FaultPoint, Options, Store, StoreError};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
-use support::{ACTOR, SCOPE, Server, TOKEN, body, capture, command, event_id, lookup};
+use support::{
+    ACTOR, SCOPE, Server, TOKEN, assert_stored, body, capture, command, event_id, lookup,
+};
 use tokio::net::TcpListener;
 use tokio::task::JoinSet;
 
@@ -92,6 +94,7 @@ async fn v03a_01_04_08_client_contract_for_json_conflicts_and_bad_input() {
         *bad.pointer_mut(path).unwrap() = value;
         assert_error(capture(&server.base, TOKEN, &bad).await, 400, "INVALID_REQUEST").await;
     }
+    assert_stored(server, dir.path(), 2);
 }
 
 #[tokio::test]
@@ -102,7 +105,10 @@ async fn v03a_09_body_limit_is_exact() {
     let fits = "a".repeat(anvay_api::MAX_BODY_BYTES - overhead);
     let over = capture(&server.base, TOKEN, &body("k", &format!("{fits}a"))).await;
     assert_error(over, 413, "PAYLOAD_TOO_LARGE").await;
+    assert_stored(server, dir.path(), 0);
+    let server = Server::start(dir.path());
     event_id(capture(&server.base, TOKEN, &body("k", &fits)).await).await;
+    assert_stored(server, dir.path(), 1);
 }
 
 #[tokio::test]
@@ -463,12 +469,7 @@ async fn v03a_11_a_real_write_failure_is_not_acknowledged_and_stops_writes() {
     // Even a small write that would fit is refused now.
     let small = capture(&server.base, TOKEN, &body("small", "a")).await;
     assert_error(small, 503, "STORAGE_UNAVAILABLE").await;
-    drop(server);
-
-    let store = Store::open(dir.path(), Options::default()).unwrap();
-    let identity = store.authenticate(TOKEN, anvay_core::Timestamp::from_micros(0)).unwrap();
-    assert_eq!(store.record_counts(identity.tenant()).unwrap().events, stored.len());
-    drop(store);
+    assert_stored(server, dir.path(), stored.len());
     let server = Server::start(dir.path());
     for id in stored {
         assert_eq!(lookup(&server.base, TOKEN, &id).await.status(), 200);

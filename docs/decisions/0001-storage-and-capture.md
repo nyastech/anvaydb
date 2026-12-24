@@ -27,7 +27,8 @@ server runs, the next write or retry is not acknowledged and writes stop.
 
 These checks catch lost and damaged files, not forgery. Anyone who can write
 plausible files into the data directory can change the store, so access to it
-must be restricted.
+must be restricted. New folders, including `db`, are created for the server's
+user only. The permissions of a data directory that already exists are kept.
 
 Two cases still look like an ordinary crash: a WAL cut cleanly between records,
 and damage to only the last record. Verified backups in phase 7 cover them.

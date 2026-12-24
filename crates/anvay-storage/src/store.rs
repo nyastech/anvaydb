@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::format::{DataDir, Format};
+use crate::format::{DataDir, Format, create_private};
 use crate::keys::{CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, Key, Kind, META, STORE_ID};
 use crate::records::{decode, encode};
 use crate::wal::LiveLog;
@@ -82,6 +82,11 @@ fn family<'a>(db: &'a DB, name: &str) -> Result<&'a ColumnFamily, StoreError> {
 
 fn open_database(path: &Path, format: Format) -> Result<DB, StoreError> {
     wal::check(path, format.newest_log)?;
+    if !format.initialized {
+        // An existing data directory keeps its permissions, but what is stored
+        // in it is private.
+        create_private(path)?;
+    }
     let mut options = rocksdb::Options::default();
     // Once initialized, missing files mean lost data, never a new store.
     options.create_if_missing(!format.initialized);

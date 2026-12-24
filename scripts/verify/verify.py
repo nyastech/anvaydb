@@ -518,6 +518,8 @@ def main() -> int:
             return 0
         if args.command == "evidence":
             errors = check_evidence(args.ref, args.base, args.merged)
+            if args.base and not args.merged:
+                errors = check_history(args.base, args.ref) + errors
         else:
             head = git("rev-parse", f"{args.head}^{{commit}}").decode().strip()
             with open(args.reviews, encoding="utf-8") as handle:

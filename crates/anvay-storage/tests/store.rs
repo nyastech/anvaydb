@@ -2,6 +2,7 @@
 
 mod support;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 use std::sync::Barrier;
@@ -9,7 +10,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 use std::{env, fs, thread};
 
-use anvay_core::{Action, Grant, Principal, Timestamp};
+use anvay_core::{Action, CaptureRequest, Grant, Principal, Timestamp};
 use anvay_storage::{FaultPoint, Options, RecordCounts, Store, StoreError};
 use support::{NOW, SCOPE, grant, login, open, request, tenant_with_access};
 use uuid::Uuid;
@@ -73,8 +74,31 @@ fn v03a_04_changed_payload_conflicts_and_changes_nothing() {
         matches!(error, StoreError::PayloadMismatch { existing_event_id } if existing_event_id == first.event_id)
     );
     assert_eq!(store.record_counts(tenant).unwrap(), ONE_OF_EACH);
-    let stored = store.event(&identity, first.event_id, NOW).unwrap().unwrap();
+    drop(store);
+    let store = open(dir.path());
+    assert_eq!(store.record_counts(tenant).unwrap(), ONE_OF_EACH);
+    let stored = store.event(&login(&store, "t1"), first.event_id, NOW).unwrap().unwrap();
     assert_eq!(stored.request, request("a"));
+}
+
+#[test]
+fn v03a_10_reordered_json_is_a_replay_of_the_same_payload() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let tenant = tenant_with_access(&store, "t1");
+    let send = |store: &Store, data: &str| {
+        let content = format!(r#"{{"kind":"json","data":{data}}}"#);
+        let content = serde_json::from_str(&content).unwrap();
+        let sent = CaptureRequest { content, ..request("") };
+        store.capture(&login(store, "t1"), &sent, || NOW).unwrap()
+    };
+    let first = send(&store, r#"{"a":{"x":1,"y":2},"b":3}"#);
+    drop(store);
+    let store = open(dir.path());
+    let again = send(&store, r#"{"b":3,"a":{"y":2,"x":1}}"#);
+    assert_eq!((again.event_id, again.replayed), (first.event_id, true));
+    drop(store);
+    assert_eq!(open(dir.path()).record_counts(tenant).unwrap(), ONE_OF_EACH);
 }
 
 /// Runs in a child process started by the crash tests, and dies mid-capture.
@@ -151,14 +175,18 @@ fn v03a_11_failed_write_is_not_acknowledged_and_stops_writes() {
 fn v02a_01_v03a_07_tenants_with_equal_names_are_disjoint() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
-    tenant_with_access(&store, "t1");
-    tenant_with_access(&store, "t2");
+    let tenants = ["t1", "t2"].map(|token| tenant_with_access(&store, token));
     let (one, two) = (login(&store, "t1"), login(&store, "t2"));
     let first = store.capture(&one, &request("a"), || NOW).unwrap();
     let second = store.capture(&two, &request("b"), || NOW).unwrap();
     assert_ne!(first.event_id, second.event_id);
     assert!(store.event(&two, first.event_id, NOW).unwrap().is_none());
     assert!(store.event(&one, second.event_id, NOW).unwrap().is_none());
+    drop(store);
+    let store = open(dir.path());
+    for tenant in tenants {
+        assert_eq!(store.record_counts(tenant).unwrap(), ONE_OF_EACH);
+    }
 }
 
 #[test]
@@ -191,8 +219,14 @@ fn v02a_10_each_access_change_advances_the_control_sequence_once() {
     store.capture(&login(&store, "t1"), &request("a"), || NOW).unwrap();
     let unknown = store.put_grant(Uuid::nil(), &grant("agent:one", SCOPE, Action::Recall));
     assert!(matches!(unknown, Err(StoreError::Denied)), "{unknown:?}");
+    let tenant = login(&store, "t1").tenant();
+    let revoked = Grant { revoked: true, ..grant("agent:one", SCOPE, Action::Lookup) };
+    store.put_grant(tenant, &revoked).unwrap();
+    assert_eq!(store.control_sequence().unwrap(), 5);
+    store.revoke_credential("t1").unwrap();
+    assert_eq!(store.control_sequence().unwrap(), 6);
     drop(store);
-    assert_eq!(open(dir.path()).control_sequence().unwrap(), 4);
+    assert_eq!(open(dir.path()).control_sequence().unwrap(), 6);
 }
 
 fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
@@ -263,6 +297,19 @@ fn an_interrupted_first_start_can_finish() {
     fs::remove_dir_all(dir.path().join("db")).unwrap();
     assert_eq!(open(dir.path()).store_id(), id);
     assert_eq!(open(dir.path()).store_id(), id);
+}
+
+/// Holds with any umask, and also inside an existing folder others can read.
+#[test]
+fn stored_data_is_private_to_the_server_user() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o755)).unwrap();
+    let new = dir.path().join("new");
+    drop((open(dir.path()), open(&new)));
+    for private in [dir.path().join("db"), new.clone(), new.join("db")] {
+        let mode = fs::metadata(&private).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{}", private.display());
+    }
 }
 
 #[test]

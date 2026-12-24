@@ -1,8 +1,9 @@
 //! The data directory's lock and `FORMAT` file. Both are checked before `RocksDB`
 //! opens, so an unsupported store is refused without changing its files.
 
-use std::fs::{self, File, OpenOptions, TryLockError};
+use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -42,7 +43,7 @@ impl DataDir {
             // format is read again below, once no other process can change it.
             read(&file)?;
         }
-        fs::create_dir_all(path)?;
+        create_private(path)?;
         let lock =
             OpenOptions::new().create(true).truncate(false).write(true).open(path.join("LOCK"))?;
         lock.try_lock().map_err(|error| match error {
@@ -99,6 +100,11 @@ impl DataDir {
         }
         Ok(())
     }
+}
+
+/// Creates any missing folders so that only this user can open them.
+pub fn create_private(path: &Path) -> Result<(), StoreError> {
+    Ok(DirBuilder::new().recursive(true).mode(0o700).create(path)?)
 }
 
 fn read(file: &Path) -> Result<Format, StoreError> {

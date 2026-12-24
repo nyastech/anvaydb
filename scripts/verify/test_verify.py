@@ -381,6 +381,28 @@ class GateTest(unittest.TestCase):
         self.git("rm", "-q", "-r", folder)
         self.assertEqual(len(verify.check_history(published, self.commit())), len(ARTIFACTS) + 1)
 
+    def test_the_local_check_also_protects_published_evidence(self):
+        def local():
+            argv = ["verify.py", "evidence", "--base", published]
+            silent = open(os.devnull, "w")
+            self.addCleanup(silent.close)
+            with (
+                unittest.mock.patch("sys.argv", argv),
+                unittest.mock.patch("sys.stdout", silent),
+                unittest.mock.patch("sys.stderr", silent),
+            ):
+                return verify.main()
+
+        old = self.add_evidence()
+        published = self.git("rev-parse", "HEAD")
+        self.assertEqual(local(), 0)
+        # Deleted before the new result was measured, so only the base shows it.
+        self.git("rm", "-q", "-r", old)
+        self.write("code.rs", "two")
+        self.commit()
+        self.add_evidence()
+        self.assertEqual(local(), 1)
+
     def test_files_cannot_be_added_to_published_evidence(self):
         folder = self.add_evidence()
         published = self.git("rev-parse", "HEAD")

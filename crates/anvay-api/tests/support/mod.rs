@@ -2,6 +2,8 @@ use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
+use anvay_core::Timestamp;
+use anvay_storage::{Options, Store};
 use reqwest::{Client, RequestBuilder, Response};
 use serde_json::{Value, json};
 
@@ -36,6 +38,17 @@ impl Server {
         let base = line.trim().strip_prefix("listening on ").expect("server started").to_owned();
         Self { child, base }
     }
+}
+
+/// Kills the server, reopens its store and requires exactly this many captured
+/// events, each with one receipt, one job and one index change.
+pub fn assert_stored(server: Server, dir: &Path, expected: usize) {
+    drop(server);
+    let store = Store::open(dir, Options::default()).unwrap();
+    let identity = store.authenticate(TOKEN, Timestamp::from_micros(0)).unwrap();
+    let counts = store.record_counts(identity.tenant()).unwrap();
+    let all = [counts.events, counts.receipts, counts.jobs, counts.changes];
+    assert_eq!(all, [expected; 4]);
 }
 
 impl Drop for Server {
