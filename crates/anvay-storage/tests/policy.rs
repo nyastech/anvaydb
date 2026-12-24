@@ -140,7 +140,8 @@ fn ten_thousand_decisions_match_the_reference_policy() {
         allowed += usize::from(actual);
     }
     times.sort_unstable();
-    write_metrics(times[DECISIONS * 95 / 100]);
+    // The nearest-rank percentile, as in the capture benchmark.
+    write_metrics(times[(DECISIONS * 95).div_ceil(100) - 1]);
     // Guards against a workload that only tests one answer.
     assert!((1_000..9_000).contains(&allowed), "{allowed}");
 }

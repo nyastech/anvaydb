@@ -528,13 +528,28 @@ class GateTest(unittest.TestCase):
         self.write(f"{fake}/manifest.json", json.dumps(manifest | {"commit": "0" * 40}))
         self.commit()
         self.assertIn("invalid new evidence", verify.check_evidence("HEAD", self.base)[0])
-        # An honestly recorded failure is welcome, as a new result.
-        self.git("reset", "-q", "--hard", "HEAD~1")
-        for name, text in ARTIFACTS.items():
-            self.write(f"{fake}/{name}", text)
-        self.write(f"{fake}/manifest.json", json.dumps(manifest | {"decision": "FAIL"}))
-        self.commit()
-        self.assertEqual(verify.check_evidence("HEAD", self.base), [])
+
+    def test_recorded_failures_must_be_genuine_beside_valid_evidence(self):
+        def errors(damage=None, **changes):
+            self.git("reset", "-q", "--hard", self.base)
+            folder = self.add_evidence(**{"decision": "FAIL", "performance": "shared"} | changes)
+            if damage:
+                damage(folder)
+                self.git("add", "-A")
+                self.git("commit", "-q", "--amend", "-m", "x")
+            self.write("code.rs", "two")
+            self.commit()
+            self.add_evidence()
+            return " ".join(verify.check_evidence("HEAD", self.base))
+
+        self.assertEqual(errors(), "")
+        self.assertIn("checksum", errors(lambda folder: self.write(f"{folder}/review.md", "x")))
+        self.assertIn("files do not match", errors(lambda folder: os.remove(f"{folder}/tests.xml")))
+        self.assertIn("missing artifacts", errors(files={}))
+        self.assertIn("tested commit", errors(commit="0" * 40))
+        self.assertIn("different inputs", errors(input_digest="0"))
+        for malformed in ({"files": None}, {"performance": None}, {"commit": 1}):
+            self.assertIn("malformed", errors(**malformed), malformed)
 
     def test_failed_shared_or_incomplete_evidence_blocks(self):
         for changes in ({"decision": "FAIL"}, {"performance": "shared"}, {"files": {}}):

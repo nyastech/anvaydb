@@ -2,7 +2,8 @@
 
 Every step commits `cases.md`, `workload.toml` and `acceptance.md` before its
 code. Results go in `<step>/results/<commit>/`. A step is PASS, FAIL or BLOCKED;
-missing or inconclusive evidence is BLOCKED.
+missing or inconclusive evidence is BLOCKED. Every result needs all the files
+below, unchanged since they were recorded, whatever its decision.
 
 `steps.toml` lists every substep, the phase that must close it and its parent.
 A parent stays open until all of its substeps pass.

@@ -399,6 +399,36 @@ def check_tested_commit(
     return check_append_only(tested, ref)
 
 
+def check_integrity(ref: str, folder: str, files: dict, manifest: dict, merged: bool, current: bool) -> list[str]:
+    """Reasons a result, whatever its decision, is not a whole and genuine record."""
+    tested, checksums = manifest["commit"], manifest["files"]
+    errors = check_tested_commit(ref, tested, manifest["input_digest"], merged, current)
+    if folder.rsplit("/", 1)[1] != tested:
+        errors.append("folder does not match the tested commit")
+    if missing := REQUIRED - set(checksums):
+        errors.append(f"missing artifacts: {', '.join(sorted(missing))}")
+    present = {path[len(folder) + 1 :] for path in files if path.startswith(f"{folder}/")}
+    if present != set(checksums) | {"manifest.json"}:
+        errors.append("files do not match the manifest")
+    for name in present & set(checksums):
+        if hashlib.sha256(show(ref, f"{folder}/{name}")).hexdigest() != checksums[name]:
+            errors.append(f"checksum mismatch: {name}")
+    return errors
+
+
+def load_manifest(ref: str, folder: str) -> dict:
+    """Raises GateError unless every field the gate relies on is there."""
+    try:
+        manifest = json.loads(show(ref, f"{folder}/manifest.json"))
+        if isinstance(manifest["files"], dict) and all(
+            isinstance(manifest[name], str) for name in ("decision", "commit", "input_digest", "performance")
+        ):
+            return manifest
+    except (GateError, ValueError, KeyError, TypeError):
+        pass
+    raise GateError("manifest is missing or malformed")
+
+
 def check_result(
     ref: str,
     folder: str,
@@ -412,38 +442,26 @@ def check_result(
     historical record it answers to the requirements of its tested commit, but
     to satisfy a step it must meet the current ones."""
     try:
-        manifest = json.loads(show(ref, f"{folder}/manifest.json"))
-        decision, tested = manifest["decision"], manifest["commit"]
-        checksums, recorded = manifest["files"], manifest["input_digest"]
-        performance = manifest["performance"]
-    except (GateError, ValueError, KeyError, TypeError):
-        return ["manifest is missing or malformed"]
-    if digest is not None and recorded != digest:
+        manifest = load_manifest(ref, folder)
+    except GateError as error:
+        return [str(error)]
+    if digest is not None and manifest["input_digest"] != digest:
         # Checked first, so old evidence costs no further reads as it piles up.
         return ["evidence is for different inputs"]
     errors = []
-    if decision != "PASS":
-        errors.append(f"decision is {decision}")
-    errors += check_tested_commit(ref, tested, recorded, merged, digest is not None)
-    if folder.rsplit("/", 1)[1] != tested:
-        errors.append("folder does not match the tested commit")
-    if performance != "isolated":
+    if manifest["decision"] != "PASS":
+        errors.append(f"decision is {manifest['decision']}")
+    if manifest["performance"] != "isolated":
         errors.append("performance was not measured on an isolated runner")
-    if missing := REQUIRED - set(checksums):
-        errors.append(f"missing artifacts: {', '.join(sorted(missing))}")
-    present = {path[len(folder) + 1 :] for path in files if path.startswith(f"{folder}/")}
-    if present != set(checksums) | {"manifest.json"}:
-        errors.append("files do not match the manifest")
-    for name in present & set(checksums):
-        if hashlib.sha256(show(ref, f"{folder}/{name}")).hexdigest() != checksums[name]:
-            errors.append(f"checksum mismatch: {name}")
-    rules = tested if historical else ref
-    return errors or check_outcomes(ref, rules, folder.split("/")[1], folder, present, baseline)
+    errors += check_integrity(ref, folder, files, manifest, merged, digest is not None)
+    rules = manifest["commit"] if historical else ref
+    names = {*manifest["files"], "manifest.json"}
+    return errors or check_outcomes(ref, rules, folder.split("/")[1], folder, names, baseline)
 
 
 def check_new_results(ref: str, files: dict, published: dict, base: str | None) -> list[str]:
     """Everything published later counts as checked, so nothing unchecked may
-    get in, even beside a valid result. Recorded failures are welcome."""
+    get in, even beside a valid result. A failure needs only a genuine record."""
     errors = []
     current, steps = load_steps(ref)
     folders = {"/".join(path.split("/")[:4]) for path in files if RESULTS.match(path)}
@@ -451,10 +469,13 @@ def check_new_results(ref: str, files: dict, published: dict, base: str | None) 
         if f"{folder}/manifest.json" in published:
             continue
         try:
-            failed = json.loads(show(ref, f"{folder}/manifest.json"))["decision"] in {"FAIL", "BLOCKED"}
-        except (GateError, ValueError, KeyError, TypeError):
-            failed = False
-        if failed:
+            manifest = load_manifest(ref, folder)
+        except GateError as error:
+            errors.append(f"invalid new evidence in {folder}: {error}")
+            continue
+        if manifest["decision"] in {"FAIL", "BLOCKED"}:
+            if reasons := check_integrity(ref, folder, files, manifest, False, False):
+                errors.append(f"invalid new evidence in {folder}: {', '.join(reasons)}")
             continue
         step = folder.split("/")[1]
         if steps.get(step, math.inf) > current:
