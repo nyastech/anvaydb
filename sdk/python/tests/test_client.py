@@ -147,6 +147,14 @@ class StandIns(unittest.TestCase):
         with stand_in(refuse) as base, self.assertRaises(anvaydb.AccessDenied):
             Client(base, "token").capture(SCOPE, text="a" * 20_000_000)
 
+    def test_an_unsupported_kind_of_address_is_passed_over(self):
+        body = {"layers": {}, "index": {"up_to_date": True}}
+        with stand_in(reply(200, body)) as base:
+            good = ("127.0.0.1", int(base.rsplit(":", 1)[1]))
+            found = [(255, socket.SOCK_STREAM, 0, "", good), (socket.AF_INET, socket.SOCK_STREAM, 6, "", good)]
+            with unittest.mock.patch("socket.getaddrinfo", return_value=found):
+                self.assertEqual(self.recall(base).events, ())
+
     def test_connecting_has_the_same_deadline_for_all_addresses(self):
         # Full, so that further connections wait without an answer.
         with socket.socket() as full:

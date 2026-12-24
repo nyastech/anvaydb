@@ -87,12 +87,15 @@ def _connect(host: str, port: int, deadline: float) -> socket.socket:
     """Tries every address of the host until the deadline."""
     failure: OSError = OSError("the host has no address")
     for family, kind, protocol, _, address in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
-        connection = socket.socket(family, kind, protocol)
+        connection = None
         try:
+            # Fails too if this machine does not support the kind of address.
+            connection = socket.socket(family, kind, protocol)
             connection.settimeout(_left(deadline))
             connection.connect(address)
         except OSError as error:
-            connection.close()
+            if connection is not None:
+                connection.close()
             failure = error
         else:
             return connection

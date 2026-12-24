@@ -49,8 +49,9 @@ impl Indexer {
                     Err(IndexError::Stopped) => Duration::ZERO,
                     Err(error) => {
                         tracing::error!(%error, "the text index could not be updated");
+                        let wait = after_failure;
                         after_failure = (2 * after_failure).min(LONGEST);
-                        after_failure / 2
+                        wait
                     }
                 };
                 if succeeded {
