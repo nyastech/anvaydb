@@ -37,8 +37,10 @@ can be deleted at any time without losing anything.
 - Ties are broken by newest observation, then event ID, so that equal requests
   get equal answers.
 - Words are split on Unicode boundaries, lower-cased and compatibility-folded.
-  There is no stemming or stop-word list, since either would favour one
-  language. Exact IDs and domains match as a whole and by their parts.
+  Exact IDs and domains match as a whole and by their parts.
+- Words are indexed twice: as written, and as their English root. "Reject" finds
+  "rejected", but a match on the word as written counts for more. Words in other
+  scripts have no root form yet and match as written. There is no stop-word list.
 - JSON is shown as readable text built from its fields, and searched as that text.
 - Content is untrusted. It is returned as data with its source, never as advice.
 - Only the `events` layer has data in this phase. The other known layers return

@@ -5,6 +5,7 @@ mod capture;
 mod error;
 mod job;
 mod json;
+mod readable;
 mod scope;
 mod timestamp;
 

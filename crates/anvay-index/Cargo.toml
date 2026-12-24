@@ -1,0 +1,17 @@
+[package]
+name = "anvay-index"
+description = "Derived, replaceable text index for AnvayDB"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+frostem.workspace = true
+unicode-normalization.workspace = true
+unicode-segmentation.workspace = true
+
+[lints]
+workspace = true

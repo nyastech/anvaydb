@@ -17,3 +17,4 @@ an event yet, so those changes come from storage fixtures (decision 0002).
 | V05a-09 | Apply 1,000 seeded random changes with restarts at random points | The index matches a rebuild after each restart |
 | V05a-10 | Fill the disk, or make the index folder read-only | Captures still work; recall answers or reports the state; it recovers once there is space |
 | V05a-11 | One tenant has a large indexing backlog and another has one event | The small tenant's event is indexed without waiting for the backlog |
+| V05a-12 | Search for another English form of a word, for its exact form, and for Hindi words | Both English forms are found, the exact one first; Hindi matches as written |

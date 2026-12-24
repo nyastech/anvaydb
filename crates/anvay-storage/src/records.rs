@@ -112,8 +112,11 @@ pub struct QueueEntry {
     pub leased: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+/// What happened to an event. Its present state is read from the event itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Change {
     Insert { event_id: Uuid },
+    Replace { event_id: Uuid },
+    Remove { event_id: Uuid },
 }
