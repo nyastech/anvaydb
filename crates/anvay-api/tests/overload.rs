@@ -137,3 +137,20 @@ async fn large_bodies_are_processed_off_the_async_threads() {
         assert!(u128::from(gap) * 4 < total.as_millis(), "{name}: {gap} ms of {total:?}");
     }
 }
+
+/// A supervisor may stop the server as soon as it says it is listening.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stop_signal_is_handled_once_the_address_is_announced() {
+    const SIGINT_AND_SIGTERM: u64 = 1 << 1 | 1 << 14;
+    let dir = tempfile::tempdir().unwrap();
+    for _ in 0..20 {
+        let server = Server::start(dir.path());
+        let status = std::fs::read_to_string(format!("/proc/{}/status", server.id())).unwrap();
+        let handled = status.lines().find_map(|line| line.strip_prefix("SigCgt:")).unwrap();
+        let handled = u64::from_str_radix(handled.trim(), 16).unwrap();
+        assert_eq!(handled & SIGINT_AND_SIGTERM, SIGINT_AND_SIGTERM);
+        let stopped = server.terminate(Duration::from_secs(15));
+        assert!(stopped.expect("the server is still running").success());
+    }
+}

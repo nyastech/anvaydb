@@ -98,7 +98,7 @@ fn write_metrics(p95: Duration) {
 }
 
 #[test]
-fn v02a_02_07_ten_thousand_decisions_match_the_reference_policy() {
+fn ten_thousand_decisions_match_the_reference_policy() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path(), Options::default()).unwrap();
     let mut random = Random(SEED);
@@ -179,6 +179,34 @@ fn credential_and_grant_are_checked_at_the_same_moment() {
             store.put_grant(tenant, &grant).unwrap();
             done.store(true, Ordering::Release);
         });
+    }
+}
+
+/// Actor `n` holds one grant only: `ACTIONS[n]` on `ws:a`.
+#[test]
+fn v02a_02_07_a_grant_covers_only_its_own_scope_and_action() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let (tenant, now) = (store.create_tenant().unwrap(), Timestamp::from_micros(0));
+    for (actor, granted) in ACTIONS.into_iter().enumerate() {
+        let principal = Principal::parse(&format!("agent:{actor}")).unwrap();
+        store.add_credential(tenant, &principal, &token(0, actor), None).unwrap();
+        let scope = ScopePath::parse("ws:a").unwrap();
+        let grant = Grant { principal, scope, action: granted, expires_at: None, revoked: false };
+        store.put_grant(tenant, &grant).unwrap();
+        let identity = store.authenticate(&token(0, actor), now).unwrap();
+        for place in ["ws:a", "ws:ab", "ws:a/user:x"] {
+            for action in ACTIONS {
+                let scope = ScopePath::parse(place).unwrap();
+                let result = store.check_access(&identity, &scope, action, || now);
+                if place == "ws:a" && action == granted {
+                    assert!(result.is_ok(), "{granted:?}: {result:?}");
+                } else {
+                    let denied = matches!(result, Err(StoreError::Denied));
+                    assert!(denied, "{granted:?} grant, {action:?} on {place}: {result:?}");
+                }
+            }
+        }
     }
 }
 

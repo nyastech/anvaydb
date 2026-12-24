@@ -71,12 +71,17 @@ fn provision_demo(store: &Store, token: &str) -> Result<(), Box<dyn Error>> {
     Ok(store.provision(DEMO_TENANT, &principal, token, &grants)?)
 }
 
-async fn shutdown() {
-    let Ok(mut terminate) = signal(SignalKind::terminate()) else { return };
-    tokio::select! {
-        _ = terminate.recv() => {}
-        _ = tokio::signal::ctrl_c() => {}
-    }
+/// Starts listening for stop signals now, and returns a future that ends when
+/// one arrives.
+fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
+    let (mut terminate, mut interrupt) =
+        (signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?);
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
@@ -98,11 +103,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
         // An earlier demo run must not leave its access behind.
         None => store.revoke_credentials(DEMO_TENANT)?,
     }
+    // Before the address is announced, since a stop signal may follow at once.
+    let stop = stop_signal()?;
     writeln!(std::io::stdout(), "listening on http://{}", listener.local_addr()?)?;
     let (stopping, stopped) = oneshot::channel();
     let server = axum::serve(listener, anvay_api::router(Arc::new(store)));
     let server = server.with_graceful_shutdown(async move {
-        shutdown().await;
+        stop.await;
         let _ = stopping.send(());
     });
     let drained = async {

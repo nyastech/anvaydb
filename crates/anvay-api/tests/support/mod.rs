@@ -36,6 +36,10 @@ impl Server {
         Self::spawn(command)
     }
 
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+
     /// Asks the server to stop and returns its exit status, or `None` if it is
     /// still running after `limit`.
     pub fn terminate(mut self, limit: Duration) -> Option<ExitStatus> {
