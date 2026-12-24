@@ -18,7 +18,7 @@ use support::{ACTOR, SCOPE, Server, TOKEN, assert_error, body, capture, event_id
 fn stall_every_slot(address: &str) -> Vec<TcpStream> {
     let head = format!(
         "POST /v1/experience HTTP/1.1\r\nHost: {address}\r\nAuthorization: Bearer {TOKEN}\r\n\
-         Content-Length: 100\r\n\r\n"
+         Content-Type: application/json\r\nContent-Length: 100\r\n\r\n"
     );
     let mut uploads: Vec<_> = (0..16).map(|_| TcpStream::connect(address).unwrap()).collect();
     for upload in &mut uploads {
@@ -117,7 +117,11 @@ async fn large_bodies_are_processed_off_the_async_threads() {
         })
     };
     let url = format!("{base}/v1/experience");
-    let post = Client::new().post(url).bearer_auth(TOKEN).body(sent);
+    let post = Client::new()
+        .post(url)
+        .bearer_auth(TOKEN)
+        .header("Content-Type", "application/json")
+        .body(sent);
     let started = Instant::now();
     let id = event_id(post.send().await.unwrap()).await;
     let (writing, write_gap) = (started.elapsed(), gap.swap(0, Ordering::Relaxed));

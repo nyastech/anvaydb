@@ -20,7 +20,7 @@ use tokio::task::JoinSet;
 const OTHER_TOKEN: &str = "ffffffffffffffffffffffffffffffff";
 
 #[tokio::test]
-async fn v03a_06_12_capture_survives_a_kill_and_replays() {
+async fn v03a_12_capture_survives_a_kill_and_replays() {
     let dir = tempfile::tempdir().unwrap();
     let server = Server::start(dir.path());
     let first = event_id(capture(&server.base, TOKEN, &body("k", "a")).await).await;
@@ -47,6 +47,7 @@ async fn v03a_03_concurrent_http_retries_return_one_id() {
     }
     let ids = clients.join_all().await;
     assert!(ids.iter().all(|id| *id == ids[0]));
+    assert_stored(server, dir.path(), 1);
 }
 
 #[tokio::test]
@@ -79,6 +80,25 @@ async fn v03a_01_04_08_client_contract_for_json_conflicts_and_bad_input() {
         assert_error(capture(&server.base, TOKEN, &bad).await, 400, "INVALID_REQUEST").await;
     }
     assert_stored(server, dir.path(), 2);
+}
+
+#[tokio::test]
+async fn only_bodies_declared_as_json_are_accepted() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let send = |content_type: Option<&'static str>| {
+        let request = Client::new().post(format!("{}/v1/experience", server.base));
+        let request = request.bearer_auth(TOKEN).body(body("k", "a").to_string());
+        content_type.into_iter().fold(request, |r, value| r.header("Content-Type", value)).send()
+    };
+    for refused in [None, Some("text/plain"), Some("application/json-seq"), Some("")] {
+        let response = send(refused).await.unwrap();
+        assert_error(response, 415, "UNSUPPORTED_MEDIA_TYPE").await;
+    }
+    for accepted in ["application/json", "Application/JSON ; charset=utf-8"] {
+        event_id(send(Some(accepted)).await.unwrap()).await;
+    }
+    assert_stored(server, dir.path(), 1);
 }
 
 #[tokio::test]
@@ -264,7 +284,12 @@ async fn accepted_json_reads_back_unchanged_and_rounded_numbers_are_refused() {
         let mut sent = body("k", "");
         sent["content"] = json!({ "kind": "json", "data": "DATA" });
         let raw = sent.to_string().replace("\"DATA\"", &data);
-        Client::new().post(&url).bearer_auth(TOKEN).body(raw).send()
+        Client::new()
+            .post(&url)
+            .bearer_auth(TOKEN)
+            .header("Content-Type", "application/json")
+            .body(raw)
+            .send()
     };
     for data in ["18446744073709551617".to_owned(), format!("{}{}", "[".repeat(65), "]".repeat(65))]
     {

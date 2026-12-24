@@ -22,7 +22,7 @@ fn check(grant: &Grant, actor: &str, scope: &str, action: Action, now: Timestamp
 }
 
 #[test]
-fn v02a_02_neither_prefixes_nor_descendants_are_granted() {
+fn neither_prefixes_nor_descendants_are_granted() {
     let grant = grant();
     assert!(check(&grant, "agent:one", "org:demo/ws:a", Action::Capture, BEFORE));
     for scope in ["org:demo/ws:ab", "org:demo/ws:a/agent:x", "org:demo", "org:demo/ws:A"] {
@@ -31,7 +31,7 @@ fn v02a_02_neither_prefixes_nor_descendants_are_granted() {
 }
 
 #[test]
-fn v02a_05_06_07_revoked_expired_or_wrong_action_is_denied() {
+fn revoked_expired_or_wrong_action_is_denied() {
     let mut grant = grant();
     let scope = "org:demo/ws:a";
     assert!(!check(&grant, "agent:one", scope, Action::Capture, EXPIRY));

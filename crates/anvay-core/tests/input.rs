@@ -19,14 +19,14 @@ fn json_request(raw: &str) -> CaptureRequest {
 }
 
 #[test]
-fn v03a_10_object_key_order_does_not_change_the_fingerprint() {
+fn object_key_order_does_not_change_the_fingerprint() {
     let first = json_request(r#"{"a":{"x":1,"y":[2,3]},"b":2}"#).fingerprint();
     assert_eq!(first, json_request(r#"{"b":2,"a":{"y":[2,3],"x":1}}"#).fingerprint());
     assert_ne!(first, json_request(r#"{"b":2,"a":{"y":[3,2],"x":1}}"#).fingerprint());
 }
 
 #[test]
-fn v03a_04_every_payload_field_changes_the_fingerprint() {
+fn every_payload_field_changes_the_fingerprint() {
     let base = request(Content::Text { text: "hello".into() });
     let mut changed = vec![base.clone(); 4];
     changed[0].content = Content::Text { text: "hello!".into() };
@@ -39,7 +39,7 @@ fn v03a_04_every_payload_field_changes_the_fingerprint() {
 }
 
 #[test]
-fn v03a_08_empty_content_and_bad_limits_are_rejected() {
+fn empty_content_and_bad_limits_are_rejected() {
     for data in [Value::Null, json!({}), json!([]), json!(" ")] {
         assert!(request(Content::Json { data }).validate().is_err());
     }
@@ -62,7 +62,7 @@ fn json_nesting_is_limited_so_stored_events_can_be_read() {
 }
 
 #[test]
-fn v03a_08_unknown_modality_and_mixed_formats_do_not_parse() {
+fn unknown_modality_and_mixed_formats_do_not_parse() {
     for modality in [json!("telepathy"), json!({ "feedback": null }), json!(1), Value::Null] {
         assert!(serde_json::from_value::<Modality>(modality).is_err());
     }
@@ -83,7 +83,7 @@ fn v03a_08_unknown_modality_and_mixed_formats_do_not_parse() {
 }
 
 #[test]
-fn v03a_08_times_must_be_rfc3339() {
+fn times_must_be_rfc3339() {
     for raw in [
         "",
         "yesterday",

@@ -50,6 +50,7 @@ paths:
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "408": { $ref: "#/components/responses/Error" }
         "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
         "503":
           description: >
             SERVER_BUSY: too many captures were waiting, and nothing was stored.
@@ -96,7 +97,7 @@ components:
       required: [error_code, message, details]
       properties:
         error_code:
-          enum: [INVALID_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, PAYLOAD_MISMATCH, IDEMPOTENCY_KEY_TAKEN, PAYLOAD_TOO_LARGE, REQUEST_TIMEOUT, SERVER_BUSY, STORAGE_UNAVAILABLE]
+          enum: [INVALID_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, PAYLOAD_MISMATCH, IDEMPOTENCY_KEY_TAKEN, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, REQUEST_TIMEOUT, SERVER_BUSY, STORAGE_UNAVAILABLE]
         message: { type: string }
         details: { type: object }
     Content:

@@ -151,10 +151,10 @@ fn v03a_06_kill_after_commit_keeps_the_event() {
     assert_eq!(store.record_counts(identity.tenant()).unwrap(), ONE_OF_EACH);
 }
 
-/// Fails before the database is called. The HTTP test for this case makes the
-/// operating system refuse a real database write.
+/// Fails before the database is called. The test for V03a-11 makes the operating
+/// system refuse a real database write.
 #[test]
-fn v03a_11_failed_write_is_not_acknowledged_and_stops_writes() {
+fn an_injected_write_failure_is_not_acknowledged_and_stops_writes() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let tenant = tenant_with_access(&store, "t1");
@@ -371,7 +371,7 @@ fn concurrent_provisioning_leaves_one_live_credential() {
 }
 
 #[test]
-fn v02a_10_provisioning_restores_missing_grants_and_is_otherwise_a_no_op() {
+fn provisioning_restores_missing_grants_and_is_otherwise_a_no_op() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let (tenant, actor) = (Uuid::from_u128(1), Principal::parse("agent:one").unwrap());

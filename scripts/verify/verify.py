@@ -157,6 +157,13 @@ def check_sweep(workload: dict, results: list, metrics: dict) -> list[str]:
             # WAL bytes are null when the log rotated, which is inconclusive.
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 errors.append(f"unusable {name} for variant {key}")
+        if not errors:
+            unique = result["attempts_per_second"] * (1 - key[2] / 100)
+            ordered = result["p50_ms"] <= result["p95_ms"] <= result["p99_ms"]
+            if not ordered or not math.isclose(
+                result["logical_events_per_second"], unique, rel_tol=0.01
+            ):
+                errors.append(f"contradictory measurements for variant {key}")
     if set(found) != {(key, run) for key in variants for run in runs} or len(found) != len(results):
         return [*errors, "raw report does not hold each variant and run exactly once"]
     median = statistics.median_low([found[paced, run][0]["p95_ms"] for run in runs])

@@ -7,8 +7,8 @@ use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{FromRequest, Path, Query, Request, State};
-use axum::http::StatusCode;
 use axum::http::header::CONTENT_TYPE;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -82,6 +82,13 @@ fn parse(bytes: &[u8]) -> Result<CaptureRequest, ApiError> {
     })
 }
 
+fn is_json(headers: &HeaderMap) -> bool {
+    let value = headers.get(CONTENT_TYPE).and_then(|value| value.to_str().ok());
+    // Parameters such as a charset may follow. JSON is always UTF-8.
+    let kind = value.and_then(|value| value.split(';').next());
+    kind.is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"))
+}
+
 async fn read_body(request: Request) -> Result<Bytes, ApiError> {
     let body = timeout(BODY_TIMEOUT, Bytes::from_request(request, &()))
         .await
@@ -97,6 +104,9 @@ pub async fn capture(
     query: Result<Query<CaptureQuery>, QueryRejection>, request: Request,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     query.map_err(|_| ApiError::invalid("wait must be captured"))?;
+    if !is_json(request.headers()) {
+        return Err(ApiError::not_json());
+    }
     let slot = timeout(SLOT_TIMEOUT, Arc::clone(&state.captures).acquire_owned())
         .await
         .map_err(|_| ApiError::busy())?

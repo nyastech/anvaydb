@@ -129,6 +129,7 @@ class GateTest(unittest.TestCase):
                 "p95_ms": 2.0 + run,
             }
             | {name: 100.0 for name in verify.MEASURED if name != "p95_ms"}
+            | {"p50_ms": 1.0, "logical_events_per_second": 100.0 - duplicates}
             for run in range(3)
             for clients, rate, duplicates in keys
         ]
@@ -157,6 +158,25 @@ class GateTest(unittest.TestCase):
                 broken = self.sweep()
                 broken[3][name] = value
                 self.assertTrue(verify.check_sweep(SWEEP, broken, metrics), (name, value))
+
+    def test_sweep_measurements_must_not_contradict_each_other(self):
+        metrics = {
+            "reference_p95_ms": 3.0,
+            "reference_requests": 100,
+            "sweep_measurements": 15,
+            "runs": 3,
+        }
+        # Index 1 repeats no requests, and index 2 repeats half of them.
+        for index, name, value in (
+            (1, "p50_ms", 2.5),
+            (1, "p99_ms", 1.5),
+            (1, "logical_events_per_second", 110.0),
+            (2, "logical_events_per_second", 100.0),
+        ):
+            wrong = self.sweep()
+            wrong[index][name] = value
+            errors = " ".join(verify.check_sweep(SWEEP, wrong, metrics))
+            self.assertIn("contradictory", errors, (index, name))
 
     def test_clean_installs_must_each_support_the_summary(self):
         def install(run, **changes):

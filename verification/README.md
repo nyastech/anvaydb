@@ -13,7 +13,8 @@ accepted evidence for its own inputs, and only with steps for the new phase.
 ## Result files
 
 - `tests.xml`: JUnit output. Every case in `cases.md` needs a passing test whose
-  name contains its id, such as `v03a_04` or `v03a_01_04_08`.
+  name contains its id, such as `v03a_04` or `v03a_01_04_08`. Only a test that
+  checks the whole case may carry its id, or it could hide a missing one.
 - `metrics.json`: `{"metrics": {name: number}}`, covering every `[[gate]]` in
   `workload.toml`.
 - `raw-*.json`: each complete measurement report, including every run and variant.
