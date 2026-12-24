@@ -7,7 +7,7 @@ setup() {
     echo "[INFO] Installing build dependencies..."
     if [ "$(uname -s)" = "Linux" ]; then
         sudo apt-get update -y
-        sudo apt-get install -y build-essential clang curl libclang-dev pkg-config shellcheck
+        sudo apt-get install -y bubblewrap build-essential clang curl libclang-dev pkg-config shellcheck
     fi
     rustup toolchain install nightly --profile minimal --component rustfmt
     cargo nextest --version >/dev/null 2>&1 ||

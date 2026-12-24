@@ -189,6 +189,8 @@ def check_installs(workload: dict, installs: list, metrics: dict) -> list[str]:
     for install in installs:
         if install["error"] is not None:
             return [f"clean install {install['run']} failed"]
+        if not workload["network_after_dependency_fetch"] and install["networks"] != ["lo"]:
+            return [f"clean install {install['run']} was not cut off from the network"]
         for name in ("startup_ms", "restart_ms", "idle_rss_mib", "binary_bytes"):
             value = install[name]
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:

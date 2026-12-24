@@ -3,6 +3,7 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -237,7 +238,7 @@ class GateTest(unittest.TestCase):
     def test_clean_installs_must_each_support_the_summary(self):
         def install(run, **changes):
             figures = {"startup_ms": 100.0, "restart_ms": 90.0, "idle_rss_mib": 30.0, "binary_bytes": 9}
-            return {"run": run, "error": None} | figures | changes
+            return {"run": run, "error": None, "networks": ["lo"]} | figures | changes
 
         def check(installs, **changes):
             summary = {
@@ -248,7 +249,7 @@ class GateTest(unittest.TestCase):
                 "idle_rss_mib": 31.0,
                 "binary_bytes": 9,
             }
-            workload = {"clean_installs": 3}
+            workload = {"clean_installs": 3, "network_after_dependency_fetch": False}
             return verify.check_installs(workload, installs, summary | changes)
 
         installs = [install(0, restart_ms=120.0), install(1, idle_rss_mib=31.0), install(2)]
@@ -257,12 +258,23 @@ class GateTest(unittest.TestCase):
         self.assertTrue(check(installs[:2]))
         self.assertTrue(check([*installs[:2], install(1)]))
         self.assertTrue(check([*installs[:2], install(2, error="build failed")]))
+        for networks in ([], ["eth0", "lo"]):
+            self.assertIn("network", check([*installs[:2], install(2, networks=networks)])[0])
         self.assertTrue(check(installs, startup_ms=100.0))
         self.assertTrue(check(installs, idle_rss_mib=30.0))
         self.assertTrue(check(installs, restarts=4))
         for name in ("startup_ms", "restart_ms", "idle_rss_mib", "binary_bytes"):
             for value in (None, 0, -1, True, "5", float("nan"), float("inf")):
                 self.assertTrue(check([*installs[:2], install(2, **{name: value})]), (name, value))
+
+    @unittest.skipUnless(shutil.which("bwrap"), "needs bubblewrap")
+    def test_the_sandbox_has_no_network_and_hides_the_original_checkout(self):
+        code = "import os, socket; print(socket.if_nameindex(), os.getcwd(), os.path.exists({!r}))"
+        code = code.format(str(clean_install.CHECKOUT / "Cargo.toml"))
+        folder = Path.cwd().resolve()
+        command = [*clean_install.sandbox(folder), "python3", "-c", code]
+        run = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(run.stdout, f"[(1, 'lo')] {folder} False\n", run.stderr)
 
     def test_clean_installs_ignore_compiler_wrappers(self):
         self.write("Cargo.toml", '[package]\nname = "x"\nedition = "2024"\n[workspace]\n')

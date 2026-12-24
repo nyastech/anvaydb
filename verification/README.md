@@ -39,6 +39,9 @@ Timing data must come from a real disk. The benchmark and clean-install tools
 refuse in-memory folders, where a synced write costs nothing, and the policy test
 writes no metrics for one.
 
+Clean installs need `bwrap` (bubblewrap). It hides the original checkout and, once
+dependencies are downloaded, cuts off the network.
+
 ## Evidence rules
 
 - Evidence records the tested commit and a digest of the path, mode and content
