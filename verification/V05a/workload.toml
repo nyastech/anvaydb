@@ -1,0 +1,28 @@
+seed = 20261224
+runs = 5
+# The million-event profile belongs to V05b in phase 8.
+profiles = [10000, 100000]
+workspaces = 100
+payload_mix = { text = 0.5, json = 0.5 }
+queries_per_profile = 2000
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "index_runs"
+min = 5
+
+[[gate]]
+metric = "largest_profile_events"
+min = 100000
+
+[[gate]]
+metric = "rebuild_mismatches"
+max = 0
+
+[[gate]]
+metric = "rebuild_seconds"
+max = 120
+
+[[gate]]
+metric = "query_p95_ms"
+max = 100
