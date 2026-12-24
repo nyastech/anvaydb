@@ -39,6 +39,9 @@ pub enum Behaviour {
     /// Refuses a request with a longer text.
     Longest(usize),
     Redirect(String),
+    /// Works through requests one by one, even if nobody waits any more, and takes
+    /// this long for each text.
+    InOrder(Duration),
     Hang,
 }
 
@@ -49,6 +52,7 @@ pub struct Fake {
     pub url: String,
     /// How many numbers its vectors have.
     pub dimension: AtomicUsize,
+    turn: tokio::sync::Mutex<()>,
 }
 
 /// The same words always give the same vector.
@@ -61,6 +65,16 @@ pub fn embed(text: &str) -> Vec<f32> {
     sum
 }
 
+/// Works for this long after all earlier requests, even if the caller has gone.
+async fn take_turn(fake: &Arc<Fake>, time: Duration) {
+    let fake = Arc::clone(fake);
+    let work = async move {
+        let _turn = fake.turn.lock().await;
+        tokio::time::sleep(time).await;
+    };
+    tokio::spawn(work).await.unwrap();
+}
+
 async fn answer(
     State(fake): State<Arc<Fake>>, headers: HeaderMap, Json(body): Json<Value>,
 ) -> Response {
@@ -70,6 +84,9 @@ async fn answer(
         return StatusCode::UNAUTHORIZED.into_response();
     }
     let behaviour = fake.behaviour.lock().unwrap().clone();
+    if let Behaviour::InOrder(time) = behaviour {
+        take_turn(&fake, time * u32::try_from(texts.len()).unwrap()).await;
+    }
     match behaviour.clone() {
         Behaviour::Answer(status, body) => {
             return (StatusCode::from_u16(status).unwrap(), body).into_response();
@@ -107,6 +124,7 @@ pub async fn provider() -> Arc<Fake> {
         behaviour: Mutex::new(Behaviour::Work),
         requests: Mutex::default(),
         dimension: AtomicUsize::new(DIMENSION),
+        turn: tokio::sync::Mutex::default(),
         url: format!("http://{}/embeddings", listener.local_addr().unwrap()),
     });
     let app = axum::Router::new().route("/embeddings", post(answer)).with_state(fake.clone());
@@ -126,7 +144,8 @@ impl Fake {
             key: Some(KEY.into()),
             space,
             minimum_similarity: 0.0,
-            timeout: Duration::from_millis(500),
+            timeout: Duration::from_millis(1_500),
+            retry: Duration::from_millis(5),
         }
     }
 

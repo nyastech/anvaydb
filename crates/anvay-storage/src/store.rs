@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -73,6 +74,8 @@ pub struct Store {
     coordinator: Mutex<()>,
     pub(crate) queue: Mutex<QueueIndex>,
     pub(crate) passenger: Mutex<Option<Passenger>>,
+    /// Tenants whose newest change by scope is unknown because of damage.
+    pub(crate) unmarked: Mutex<HashSet<Uuid>>,
     writable: AtomicBool,
     fault: Option<FaultHook>,
 }
@@ -173,6 +176,7 @@ impl Store {
             coordinator: Mutex::new(()),
             queue: Mutex::default(),
             passenger: Mutex::default(),
+            unmarked: Mutex::default(),
             writable: AtomicBool::new(true),
             fault: options.fault,
         };

@@ -193,6 +193,7 @@ fn unsafe_or_impossible_settings_are_refused_without_naming_the_key() {
             space,
             minimum_similarity: 0.0,
             timeout: Duration::from_secs(1),
+            retry: Duration::from_secs(1),
         })
         .err()
     };

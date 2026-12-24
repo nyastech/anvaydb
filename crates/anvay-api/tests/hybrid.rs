@@ -13,7 +13,7 @@ use std::time::Duration;
 use anvay_core::{ScopePath, Timestamp};
 use anvay_storage::{Near, Options, Store, UnitVector, VectorSet};
 use provider::{Behaviour, DIMENSION, KEY, Provider};
-use recalls::{add, ask, ask_until, complete, ids, post, start};
+use recalls::{FAR, add, ask, ask_until, complete, ids, post, start};
 use serde_json::{Value, json};
 use support::{SCOPE, Server, TOKEN, command};
 use tempfile::tempdir;
@@ -105,7 +105,7 @@ async fn v06a_07_an_outage_stops_neither_captures_nor_recall_and_the_backlog_dra
     let provider = Provider::start().await;
     let server = start(dir.path(), Some(&provider));
     let outages =
-        [Behaviour::Slow(Duration::from_secs(3)), Behaviour::Status(429), Behaviour::Status(500)];
+        [Behaviour::Status(429), Behaviour::Status(500), Behaviour::Slow(Duration::from_secs(3))];
     for (n, outage) in outages.into_iter().enumerate() {
         provider.set(outage);
         let started = Instant::now();
@@ -116,6 +116,13 @@ async fn v06a_07_an_outage_stops_neither_captures_nor_recall_and_the_backlog_dra
         let query = format!("w{n}w7");
         let found = ask_until(&server.base, &query, |answer| !ids(answer).is_empty()).await;
         assert_eq!((ids(&found).len(), &found["semantic"]), (1, &json!("unavailable")));
+        // The outage must have met the server's own calls, and not only queries.
+        let deadline = Instant::now() + Duration::from_secs(FAR);
+        provider.requests.lock().unwrap().clear();
+        while !provider.requests.lock().unwrap().iter().flatten().any(|t| t.starts_with("car w")) {
+            assert!(Instant::now() < deadline);
+            sleep(Duration::from_millis(20)).await;
+        }
     }
     // The same server goes on by itself.
     provider.set(Behaviour::Work);

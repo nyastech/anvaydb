@@ -256,7 +256,8 @@ async fn v09b_06_batches_outside_the_limits_are_refused() {
 async fn v09b_09_one_callers_batches_stay_within_memory_and_others_are_served() {
     let shared = Shared::new().await;
     let server = shared.start();
-    let long = "car \u{1} ".repeat(40_000);
+    // Each of these takes six bytes in a reply.
+    let long = format!("car {}", "\u{1}".repeat(100_000));
     let scopes: Vec<String> = (0..PEERS).map(peer).collect();
     for scope in &scopes {
         for n in 0..3 {
@@ -266,10 +267,13 @@ async fn v09b_09_one_callers_batches_stay_within_memory_and_others_are_served() 
     put(&server.base, OTHER, &peer(0), "other", "red car").await;
     whole_batch(&server.base, OTHER, &scopes[..1], "car").await;
     let body = json!({"scopes": scopes, "query": "car", "budgets": {"max_text_bytes": 262_144}});
+    // One client, since making hundreds would keep this test busy for seconds.
+    let client = reqwest::Client::new();
     let mut running = JoinSet::new();
-    for _ in 0..120 {
-        let (base, body) = (server.base.clone(), body.clone());
-        running.spawn(async move { post(&base, TOKEN, "recall/batch", &body).await.status() });
+    for _ in 0..300 {
+        let request = client.post(format!("{}/v1/recall/batch", server.base));
+        let request = request.bearer_auth(TOKEN).json(&body);
+        running.spawn(async move { request.send().await.unwrap() });
     }
     for n in 0..10 {
         let started = Instant::now();
@@ -279,11 +283,12 @@ async fn v09b_09_one_callers_batches_stay_within_memory_and_others_are_served() 
         assert!(started.elapsed() < Duration::from_secs(6));
     }
     let replies = running.join_all().await;
-    assert!(replies.iter().all(|status| [200, 503].contains(&status.as_u16())));
-    let answered = replies.iter().filter(|status| status.as_u16() == 200).count();
+    // None has been read yet, so the server still holds what does not fit elsewhere.
+    assert!(replies.iter().all(|reply| [200, 503].contains(&reply.status().as_u16())));
+    let answered = replies.iter().filter(|reply| reply.status() == 200).count();
     assert!(answered > 10, "{answered}");
     let status = std::fs::read_to_string(format!("/proc/{}/status", server.id())).unwrap();
     let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:")).unwrap();
     let peak: usize = peak.split_whitespace().next().unwrap().parse().unwrap();
-    assert!(peak < 512 * 1024, "{peak} KiB");
+    assert!(peak < 384 * 1024, "{peak} KiB");
 }

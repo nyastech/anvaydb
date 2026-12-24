@@ -10,6 +10,7 @@ use clap::Args;
 /// Read only from here, since other users of the machine can read a command line.
 const KEY: &str = "ANVAY_EMBEDDING_KEY";
 const TIMEOUT: Duration = Duration::from_secs(30);
+const RETRY: Duration = Duration::from_secs(1);
 
 #[derive(Args)]
 pub struct EmbeddingOptions {
@@ -67,6 +68,13 @@ impl EmbeddingOptions {
             Err(_) => return Err(format!("{KEY} is not valid text").into()),
         };
         let minimum_similarity = self.minimum_similarity;
-        Ok(Some(Provider::new(Settings { url, key, space, minimum_similarity, timeout: TIMEOUT })?))
+        Ok(Some(Provider::new(Settings {
+            url,
+            key,
+            space,
+            minimum_similarity,
+            timeout: TIMEOUT,
+            retry: RETRY,
+        })?))
     }
 }

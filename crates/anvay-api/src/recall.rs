@@ -30,9 +30,14 @@ const SLOT_TIMEOUT: Duration = Duration::from_secs(5);
 /// After this, a recall goes on without the query's meaning.
 const EMBEDDING_TIMEOUT: Duration = Duration::from_millis(800);
 
+/// A share of the reply memory this large keeps one caller to 32 calls to the
+/// provider at once.
+const LEAST_REPLY: usize = 1024 * 1024;
+
 /// More than the reply takes. Text can grow sixfold as JSON.
 fn reply_bytes(ask: &Ask, scopes: usize) -> usize {
-    6 * (ask.budgets.max_text_bytes + scopes * (ask.events() + 1) * EVENT_BYTES)
+    let most = 6 * (ask.budgets.max_text_bytes + scopes * (ask.events() + 1) * EVENT_BYTES);
+    most.max(LEAST_REPLY)
 }
 
 /// The vector of a query, or why there is none.

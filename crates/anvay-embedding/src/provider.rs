@@ -24,6 +24,8 @@ pub struct Settings {
     pub minimum_similarity: f32,
     /// For one batch of events. Queries have their own limit.
     pub timeout: Duration,
+    /// How long a text that fails alone waits for its second try.
+    pub retry: Duration,
 }
 
 /// None of these messages contains the key or the address, which may hold one.
@@ -68,6 +70,7 @@ pub struct Provider {
     space: VectorSpace,
     minimum_similarity: f32,
     timeout: Duration,
+    retry: Duration,
 }
 
 #[derive(Serialize)]
@@ -100,7 +103,7 @@ impl Provider {
     /// # Errors
     /// Fails if they cannot work, or would send texts over an open network.
     pub fn new(settings: Settings) -> Result<Self, SettingsError> {
-        let Settings { url, key, space, minimum_similarity, timeout } = settings;
+        let Settings { url, key, space, minimum_similarity, timeout, retry } = settings;
         let url = Url::parse(&url).map_err(|_| SettingsError::Address)?;
         if !url.has_host() || !url.username().is_empty() || url.password().is_some() {
             return Err(SettingsError::Address);
@@ -140,6 +143,7 @@ impl Provider {
             space,
             minimum_similarity,
             timeout,
+            retry,
         })
     }
 
@@ -156,6 +160,11 @@ impl Provider {
     #[must_use]
     pub const fn timeout(&self) -> Duration {
         self.timeout
+    }
+
+    #[must_use]
+    pub const fn retry(&self) -> Duration {
+        self.retry
     }
 
     /// One vector per text, in order. All of it takes at most `limit`.

@@ -20,11 +20,9 @@ const MAX_TEXT_BYTES: usize = 8 * 1024;
 const SHORTEST_TEXT: usize = 512;
 /// Any working provider accepts this.
 const PROBE: &str = "test";
-const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-/// How often a text may fail alone, while the provider works for others.
-const MOST_TRIES: u32 = 4;
-/// Doubled for each further try.
-const RETRY: Duration = Duration::from_secs(1);
+/// How often a text may fail alone, while the provider works for others. With a
+/// first wait of a second, doubled each time, that takes two minutes.
+const MOST_TRIES: u32 = 8;
 /// A damaged change log rarely repairs itself.
 const AFTER_DAMAGE: Duration = Duration::from_secs(60);
 
@@ -98,7 +96,8 @@ pub struct Embeddings {
     last: Mutex<Option<Uuid>>,
 }
 
-fn shorten(mut text: String) -> String {
+fn shorten(text: &str) -> String {
+    let mut text = text.trim().to_owned();
     text.truncate(text.floor_char_boundary(MAX_TEXT_BYTES));
     text.shrink_to_fit();
     text
@@ -125,7 +124,7 @@ fn read(
                 None
             }
             event => {
-                event?.map(|event| (event.sequence, shorten(event.request.content.readable())))
+                event?.map(|event| (event.sequence, shorten(&event.request.content.readable())))
             }
         };
         events.insert(event_id, state);
@@ -185,9 +184,8 @@ impl Embeddings {
     /// # Errors
     /// Fails if the provider does not answer within `limit`.
     pub async fn query(&self, text: &str, limit: Duration) -> Result<UnitVector, ProviderError> {
-        let end = text.floor_char_boundary(MAX_TEXT_BYTES);
-        let text = text.get(..end).unwrap_or(text);
-        let vectors = self.provider.embed(&[text], limit).await?;
+        let text = shorten(text);
+        let vectors = self.provider.embed(&[&text], limit).await?;
         vectors.into_iter().next().ok_or(ProviderError::Unusable("it has no vector"))
     }
 
@@ -232,13 +230,14 @@ impl Embeddings {
         if let Some(place) = tenants.iter().position(|tenant| Some(*tenant) == last) {
             tenants.rotate_left(place + 1);
         }
-        let mut progress = Progress::Idle;
+        let (mut progress, mut damaged) = (Progress::Idle, false);
         for tenant in tenants {
             let care = self.care(tenant);
             if care.not_before.is_some_and(|time| Instant::now() < time) {
-                // Damage must not keep the vectors of earlier models for good.
-                progress =
-                    progress.max(if care.damaged { Progress::Idle } else { Progress::Applied });
+                damaged |= care.damaged;
+                if !care.damaged {
+                    progress = progress.max(Progress::Applied);
+                }
                 continue;
             }
             match self.advance(tenant, care).await {
@@ -247,6 +246,7 @@ impl Embeddings {
                 Err(EmbeddingError::Store(error)) if error.is_damage() => {
                     tracing::error!(%error, "the changes of a tenant cannot be embedded");
                     self.counters.failures.fetch_add(1, Ordering::Relaxed);
+                    damaged = true;
                     let not_before = Some(Instant::now() + AFTER_DAMAGE);
                     self.set_care(tenant, Care { not_before, damaged: true, ..care });
                 }
@@ -256,7 +256,8 @@ impl Embeddings {
                 }
             }
         }
-        if progress == Progress::Idle {
+        // The vectors of an earlier model may be all that a damaged tenant has.
+        if progress == Progress::Idle && !damaged {
             self.storage(drop_others).await?;
         }
         Ok(progress)
@@ -283,16 +284,9 @@ impl Embeddings {
         let results = match self.embed(&texts).await {
             Ok(vectors) => vectors.into_iter().map(Embedded::Vector).collect(),
             Err(error) => {
-                self.require_provider(error).await?;
-                if texts.len() > 1 {
-                    // The next rounds find the text, or a size that is quick enough.
-                    self.set_care(tenant, Care { limit: events.len().div_ceil(2), ..care });
-                    return Ok(Progress::Behind);
-                }
-                if error != ProviderError::Refused && care.tries + 1 < MOST_TRIES {
-                    let not_before = Some(Instant::now() + RETRY * 2_u32.pow(care.tries));
-                    self.set_care(tenant, Care { tries: care.tries + 1, not_before, ..care });
-                    return Ok(Progress::Applied);
+                let sizes = (events.len(), texts.len());
+                if let Some(progress) = self.recover(tenant, care, sizes, error).await? {
+                    return Ok(progress);
                 }
                 vec![Embedded::Skipped]
             }
@@ -302,6 +296,29 @@ impl Embeddings {
         let limit = (care.limit + 1).min(MOST_CHANGES);
         self.set_care(tenant, Care { limit, ..Care::default() });
         Ok(if more { Progress::Behind } else { Progress::Applied })
+    }
+
+    /// Decides how to go on after a failure with this many events and texts.
+    /// Returns `None` if the one text has failed for good.
+    async fn recover(
+        &self, tenant: Uuid, care: Care, (events, texts): (usize, usize), error: ProviderError,
+    ) -> Result<Option<Progress>, ProviderError> {
+        if texts > 1 {
+            // The next rounds find the text, or a size that is quick enough. The
+            // provider may still be busy with this batch, so what it says next must
+            // not decide this.
+            self.set_care(tenant, Care { limit: events.div_ceil(2), ..Care::default() });
+            self.require_provider(error).await?;
+            return Ok(Some(Progress::Behind));
+        }
+        self.require_provider(error).await?;
+        if error == ProviderError::Refused || care.tries + 1 == MOST_TRIES {
+            return Ok(None);
+        }
+        let not_before = Some(Instant::now() + self.provider.retry() * 2_u32.pow(care.tries));
+        let care = Care { limit: 1, tries: care.tries + 1, not_before, damaged: false };
+        self.set_care(tenant, care);
+        Ok(Some(Progress::Applied))
     }
 
     /// Stores what came of a batch, and returns whether more changes wait.
@@ -357,10 +374,7 @@ impl Embeddings {
     /// work at all, no text may be blamed, so this returns the failure. Some
     /// providers refuse everything if the model is wrong.
     async fn require_provider(&self, error: ProviderError) -> Result<(), ProviderError> {
-        if matches!(error, ProviderError::Status(status) if status < 500) {
-            return Err(error);
-        }
-        if self.provider.embed(&[PROBE], PROBE_TIMEOUT).await.is_err() {
+        if self.provider.embed(&[PROBE], self.provider.timeout() / 3).await.is_err() {
             return Err(error);
         }
         if error != ProviderError::Refused {

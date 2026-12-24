@@ -21,10 +21,11 @@ Status: accepted for phase 4.
 - A vector is stored with unit length, next to the number of the change it was
   made from. Wrong dimensions, zero length, infinity and NaN are refused.
 - A batch of vectors is a large write. A power loss while it is synced can leave
-  its later parts in the log without an earlier page. The server recognises such
-  a final write by the missing page and drops it, since it was never confirmed.
-  Changed bytes, and a lost page before the final write, still stop startup. A
-  disk that loses a page of the last confirmed write looks the same as a power
+  its later parts in the log without an earlier page. The server drops such a
+  final write, but only if the log shows that the missing page held nothing else.
+  Otherwise startup stops, as for any other damage. That includes a few torn
+  writes, such as one whose first page started exactly at the write.
+- A disk that loses pages of the last confirmed write looks the same as a power
   loss, and cannot be told apart.
 - An older server cannot open a store that has this column family.
 
@@ -34,18 +35,19 @@ Status: accepted for phase 4.
   batch, so a crash only repeats provider calls.
 - Text is sent in batches, never while a store lock is held. Before the write,
   each event's change number is checked again, and a stale vector is dropped.
-- After a failed call, the server sends a harmless text to see whether the
-  provider works at all. If not, everything waits for 1 to 60 seconds and no
-  event is blamed. This includes a refused key or model.
-- If it does work, the tenant's next batch is half as large, down to one event.
-  This finds a text that the provider cannot handle, and a size that a slow
-  provider can. Batches then grow again by one event each.
-- An event that is refused alone, or fails alone four times over at least 7
-  seconds, is recorded as skipped. Other tenants go on meanwhile.
+- After a failed call, the tenant's next batch is half as large, down to one
+  event. This finds a text that the provider cannot handle, and a size that a
+  slow provider can. Batches then grow again by one event each.
+- The server also sends a harmless text to see whether the provider works at all.
+  If not, everything waits for 1 to 60 seconds and no event is blamed. This
+  includes a refused key or model.
+- An event that is refused alone, or fails alone 8 times over two minutes while
+  the harmless text works, is recorded as skipped until the model or its version
+  changes. Other tenants go on meanwhile.
 - Only the first 8 KiB of a text are embedded, or less if the provider refuses
   that much. Text search covers all of it.
 - If one tenant's change log is damaged, only its vectors stop advancing. They
-  do not keep an older generation from being deleted.
+  could not be made again, so older generations are kept until it is repaired.
 - Captures and text search never wait for any of this.
 - When the model changes, a new generation starts empty and is searched as far
   as it goes. The old one is kept until the new one has caught up, and is then

@@ -15,7 +15,8 @@ use tempfile::tempdir;
 
 #[tokio::test]
 async fn a_text_that_always_fails_holds_up_neither_its_tenant_nor_others() {
-    for trouble in [Behaviour::FailText("poison", 500), Behaviour::ZeroText("poison")] {
+    let statuses = [403, 404, 409, 429, 500].map(|status| Behaviour::FailText("poison", status));
+    for trouble in statuses.into_iter().chain([Behaviour::ZeroText("poison")]) {
         let dir = tempdir().unwrap();
         let store = open(dir.path());
         let (one, two) = (tenant(&store, "one"), tenant(&store, "two"));
@@ -34,7 +35,7 @@ async fn a_text_that_always_fails_holds_up_neither_its_tenant_nor_others() {
         let Totals { embedded, skipped, failures } = embeddings.totals();
         assert_eq!((embedded, skipped), (5, 1));
         // Tried often enough that a short fault costs no event.
-        assert!(failures >= 4, "{failures}");
+        assert!(failures >= 8, "{failures}");
         // An event that failed for a while is embedded once it works.
         let late = capture(&store, &one, "poison late");
         embeddings.step().await.unwrap();
@@ -61,6 +62,37 @@ async fn a_backlog_drains_through_a_provider_that_is_too_slow_for_large_batches(
     catch_up(&embeddings).await;
     assert_eq!(store.vector_entries(embeddings.set(), one.tenant()).unwrap().len(), 40);
     assert_eq!(embeddings.totals().skipped, 0);
+}
+
+#[tokio::test]
+async fn a_backlog_drains_through_a_provider_that_still_works_on_abandoned_batches() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = tenant(&store, "token");
+    for n in 0..40 {
+        capture(&store, &caller, &format!("alpha {n}"));
+    }
+    let fake = provider().await;
+    // A batch may take 1.5 seconds, and the probe behind it 0.5.
+    fake.set(Behaviour::InOrder(Duration::from_millis(60)));
+    let embeddings = fake.connect(&store);
+    for _ in 0..40 {
+        // Answers may come too late, but every round asks for less.
+        let _ = embeddings.step().await;
+    }
+    assert_eq!(embeddings.lag().unwrap(), 0);
+    assert_eq!(embeddings.totals().skipped, 0);
+}
+
+#[tokio::test]
+async fn an_event_that_starts_with_much_white_space_still_gets_a_vector() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = tenant(&store, "token");
+    let id = capture(&store, &caller, &format!("{}alpha", " ".repeat(9_000)));
+    let embeddings = provider().await.connect(&store);
+    catch_up(&embeddings).await;
+    assert_eq!(find(&store, &embeddings, &caller, "alpha").await, [id]);
 }
 
 #[tokio::test]
@@ -127,8 +159,12 @@ async fn a_damaged_change_log_stops_only_its_own_tenant() {
         capture(&store, &one, "alpha");
     }
     let fake = provider().await;
-    let old = fake.connect(&store).set().clone();
-    drop(store);
+    let embeddings = fake.connect(&store);
+    catch_up(&embeddings).await;
+    let old = embeddings.set().clone();
+    let vectors = store.vector_entries(&old, one.tenant()).unwrap();
+    assert_eq!(vectors.len(), 3);
+    drop((embeddings, store));
     lose_change(dir.path(), one.tenant(), 2);
     let store = open(dir.path());
     let mut settings = fake.settings();
@@ -136,8 +172,8 @@ async fn a_damaged_change_log_stops_only_its_own_tenant() {
     let embeddings = connect(&store, settings);
     assert!(store.vector_sets().unwrap().contains(&old));
     assert_eq!(embeddings.step().await.unwrap(), Progress::Idle);
-    // The vectors of the earlier model do not stay for its sake.
-    assert_eq!(store.vector_sets().unwrap(), std::slice::from_ref(embeddings.set()));
+    // They could not be made again.
+    assert_eq!(store.vector_entries(&old, one.tenant()).unwrap(), vectors);
     assert_eq!(embeddings.totals().failures, 1);
     let healthy = capture(&store, &two, "alpha");
     assert_eq!(embeddings.step().await.unwrap(), Progress::Applied);

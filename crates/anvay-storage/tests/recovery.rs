@@ -214,13 +214,12 @@ fn a_final_write_with_a_page_that_never_reached_the_disk_is_dropped() {
     drop(store);
     let live = newest_log(dir.path());
     let bytes = fs::read(&live).unwrap();
-    // The write starts here if the log is new, and after the others if it is not.
-    let start = if live == path { start } else { 0 };
-    let first_page_end = (start / 4_096 + 1) * 4_096;
-    let mut cases = vec![(start, first_page_end)];
-    for page in (first_page_end..bytes.len() - 4_096).step_by(4_096) {
-        cases.push((page, page + 4_096));
-    }
+    // Opening the store moves earlier writes out of the log, so put some before it.
+    assert_ne!(live, path);
+    assert!(start > 0);
+    let last_block = (bytes.len() - 1) / 32_768 * 32_768;
+    let pages = (4_096..bytes.len() - 4_096).step_by(4_096).filter(|page| *page != last_block);
+    let mut cases: Vec<_> = pages.map(|page| (page, page + 4_096)).collect();
     cases.push((40_960, 81_920));
     for (from, to) in cases {
         let copy = tempfile::tempdir().unwrap();
@@ -239,6 +238,61 @@ fn a_final_write_with_a_page_that_never_reached_the_disk_is_dropped() {
         let store = open(copy.path());
         assert_eq!(store.record_counts(caller.tenant()).unwrap().events, 21, "{from}");
     }
+}
+
+#[test]
+fn startup_stops_if_a_lost_page_may_have_held_other_confirmed_writes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, small) = store_with_wal(dir.path());
+    let refused = |path: &Path, bytes: Vec<u8>, case: &str| {
+        fs::write(path, bytes).unwrap();
+        assert!(Store::open(dir.path(), Options::default()).is_err(), "{case}");
+    };
+    let last_page = (small.len() - 1) / 4_096 * 4_096;
+    for pages in 0..3 {
+        let from = last_page - pages * 4_096;
+        refused(&path, blank(&small, from, small.len()), &format!("{pages} more pages"));
+    }
+    // One changed byte in the last confirmed write, before an unfinished one.
+    let mut changed = small.clone();
+    let last = small.len() - 20;
+    changed[last] ^= 1;
+    changed.resize(small.len() + 8_192, 0);
+    refused(&path, changed, "changed byte");
+}
+
+#[test]
+fn a_torn_write_beside_others_is_dropped_only_if_they_are_all_still_there() {
+    // Small writes, then a large one, all in one log.
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    tenant_with_access(&store, "t1");
+    let mut start = 0;
+    for index in 0..21 {
+        let size = if index == 20 { 150_000 } else { 10 };
+        start = fs::metadata(newest_log(dir.path())).unwrap().len();
+        let content = Content::Text { text: "x".repeat(size) };
+        let request = CaptureRequest { content, idempotency_key: None, ..request("a") };
+        store.capture(&login(&store, "t1"), &request, || NOW).unwrap();
+    }
+    drop(store);
+    let (path, start) = (newest_log(dir.path()), usize::try_from(start).unwrap());
+    let bytes = fs::read(&path).unwrap();
+    let page = start / 4_096 * 4_096;
+    assert!(page < start && start + 7 < page + 4_096, "{start}");
+    fs::write(&path, blank(&bytes, page, page + 4_096)).unwrap();
+    assert!(Store::open(dir.path(), Options::default()).is_err());
+    // An older log must be whole if a newer one holds the start of any write.
+    let older = path.with_file_name("000001.log");
+    fs::write(&older, &bytes[..start - 5]).unwrap();
+    let newer = &bytes[start / 32_768 * 32_768 + 32_768..];
+    fs::write(&path, [vec![0; 32_768], newer.to_vec()].concat()).unwrap();
+    assert!(Store::open(dir.path(), Options::default()).is_err());
+    fs::remove_file(older).unwrap();
+    // The page as it was before the large write. Only that one is lost.
+    fs::write(&path, blank(&bytes, start, page + 4_096)).unwrap();
+    let store = open(dir.path());
+    assert_eq!(store.record_counts(login(&store, "t1").tenant()).unwrap().events, 20);
 }
 
 #[test]
