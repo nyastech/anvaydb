@@ -1,6 +1,6 @@
 # 0003: Merge protection for main
 
-Status: accepted. Applied once the second reviewer's account is known.
+Status: accepted, but waiting for a second maintainer. See decision 0006.
 
 GitHub runs review-triggered workflows from the pull request, so a pull request
 could remove the signal that makes our gate reconsider a withdrawn approval. The

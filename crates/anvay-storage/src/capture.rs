@@ -1,9 +1,11 @@
 use anvay_core::{Action, CaptureRequest, Fingerprint, ScopePath, Timestamp};
 use rocksdb::WriteBatch;
+use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::keys::{CHANGES, EVENTS, JOBS, Key, Kind};
-use crate::records::{Change, Event, EventLocation, Job, JobState, Receipt};
+use crate::keys::{CHANGES, EVENTS, Key, Kind};
+use crate::queue::QueueChange;
+use crate::records::{Change, Event, EventLocation, EventText, Job, Receipt};
 use crate::{Identity, Store, StoreError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +49,7 @@ impl Store {
             self.confirm_durable()?;
             return Ok(captured);
         }
-        let mut batch = WriteBatch::default();
+        let (mut batch, aboard) = self.board(now);
         let tenant = identity.tenant();
         let sequence_key = Key::tenant(Kind::Sequence, tenant).into_bytes();
         let event = Event {
@@ -57,8 +59,10 @@ impl Store {
             actor: identity.principal().clone(),
             request: request.clone(),
         };
-        self.add_event(&mut batch, tenant, &event, fingerprint)?;
+        let queued = self.add_event(&mut batch, tenant, &event, fingerprint)?;
         self.commit(batch)?;
+        self.requeue([queued]);
+        self.arrive(aboard);
         Ok(Captured { event_id: event.event_id, replayed: false })
     }
 
@@ -81,7 +85,7 @@ impl Store {
 
     fn add_event(
         &self, batch: &mut WriteBatch, tenant: Uuid, event: &Event, fingerprint: Fingerprint,
-    ) -> Result<(), StoreError> {
+    ) -> Result<QueueChange, StoreError> {
         let Event { event_id, sequence, .. } = *event;
         let scope = &event.request.scope;
         self.put(batch, EVENTS, &event_key(tenant, scope, sequence), event)?;
@@ -91,13 +95,21 @@ impl Store {
             let receipt = Receipt { event_id, actor: event.actor.clone(), fingerprint };
             self.put(batch, EVENTS, &receipt_key(tenant, scope, key), &receipt)?;
         }
-        // A new job is due immediately, so it sorts first at time zero.
-        let job_key =
-            Key::tenant(Kind::Job, tenant).number(0).fixed(event_id.as_bytes()).into_bytes();
-        let job = Job { event_id, state: JobState::Pending, generation: 0, attempts: 0 };
-        self.put(batch, JOBS, &job_key, &job)?;
         let change_key = Key::tenant(Kind::Change, tenant).number(sequence).number(0).into_bytes();
-        self.put(batch, CHANGES, &change_key, &Change::Insert { event_id })
+        self.put(batch, CHANGES, &change_key, &Change::Insert { event_id })?;
+        self.put_job(batch, tenant, event_id, scope, None, &Job::new(event.recorded_at))
+    }
+
+    pub(crate) fn location(
+        &self, tenant: Uuid, event_id: Uuid,
+    ) -> Result<Option<EventLocation>, StoreError> {
+        self.get(EVENTS, &location_key(tenant, event_id))
+    }
+
+    pub(crate) fn event_at<T: DeserializeOwned>(
+        &self, tenant: Uuid, location: &EventLocation,
+    ) -> Result<Option<T>, StoreError> {
+        self.get(EVENTS, &event_key(tenant, &location.scope, location.sequence))
     }
 
     /// Returns `None` both when the event does not exist and when the caller
@@ -108,15 +120,24 @@ impl Store {
     pub fn event(
         &self, identity: &Identity, event_id: Uuid, clock: impl FnOnce() -> Timestamp,
     ) -> Result<Option<Event>, StoreError> {
-        let tenant = identity.tenant();
-        let Some(location) = self.get::<EventLocation>(EVENTS, &location_key(tenant, event_id))?
-        else {
-            return Ok(None);
-        };
-        match self.check_access(identity, &location.scope, Action::Lookup, clock) {
-            Ok(()) => self.get(EVENTS, &event_key(tenant, &location.scope, location.sequence)),
-            Err(StoreError::Denied) => Ok(None),
-            Err(error) => Err(error),
-        }
+        self.read_event(identity, event_id, clock)
+    }
+
+    /// Like [`Self::event`], without decoding the content.
+    ///
+    /// # Errors
+    /// Fails only when a record cannot be read.
+    pub fn event_text(
+        &self, identity: &Identity, event_id: Uuid, clock: impl FnOnce() -> Timestamp,
+    ) -> Result<Option<EventText>, StoreError> {
+        self.read_event(identity, event_id, clock)
+    }
+
+    fn read_event<T: DeserializeOwned>(
+        &self, identity: &Identity, event_id: Uuid, clock: impl FnOnce() -> Timestamp,
+    ) -> Result<Option<T>, StoreError> {
+        let location = self.permitted(identity, event_id, Action::Lookup, clock)?;
+        let Some(location) = location else { return Ok(None) };
+        self.event_at(identity.tenant(), &location)
     }
 }

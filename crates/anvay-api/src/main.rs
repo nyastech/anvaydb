@@ -6,23 +6,19 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
-use std::time::Duration;
 
 use anvay_core::{Action, Grant, Principal, ScopePath};
 use anvay_storage::{Options, Store};
+use anvay_worker::Fingerprinter;
 use clap::{Parser, Subcommand, ValueEnum};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::oneshot;
-use tokio::time::sleep;
 use uuid::Uuid;
 
 const DEMO_TENANT: Uuid = Uuid::from_u128(0xde30);
 const DEMO_ACTOR: &str = "agent:prospector";
 const DEMO_SCOPE: &str = "org:demo/dept:sales/agent:prospector";
 const MIN_TOKEN_BYTES: usize = 32;
-/// How long open requests may take to finish once the server is told to stop.
-const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -39,6 +35,10 @@ enum Command {
         data_dir: PathBuf,
         #[arg(long, default_value = "127.0.0.1:3141")]
         listen: SocketAddr,
+        /// Also serve metrics here, at `/metrics`. They need no login, so this
+        /// address must be private.
+        #[arg(long)]
+        metrics_listen: Option<SocketAddr>,
         /// Enables synthetic demo access. Never use it with real data. The
         /// token comes only from `ANVAY_DEMO_TOKEN`, since other users of the
         /// machine can read a command line.
@@ -61,13 +61,14 @@ const fn is_token_byte(byte: u8) -> bool {
 fn provision_demo(store: &Store, token: &str) -> Result<(), Box<dyn Error>> {
     let principal = Principal::parse(DEMO_ACTOR)?;
     let scope = ScopePath::parse(DEMO_SCOPE)?;
-    let grants = [Action::Capture, Action::Lookup, Action::Recall].map(|action| Grant {
-        principal: principal.clone(),
-        scope: scope.clone(),
-        action,
-        expires_at: None,
-        revoked: false,
-    });
+    let grants =
+        [Action::Capture, Action::Lookup, Action::Recall, Action::Operate].map(|action| Grant {
+            principal: principal.clone(),
+            scope: scope.clone(),
+            action,
+            expires_at: None,
+            revoked: false,
+        });
     Ok(store.provision(DEMO_TENANT, &principal, token, &grants)?)
 }
 
@@ -85,7 +86,7 @@ fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
 }
 
 async fn run() -> Result<(), Box<dyn Error>> {
-    let Command::Serve { data_dir, listen, profile } = Cli::parse().command;
+    let Command::Serve { data_dir, listen, metrics_listen, profile } = Cli::parse().command;
     // Checked before the store opens, so a refused start changes no files.
     let demo_token = match profile {
         None => None,
@@ -98,6 +99,10 @@ async fn run() -> Result<(), Box<dyn Error>> {
     };
     // Bound first, so a busy address changes neither the store nor its access.
     let listener = TcpListener::bind(listen).await?;
+    let metrics = match metrics_listen {
+        Some(address) => Some(TcpListener::bind(address).await?),
+        None => None,
+    };
     let store = Store::open(&data_dir, Options::default())?;
     match demo_token {
         Some(token) => provision_demo(&store, &token)?,
@@ -107,22 +112,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
     // Before the address is announced, since a stop signal may follow at once.
     let stop = stop_signal()?;
     writeln!(std::io::stdout(), "listening on http://{}", listener.local_addr()?)?;
-    let (stopping, stopped) = oneshot::channel();
-    let server = axum::serve(listener, anvay_api::router(Arc::new(store)));
-    let server = server.with_graceful_shutdown(async move {
-        stop.await;
-        let _ = stopping.send(());
-    });
-    let drained = async {
-        let _ = stopped.await;
-        sleep(DRAIN_TIMEOUT).await;
-    };
-    // Dropping the runtime closes connections that are still open, but waits for
-    // storage calls that have started.
-    tokio::select! {
-        result = server => result?,
-        () = drained => tracing::warn!("closed connections that did not finish in time"),
+    if let Some(metrics) = &metrics {
+        // Not on stdout, which whoever reads the address above may have closed.
+        tracing::info!("metrics on http://{}/metrics", metrics.local_addr()?);
     }
+    let options = anvay_worker::Options::default();
+    anvay_api::serve(Arc::new(store), Fingerprinter, options, listener, metrics, stop).await?;
     Ok(())
 }
 

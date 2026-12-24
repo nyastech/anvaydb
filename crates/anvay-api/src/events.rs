@@ -1,8 +1,9 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anvay_core::{CaptureRequest, Content, Modality, ScopePath, Timestamp, not_null};
-use anvay_storage::Event;
+use anvay_core::{CaptureRequest, Content, Modality, Principal, ScopePath, Timestamp, not_null};
+use anvay_storage::EventText;
+use anvay_worker::now;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::{PathRejection, QueryRejection};
@@ -10,15 +11,17 @@ use axum::extract::{FromRequest, Path, Query, Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 use uuid::Uuid;
 
-use crate::auth::{Caller, now};
+use crate::auth::Caller;
 use crate::containers::{self, MAX_CONTAINERS};
 use crate::error::ApiError;
+use crate::jobs::event_id;
 use crate::object::Object;
 use crate::{AppState, numbers};
 
@@ -138,19 +141,36 @@ pub async fn capture(
     Ok((StatusCode::ACCEPTED, Json(body)))
 }
 
-/// The event as JSON text.
-fn render(event: Event) -> Result<Vec<u8>, ApiError> {
+#[derive(Serialize)]
+struct EventContext<'a> {
+    observed_at: String,
+    labels: &'a [String],
+}
+
+#[derive(Serialize)]
+struct EventBody<'a> {
+    id: Uuid,
+    scope: &'a ScopePath,
+    actor: &'a Principal,
+    modality: Modality,
+    content: &'a RawValue,
+    context: EventContext<'a>,
+    recorded_at: String,
+}
+
+/// The event as JSON text, with its content exactly as stored.
+fn render(event: &EventText) -> Result<Vec<u8>, ApiError> {
     let time = |value: Timestamp| value.to_rfc3339().map_err(|_| ApiError::unavailable());
-    let request = event.request;
-    let body = json!({
-        "id": event.event_id,
-        "scope": request.scope,
-        "actor": event.actor,
-        "modality": request.modality,
-        "content": request.content,
-        "context": { "observed_at": time(request.observed_at)?, "labels": request.labels },
-        "recorded_at": time(event.recorded_at)?,
-    });
+    let request = &event.request;
+    let body = EventBody {
+        id: event.event_id,
+        scope: &request.scope,
+        actor: &event.actor,
+        modality: request.modality,
+        content: &request.content,
+        context: EventContext { observed_at: time(request.observed_at)?, labels: &request.labels },
+        recorded_at: time(event.recorded_at)?,
+    };
     serde_json::to_vec(&body).map_err(|_| ApiError::unavailable())
 }
 
@@ -158,17 +178,15 @@ pub async fn lookup(
     State(state): State<AppState>, Caller(identity): Caller,
     path: Result<Path<String>, PathRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Not an ID, so no such event. That includes a path that is not UTF-8.
-    let Path(event_id) = path.map_err(|_| ApiError::not_found())?;
-    let event_id = Uuid::parse_str(&event_id).map_err(|_| ApiError::not_found())?;
+    let event_id = event_id(path)?;
     let slot = Arc::clone(&state.lookups).acquire_owned();
     let slot = slot.await.map_err(|_| ApiError::unavailable())?;
     // Rendered there too, because a large event would hold up other requests.
     let event = state
         .storage(move |store| {
-            // Held while decoded, even if the client disconnects.
+            // Held while read, even if the client disconnects.
             let _slot = slot;
-            Ok(store.event(&identity, event_id, now)?.map(render))
+            Ok(store.event_text(&identity, event_id, now)?.as_ref().map(render))
         })
         .await?
         .ok_or_else(ApiError::not_found)??;

@@ -12,7 +12,7 @@ use uuid::Uuid;
 use crate::StoreError;
 use crate::wal::LiveLog;
 
-pub const FORMAT_VERSION: u32 = 1;
+pub const FORMAT_VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Format {

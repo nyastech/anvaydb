@@ -23,7 +23,7 @@ accepted evidence for its own inputs, and only with steps for the new phase.
 - `review.md`: the review record, with a `Decision: PASS` line.
 - `manifest.json`: tested commit, input digest, decision, whether performance
   was measured on an `isolated` runner, and a SHA-256 for every other file.
-  Decision 0004 says when a reserved development machine counts in phase 1.
+  Decisions 0004 and 0006 say when a reserved development machine counts.
 
 `./bolt test`, `bench` and `clean_install` note which inputs each result came
 from, and `record.py` refuses results from any other inputs or a dirty checkout.
@@ -55,6 +55,6 @@ dependencies are downloaded, cuts off the network.
 - The gate that decides a merge runs from the **base branch**, never from the
   pull request, and treats the pull request's files as data. A change to the
   verifier, workflows or ownership rules therefore cannot approve itself, and
-  needs independent human approval.
+  needs independent human approval, except as decision 0006 allows.
 - The first pull request has no trusted verifier on its base branch. Its gate
   code needs independent human review before merge.

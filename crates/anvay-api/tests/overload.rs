@@ -222,5 +222,5 @@ async fn many_lookups_of_a_large_event_do_not_exhaust_memory() {
     }
     assert!(requests.join_all().await.iter().all(|status| *status == 200));
     let peak = peak_mib(&server);
-    assert!(peak < 1024, "{peak} MiB");
+    assert!(peak < 256, "{peak} MiB");
 }

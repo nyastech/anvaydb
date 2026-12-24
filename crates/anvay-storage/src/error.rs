@@ -12,6 +12,8 @@ pub enum StoreError {
     PayloadMismatch { existing_event_id: Uuid },
     #[error("another actor already used this idempotency key in this scope")]
     KeyTaken,
+    #[error("this job has not failed")]
+    JobNotFailed,
     #[error("store format {found} is not supported; this build supports {supported}")]
     UnsupportedFormat { found: u32, supported: u32 },
     #[error("another process owns the data directory")]

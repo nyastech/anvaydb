@@ -1,7 +1,6 @@
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use anvay_core::{Principal, Timestamp};
+use anvay_core::Principal;
 use anvay_storage::Identity;
+use anvay_worker::now;
 use axum::extract::FromRequestParts;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
@@ -10,11 +9,6 @@ use crate::AppState;
 use crate::error::ApiError;
 
 const ACTOR_HEADER: &str = "x-cortex-actor";
-
-pub fn now() -> Timestamp {
-    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
-    Timestamp::from_micros(i64::try_from(elapsed.as_micros()).unwrap_or(i64::MAX))
-}
 
 /// A header's only value, as UTF-8 because actor ids may use any script.
 /// Repeated values could disagree, so they are refused.

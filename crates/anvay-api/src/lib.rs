@@ -4,9 +4,12 @@ mod auth;
 mod containers;
 mod error;
 mod events;
+mod jobs;
+mod metrics;
 mod numbers;
 mod object;
 mod ready;
+mod serve;
 
 use std::sync::Arc;
 
@@ -22,6 +25,7 @@ use tokio::sync::Semaphore;
 
 use crate::error::ApiError;
 use crate::ready::Readiness;
+pub use crate::serve::{ServeError, serve};
 
 /// Largest accepted request body.
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
@@ -31,8 +35,8 @@ const MAX_STORAGE_CALLS: usize = 64;
 /// Captures whose bodies may be in memory at once. Writes are serialized, so
 /// more would only use memory. The rest wait before their bodies are read.
 const MAX_CAPTURES: usize = 16;
-/// Lookups that may decode an event at once, which can take over 30 times its
-/// stored size. Decoding keeps a processor busy, so more would not be faster.
+/// Lookups that may read an event at once. Each holds a few copies of its text,
+/// and keeps a processor busy, so more would not be faster.
 const MAX_LOOKUPS: usize = 16;
 
 #[derive(Clone)]
@@ -83,6 +87,9 @@ pub fn router(store: Arc<Store>) -> Router {
         .route("/v1/admin/ready", get(ready::ready))
         .route("/v1/experience", post(events::capture))
         .route("/v1/events/{event_id}", get(events::lookup))
+        .route("/v1/events/{event_id}/status", get(jobs::status))
+        .route("/v1/events/{event_id}/replay", post(jobs::replay))
+        .route("/v1/jobs/failed", get(jobs::failed))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(map_response(forbid_caching))
         .with_state(state)

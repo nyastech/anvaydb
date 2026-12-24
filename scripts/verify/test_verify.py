@@ -194,6 +194,51 @@ class GateTest(unittest.TestCase):
         for unusable in ([True, True, 0], [True, True, 1.5], [1, True, 1], [True, 1, 1]):
             self.assertIn("unusable", check([unusable, *raw[1:]])[0], unusable)
 
+    def test_backlog_runs_must_each_support_the_summary(self):
+        run = {
+            "backlog": 1000, "steady_requests": 50, "arrivals_during_drain": 20, "events": 1071,
+            "jobs_lost": 8, "oldest_job_age_seconds": 6.0, "drain_seconds": 5.0, "attempts": 1320, "provider_calls": 1310,
+            "capture_p50_ms": 4.0, "capture_p95_ms": 6.0, "capture_p99_ms": 7.0,
+            "lag_p50_ms": 100.0, "lag_p95_ms": 200.0, "lag_p99_ms": 300.0,
+            "unfinished_jobs": 0, "wrong_results": 0, "max_attempts_per_event": 3,
+        }
+        workload = {"runs": 2, "backlog": 1000, "steady_requests": 50, "arrivals_per_second": 5, "lease_seconds": 4, "first_attempt_failure_ratio": 0.2}
+        summary = {
+            "backlog_runs": 2, "backlog_jobs": 1000, "drain_jobs_per_second": 200.0,
+            "unfinished_jobs": 0, "wrong_results": 0, "max_attempts_per_event": 3,
+            "steady_capture_p95_ms": 6.0, "steady_lag_p95_ms": 200.0,
+        }
+
+        def check(change=None, runs=(0, 1), **claimed):
+            rows = [run | {"run": number} for number in runs]
+            rows[-1] |= change or {}
+            return " ".join(verify.check_backlogs(workload, rows, summary | claimed))
+
+        self.assertEqual(check(), "")
+        for name in summary:
+            self.assertIn(f"{name} does not match", check(**{name: summary[name] + 1}))
+        self.assertIn("exactly once", check(runs=(0,)))
+        self.assertIn("exactly once", check(runs=(0, 0)))
+        for change, reason in (
+            ({"steady_requests": 49, "events": 1070}, "whole workload"),
+            ({"events": 1080}, "whole workload"),
+            ({"drain_seconds": 0}, "unusable"),
+            ({"lag_p95_ms": None}, "unusable"),
+            ({"capture_p95_ms": 8.0}, "contradictory"),
+            ({"provider_calls": 1071, "attempts": 1071}, "injected"),
+            ({"max_attempts_per_event": 1}, "injected"),
+            ({"jobs_lost": 0}, "lost no worker"),
+            ({"jobs_lost": None}, "unusable"),
+            ({"drain_seconds": 3.9}, "leases could expire"),
+            ({"arrivals_during_drain": 0, "events": 1051}, "too few arrivals"),
+            ({"oldest_job_age_seconds": None}, "unusable"),
+            ({"unfinished_jobs": -1}, "unusable"),
+            ({"wrong_results": -1}, "unusable"),
+            ({"provider_calls": 1330}, "injected"),
+            ({"unfinished_jobs": 1}, "unfinished_jobs"),
+        ):
+            self.assertIn(reason, check(change), change)
+
     def test_a_report_of_a_failed_run_cannot_pass(self):
         for error, accepted in ((None, True), ("server hung at startup", False)):
             self.git("reset", "-q", "--hard", self.base)
@@ -702,8 +747,8 @@ class GateTest(unittest.TestCase):
             user = {"login": login, "type": kind}
             return {"user": user, "state": state, "commit_id": commit}
 
-        def blocked(*reviews, role="write"):
-            permissions = {"a": "admin", "b": role}
+        def blocked(*reviews, role="write", author="write"):
+            permissions = {"a": author, "b": role}
             return bool(verify.check_approval(["x"], list(reviews), permissions, "a", "h"))
 
         self.assertFalse(blocked(review()))
@@ -715,6 +760,11 @@ class GateTest(unittest.TestCase):
         self.assertTrue(blocked(review(login="unknown")))
         self.assertTrue(blocked(review(), review(state="CHANGES_REQUESTED")))
         self.assertEqual(verify.check_approval([], [], {}, "a", "h"), [])
+        # Only an administrator's own changes are exempt.
+        self.assertFalse(blocked(author="admin"))
+        for author in ("maintain", "read", "none", None):
+            self.assertTrue(blocked(author=author), author)
+        self.assertTrue(verify.check_approval(["x"], [], {}, "a", "h"))
 
 
 if __name__ == "__main__":

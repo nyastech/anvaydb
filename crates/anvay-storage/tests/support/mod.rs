@@ -13,6 +13,13 @@ pub fn open(dir: &Path) -> Store {
     Store::open(dir, Options::default()).unwrap()
 }
 
+/// The closed store's database, to look at or damage what is stored.
+#[allow(dead_code)] // Not every test file needs it.
+pub fn database(dir: &Path) -> rocksdb::DB {
+    let families = ["default", "meta", "access", "events", "jobs", "changes"];
+    rocksdb::DB::open_cf(&rocksdb::Options::default(), dir.join("db"), families).unwrap()
+}
+
 pub fn grant(actor: &str, scope: &str, action: Action) -> Grant {
     Grant {
         principal: Principal::parse(actor).unwrap(),

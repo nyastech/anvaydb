@@ -1,0 +1,12 @@
+{
+  "metrics": {
+    "backlog_jobs": 10000,
+    "backlog_runs": 5,
+    "drain_jobs_per_second": 301.8660673994127,
+    "max_attempts_per_event": 3,
+    "steady_capture_p95_ms": 5.5505889999999996,
+    "steady_lag_p95_ms": 3399.806,
+    "unfinished_jobs": 0,
+    "wrong_results": 0
+  }
+}
