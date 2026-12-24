@@ -15,13 +15,13 @@ use tokio::sync::Mutex;
 struct Source {
     store: Arc<Store>,
     counters: Arc<Counters>,
-    turn: Mutex<()>,
+    turn: Arc<Mutex<()>>,
 }
 
 /// Totals for the whole server, without a login. Serve it only on an address
 /// that the operator alone can reach.
 pub fn router(store: Arc<Store>, counters: Arc<Counters>) -> Router {
-    let source = Arc::new(Source { store, counters, turn: Mutex::new(()) });
+    let source = Arc::new(Source { store, counters, turn: Arc::default() });
     Router::new().route("/metrics", get(metrics)).with_state(source)
 }
 
@@ -61,10 +61,14 @@ fn render(stats: QueueStats, totals: Totals, writable: bool) -> String {
 }
 
 async fn metrics(State(source): State<Arc<Source>>) -> impl IntoResponse {
-    let turn = source.turn.lock().await;
+    let turn = Arc::clone(&source.turn).lock_owned().await;
     let store = Arc::clone(&source.store);
-    let stats = tokio::task::spawn_blocking(move || store.queue_stats(now())).await;
-    drop(turn);
+    let stats = tokio::task::spawn_blocking(move || {
+        // Held by the count itself: a disconnected client must not free it early.
+        let _turn = turn;
+        store.queue_stats(now())
+    })
+    .await;
     if let Ok(Ok(stats)) = stats {
         let text = render(stats, source.counters.totals(), source.store.is_writable());
         Ok(([(CONTENT_TYPE, "text/plain; version=0.0.4")], text))

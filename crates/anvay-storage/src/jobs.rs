@@ -7,7 +7,7 @@ use rocksdb::WriteBatch;
 use uuid::Uuid;
 
 use crate::keys::{JOBS, Key, Kind, META, PIPELINE};
-use crate::queue::{QueueChange, queue_key};
+use crate::queue::{Due, QueueChange, queue_key};
 use crate::records::{Event, Job, JobState, QueueEntry};
 use crate::{ExchangeRequest, Store, StoreError};
 
@@ -41,7 +41,8 @@ pub struct Exchange {
     /// longer counted and nothing was changed.
     pub finished: Vec<Option<JobState>>,
     pub claimed: Vec<Lease>,
-    /// Jobs that ran out of attempts because their workers were lost.
+    /// Jobs given up on: their workers were lost too often, or their records
+    /// cannot be read.
     pub abandoned: usize,
 }
 
@@ -49,6 +50,14 @@ pub struct Exchange {
 pub struct Prepared {
     pub done: Exchange,
     pub queue: Vec<QueueChange>,
+}
+
+/// Treats a record that cannot be decoded like a missing one.
+fn readable<T>(record: Result<Option<T>, StoreError>) -> Result<Option<T>, StoreError> {
+    match record {
+        Err(StoreError::Corrupt) => Ok(None),
+        other => other,
+    }
 }
 
 fn job_key(tenant: Uuid, event_id: Uuid) -> Vec<u8> {
@@ -176,9 +185,12 @@ impl Store {
             }
             done.finished.push(state);
         }
-        for (tenant, event_id) in self.due_jobs(now, *claim)? {
-            let job = (tenant, event_id, *worker);
-            queue.push(self.claim(batch, job, policy, now, &mut done)?);
+        for due in self.due_jobs(now, policy, *claim) {
+            // With the clock set back, a lease can count and look misdated at once.
+            if seen.contains(&(due.tenant, due.event_id)) {
+                continue;
+            }
+            queue.push(self.claim(batch, due, *worker, policy, now, &mut done)?);
         }
         Ok(Prepared { done, queue })
     }
@@ -190,13 +202,14 @@ impl Store {
         outcome: Outcome, policy: &JobPolicy, now: Timestamp,
     ) -> Result<Option<JobState>, StoreError> {
         let Lease { tenant, event_id, .. } = *lease;
-        let Some(job) = self.job(tenant, event_id)? else { return Ok(None) };
+        // A damaged record must not keep the other outcomes from being stored.
+        let Some(job) = readable(self.job(tenant, event_id))? else { return Ok(None) };
         let held = matches!(job.state, JobState::Leased { worker, expires_at }
             if worker == lease.worker && now < expires_at);
         if !held || job.generation != lease.generation || job.pipeline != self.pipeline()? {
             return Ok(None);
         }
-        let Some(location) = self.location(tenant, event_id)? else { return Ok(None) };
+        let Some(location) = readable(self.location(tenant, event_id))? else { return Ok(None) };
         if location.sequence != job.revision {
             return Ok(None);
         }
@@ -205,13 +218,27 @@ impl Store {
         Ok(Some(next.state))
     }
 
+    /// Leases the job, or takes it off the queue if it cannot or must not run.
+    /// Anything left there would be picked again and again, before other jobs.
     fn claim(
-        &self, batch: &mut WriteBatch, (tenant, event_id, worker): (Uuid, Uuid, Uuid),
-        policy: &JobPolicy, now: Timestamp, done: &mut Exchange,
+        &self, batch: &mut WriteBatch, due: Due, worker: Uuid, policy: &JobPolicy, now: Timestamp,
+        done: &mut Exchange,
     ) -> Result<QueueChange, StoreError> {
-        let job =
-            self.job(tenant, event_id)?.ok_or(StoreError::Inconsistent("queued job is missing"))?;
-        let Some(location) = self.location(tenant, event_id)? else {
+        let Due { tenant, event_id, at } = due;
+        let key = queue_key(tenant, event_id, at);
+        let job = match self.job(tenant, event_id) {
+            Ok(Some(job)) if job.due().map(|due| queue_key(tenant, event_id, due)) == Some(key) => {
+                job
+            }
+            Ok(Some(_)) => return self.unqueue(batch, due), // A leftover entry.
+            Ok(None) | Err(StoreError::Corrupt) => return self.condemn(batch, due, now, done),
+            Err(error) => return Err(error),
+        };
+        let location = match self.location(tenant, event_id) {
+            Err(StoreError::Corrupt) => return self.condemn(batch, due, now, done),
+            other => other?,
+        };
+        let Some(location) = location else {
             let next = Job { state: JobState::Cancelled, ..job };
             return self.replace_queued(batch, tenant, event_id, Some(&job), &next);
         };
@@ -233,6 +260,31 @@ impl Store {
         self.put_job(batch, tenant, event_id, &location.scope, Some(&job), &next)
     }
 
+    fn unqueue(&self, batch: &mut WriteBatch, due: Due) -> Result<QueueChange, StoreError> {
+        let Due { tenant, event_id, at } = due;
+        self.delete(batch, JOBS, &queue_key(tenant, event_id, at))?;
+        Ok(QueueChange { tenant, event_id, removed: Some(at), added: None })
+    }
+
+    /// Fails a job whose own records cannot be read. The event itself is not
+    /// touched, and if its scope is known an operator can see and replay the job.
+    fn condemn(
+        &self, batch: &mut WriteBatch, due: Due, now: Timestamp, done: &mut Exchange,
+    ) -> Result<QueueChange, StoreError> {
+        let Due { tenant, event_id, .. } = due;
+        // The real generation is unknown. The time is higher than any count, so
+        // no earlier claim can match a later one.
+        let generation = u64::try_from(now.as_micros()).unwrap_or(0);
+        let (state, error) = (JobState::Failed { at: now }, Some(JobError::Unreadable));
+        let job = Job { state, generation, error, ..Job::new(now) };
+        if let Some(location) = readable(self.location(tenant, event_id))? {
+            self.put(batch, JOBS, &failed_key(tenant, &location.scope, event_id), &true)?;
+        }
+        self.put(batch, JOBS, &job_key(tenant, event_id), &job)?;
+        done.abandoned += 1;
+        self.unqueue(batch, due)
+    }
+
     pub(crate) fn job(&self, tenant: Uuid, event_id: Uuid) -> Result<Option<Job>, StoreError> {
         self.get(JOBS, &job_key(tenant, event_id))
     }
@@ -245,7 +297,8 @@ impl Store {
         let Some(location) = self.location(lease.tenant, lease.event_id)? else {
             return Ok(None);
         };
-        self.event_at(lease.tenant, &location)
+        // A location without its event is damage, not a removal.
+        self.event_at(lease.tenant, &location)?.ok_or(StoreError::Corrupt).map(Some)
     }
 
     /// Writes a job along with its queue and failed-list entries. Every change
@@ -280,6 +333,6 @@ impl Store {
             self.put(batch, JOBS, &queue_key(tenant, event_id, due), &entry)?;
         }
         self.put(batch, JOBS, &job_key(tenant, event_id), new)?;
-        Ok(QueueChange { tenant, removed: old.is_some(), added })
+        Ok(QueueChange { tenant, event_id, removed: old, added })
     }
 }

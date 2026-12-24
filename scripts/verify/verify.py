@@ -329,21 +329,30 @@ def check_backlogs(workload: dict, runs: list, metrics: dict) -> list[str]:
     """Every backlog run must be there, be complete and support the summary."""
     if sorted(run["run"] for run in runs) != list(range(workload["runs"])):
         return ["raw report does not hold each backlog run exactly once"]
+    counts = ("backlog", "jobs_lost", "arrivals_during_drain", "steady_requests", "events", "attempts", "provider_calls", "max_attempts_per_event", "unfinished_jobs", "wrong_results")
     for run in runs:
+        if bad := [name for name in counts if type(run.get(name)) is not int or run[name] < 0]:
+            return [f"unusable {bad[0]} for backlog run {run['run']}"]
         sent = run["backlog"] + run["steady_requests"] + run["arrivals_during_drain"]
         # One more may have been on its way when the backlog ran out.
         if run["steady_requests"] < workload["steady_requests"] or run["events"] not in (sent, sent + 1):
             return [f"backlog run {run['run']} did not measure the whole workload"]
-        for name in ("drain_seconds", "capture_p50_ms", "capture_p95_ms", "capture_p99_ms", "lag_p50_ms", "lag_p95_ms", "lag_p99_ms"):
-            value = run[name]
+        for name in ("drain_seconds", "oldest_job_age_seconds", "capture_p50_ms", "capture_p95_ms", "capture_p99_ms", "lag_p50_ms", "lag_p95_ms", "lag_p99_ms"):
+            value = run.get(name)
             if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
                 return [f"unusable {name} for backlog run {run['run']}"]
         if any(not run[f"{kind}_p50_ms"] <= run[f"{kind}_p95_ms"] <= run[f"{kind}_p99_ms"] for kind in ("capture", "lag")):
             return [f"contradictory times for backlog run {run['run']}"]
+        if run["jobs_lost"] < 1:
+            return [f"backlog run {run['run']} lost no worker with jobs in hand"]
+        # Arrivals start once that worker is gone, so not quite the whole drain.
+        if run["arrivals_during_drain"] < workload["arrivals_per_second"] * run["drain_seconds"] / 2:
+            return [f"backlog run {run['run']} had too few arrivals while it drained"]
         # Every injected failure costs another call, and every call a claim. Half
         # the expected number leaves room for chance.
         failures = run["backlog"] * workload["first_attempt_failure_ratio"] / 2
-        if not run["events"] + failures <= run["provider_calls"] <= run["attempts"]:
+        called = run["events"] + failures <= run["provider_calls"] <= run["attempts"]
+        if not called or run["max_attempts_per_event"] < 2:
             return [f"backlog run {run['run']} shows no injected failures"]
     summary = {
         "backlog_runs": len(runs),

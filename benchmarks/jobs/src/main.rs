@@ -57,6 +57,8 @@ struct Workload {
 struct Measurement {
     run: usize,
     backlog: usize,
+    /// Leases that the worker which disappeared still held.
+    jobs_lost: usize,
     arrivals_during_drain: usize,
     drain_seconds: f64,
     drain_jobs_per_second: f64,
@@ -190,6 +192,7 @@ async fn fill(store: &Arc<Store>, callers: &[Identity], count: usize) -> Result<
 struct Drained {
     seconds: f64,
     oldest_age: f64,
+    jobs_lost: usize,
 }
 
 /// Starts a worker that disappears with jobs in hand, then the real server, and
@@ -204,6 +207,10 @@ async fn drain(
     let counters = lost.counters();
     until("the first worker", || Ok(counters.totals().completed >= 100)).await?;
     drop(lost);
+    let jobs_lost = store.queue_stats(now())?.leased;
+    if jobs_lost == 0 {
+        return Err("the lost worker held no jobs".into());
+    }
     let (shared, processor) = (Arc::clone(store), Provider(Arc::clone(provider)));
     let stopped = async { drop(stop.await) };
     let server = tokio::spawn(async move {
@@ -220,7 +227,7 @@ async fn drain(
     })
     .await?;
     let oldest_age = Duration::from_micros(oldest_age.unsigned_abs()).as_secs_f64();
-    Ok((Drained { seconds: started.elapsed().as_secs_f64(), oldest_age }, server))
+    Ok((Drained { seconds: started.elapsed().as_secs_f64(), oldest_age, jobs_lost }, server))
 }
 
 /// What the reopened store holds for every event.
@@ -308,6 +315,7 @@ fn summarize(
     Ok(Measurement {
         run,
         backlog,
+        jobs_lost: drained.jobs_lost,
         arrivals_during_drain: during,
         drain_seconds: drained.seconds,
         drain_jobs_per_second: f64::from(u32::try_from(backlog)?) / drained.seconds,

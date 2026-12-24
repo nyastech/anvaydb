@@ -1,11 +1,10 @@
 //! Reads of the job queue, which is ordered by tenant and then by due time.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::sync::{MutexGuard, PoisonError};
-use std::time::Duration;
 
-use anvay_core::Timestamp;
+use anvay_core::{JobPolicy, Timestamp};
 use rocksdb::{IteratorMode, ReadOptions};
 use uuid::Uuid;
 
@@ -43,14 +42,14 @@ fn all(kind: Kind) -> ReadOptions {
     options
 }
 
-/// The start of the keys of a tenant's jobs that are due at `due` or later.
-fn queue_prefix(tenant: Uuid, due: Timestamp) -> Vec<u8> {
-    let due = u64::try_from(due.as_micros()).unwrap_or(0);
-    Key::tenant(Kind::Queue, tenant).number(due).into_bytes()
+/// Times before 1970 all sort first. No real clock produces one.
+fn clamp(due: Timestamp) -> Timestamp {
+    due.max(Timestamp::from_micros(0))
 }
 
 pub fn queue_key(tenant: Uuid, event_id: Uuid, due: Timestamp) -> Vec<u8> {
-    [queue_prefix(tenant, due).as_slice(), event_id.as_bytes()].concat()
+    let due = u64::try_from(due.as_micros()).unwrap_or(0);
+    Key::tenant(Kind::Queue, tenant).number(due).fixed(event_id.as_bytes()).into_bytes()
 }
 
 /// What a job change did to its queue entry. Pass it to [`Store::requeue`]
@@ -58,56 +57,93 @@ pub fn queue_key(tenant: Uuid, event_id: Uuid, due: Timestamp) -> Vec<u8> {
 #[must_use]
 pub struct QueueChange {
     pub tenant: Uuid,
-    pub removed: bool,
+    pub event_id: Uuid,
+    pub removed: Option<Timestamp>,
     pub added: Option<Timestamp>,
 }
 
-/// One tenant's part of the queue.
-struct Waiting {
-    /// How many entries it has.
-    entries: usize,
-    /// No entry is due before this. `RocksDB` steps over every entry deleted
-    /// lately, so a scan that began at the tenant's first key would slow down
-    /// with each finished job.
-    from: Timestamp,
+/// A queue entry that may be claimed.
+#[derive(Clone, Copy)]
+pub struct Due {
+    pub tenant: Uuid,
+    pub event_id: Uuid,
+    pub at: Timestamp,
 }
 
-/// A summary of the stored queue, rebuilt at every start. It only decides where
-/// to look: the stored entries decide what is found. It changes only under the
-/// coordinator lock, and only after the entries it describes are committed.
+type Waiting = BTreeSet<(Timestamp, Uuid)>;
+
+/// The stored queue's order, kept in memory because `RocksDB` steps over every
+/// recently deleted entry when it scans. It is rebuilt at every start, and
+/// changes only under the coordinator lock, once the stored entries have.
 #[derive(Default)]
 pub struct QueueIndex {
+    /// Only tenants with entries.
     tenants: BTreeMap<Uuid, Waiting>,
     /// The tenant served last. The next claim starts after it.
     last: Uuid,
 }
 
+/// No job is ever told to wait longer than this. One that is due later was
+/// queued while the clock was wrong, and would otherwise be stuck until then.
+fn latest(now: Timestamp, policy: &JobPolicy) -> Timestamp {
+    now.plus(policy.max_delay.max(policy.lease))
+}
+
 impl QueueIndex {
     fn apply(&mut self, change: &QueueChange) {
-        if let Some(due) = change.added {
-            let empty = Waiting { entries: 0, from: due };
-            let waiting = self.tenants.entry(change.tenant).or_insert(empty);
-            waiting.entries += 1;
-            waiting.from = waiting.from.min(due);
+        let QueueChange { tenant, event_id, removed, added } = *change;
+        // As stored, so that the index is the same after a restart.
+        let (removed, added) = (removed.map(clamp), added.map(clamp));
+        let waiting = self.tenants.entry(tenant).or_default();
+        if let Some(due) = removed {
+            waiting.remove(&(due, event_id));
         }
-        if change.removed
-            && let Some(waiting) = self.tenants.get_mut(&change.tenant)
-        {
-            waiting.entries -= 1;
-            if waiting.entries == 0 {
-                self.tenants.remove(&change.tenant);
-            }
+        if let Some(due) = added {
+            waiting.insert((due, event_id));
+        }
+        if waiting.is_empty() {
+            self.tenants.remove(&tenant);
         }
     }
 
-    /// Tenants with something that may be due, starting after the last served.
-    fn candidates(&self, now: Timestamp) -> impl Iterator<Item = (Uuid, Timestamp)> {
+    /// Tenants with something to claim, starting after the last served.
+    fn candidates(
+        &self, now: Timestamp, latest: Timestamp,
+    ) -> impl Iterator<Item = (Uuid, &Waiting)> {
         let after = (Bound::Excluded(self.last), Bound::Unbounded);
         self.tenants
             .range(after)
             .chain(self.tenants.range(..=self.last))
-            .filter(move |(_, waiting)| waiting.from <= now)
-            .map(|(tenant, waiting)| (*tenant, waiting.from))
+            .filter(move |(_, waiting)| {
+                waiting.first().is_some_and(|(due, _)| *due <= now)
+                    || waiting.last().is_some_and(|(due, _)| *due > latest)
+            })
+            .map(|(tenant, waiting)| (*tenant, waiting))
+    }
+
+    fn due(&mut self, now: Timestamp, latest: Timestamp, limit: usize) -> Vec<Due> {
+        let tenants: Vec<_> = self.candidates(now, latest).take(limit).collect();
+        let mut queues: Vec<_> = tenants
+            .iter()
+            .map(|(tenant, waiting)| {
+                let ready = waiting.iter().take_while(|(due, _)| *due <= now);
+                let misdated = waiting.iter().rev().take_while(|(due, _)| *due > latest);
+                let entry = |(at, event_id): &(Timestamp, Uuid)| (*tenant, *event_id, *at);
+                ready.chain(misdated).map(entry)
+            })
+            .collect();
+        let mut found = Vec::new();
+        while found.len() < limit {
+            let before = found.len();
+            found.extend(queues.iter_mut().filter_map(Iterator::next));
+            if found.len() == before {
+                break;
+            }
+        }
+        found.truncate(limit);
+        let last = tenants.last().map(|(tenant, _)| *tenant);
+        self.last = last.unwrap_or(self.last);
+        found.into_iter().map(|(tenant, event_id, at)| Due { tenant, event_id, at }).collect()
     }
 }
 
@@ -121,8 +157,8 @@ impl Store {
         let mut index = QueueIndex::default();
         let mode = IteratorMode::Start;
         for entry in self.db.iterator_cf_opt(self.family(JOBS)?, all(Kind::Queue), mode) {
-            let (tenant, due, _) = parse(&entry?.0)?;
-            index.apply(&QueueChange { tenant, removed: false, added: Some(due) });
+            let (tenant, due, event_id) = parse(&entry?.0)?;
+            index.apply(&QueueChange { tenant, event_id, removed: None, added: Some(due) });
         }
         *self.queue() = index;
         Ok(())
@@ -136,62 +172,17 @@ impl Store {
         }
     }
 
-    /// Whether [`Self::exchange`] might find work. It takes no write lock, so an
-    /// idle worker does not hold up writes. It is never wrongly false.
+    /// Whether [`Self::exchange`] would find work. It takes no write lock, so an
+    /// idle worker does not hold up writes.
     #[must_use]
-    pub fn may_have_due_job(&self, now: Timestamp) -> bool {
-        self.queue().candidates(now).next().is_some()
+    pub fn has_due_job(&self, now: Timestamp, policy: &JobPolicy) -> bool {
+        self.queue().candidates(now, latest(now, policy)).next().is_some()
     }
 
-    /// Up to `limit` due jobs, one from each tenant in turn. The caller must hold
-    /// the coordinator lock.
-    pub(crate) fn due_jobs(
-        &self, now: Timestamp, limit: usize,
-    ) -> Result<Vec<(Uuid, Uuid)>, StoreError> {
-        let mut index = self.queue();
-        let candidates: Vec<_> = index.candidates(now).collect();
-        let mut tenants = Vec::new();
-        for (tenant, from) in candidates {
-            if tenants.len() == limit {
-                break;
-            }
-            let jobs = self.due_for(tenant, from, now, limit)?;
-            if let Some(waiting) = index.tenants.get_mut(&tenant) {
-                // With nothing due, every entry is later than now.
-                let later = now.plus(Duration::from_micros(1));
-                waiting.from = jobs.first().map_or(later, |(due, _)| *due);
-            }
-            if !jobs.is_empty() {
-                tenants.push((tenant, jobs.into_iter()));
-            }
-        }
-        if let Some((tenant, _)) = tenants.last() {
-            index.last = *tenant;
-        }
-        drop(index);
-        let mut due = Vec::new();
-        for _ in 0..limit {
-            for (tenant, jobs) in &mut tenants {
-                due.extend(jobs.next().map(|(_, event_id)| (*tenant, event_id)));
-            }
-        }
-        due.truncate(limit);
-        Ok(due)
-    }
-
-    fn due_for(
-        &self, tenant: Uuid, from: Timestamp, now: Timestamp, limit: usize,
-    ) -> Result<Vec<(Timestamp, Uuid)>, StoreError> {
-        let mut options = ReadOptions::default();
-        options.set_iterate_lower_bound(queue_prefix(tenant, from));
-        options.set_iterate_upper_bound(queue_prefix(tenant, now.plus(Duration::from_micros(1))));
-        let entries = self.db.iterator_cf_opt(self.family(JOBS)?, options, IteratorMode::Start);
-        let mut jobs = Vec::new();
-        for entry in entries.take(limit) {
-            let (_, due, event_id) = parse(&entry?.0)?;
-            jobs.push((due, event_id));
-        }
-        Ok(jobs)
+    /// Up to `limit` jobs to claim, one from each tenant in turn. The caller must
+    /// hold the coordinator lock.
+    pub(crate) fn due_jobs(&self, now: Timestamp, policy: &JobPolicy, limit: usize) -> Vec<Due> {
+        self.queue().due(now, latest(now, policy), limit)
     }
 
     /// Counts the unfinished and failed jobs of all tenants.

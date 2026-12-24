@@ -193,5 +193,34 @@ async fn stopping_releases_jobs_that_do_not_finish_in_time() {
     assert!(matches!(released.state, JobState::Pending { .. }));
     assert_eq!((released.attempts, released.error), (0, None));
     assert_eq!(counters.totals().released, 1);
-    assert!(store.may_have_due_job(now()));
+    assert!(store.has_due_job(now(), &JobPolicy::default()));
+}
+
+/// Takes longer than the time between two polls.
+struct Slow;
+
+impl Processor for Slow {
+    const VERSION: u32 = 1;
+
+    async fn process(&self, event: Event) -> Result<Fingerprint, JobError> {
+        sleep(Duration::from_millis(300)).await;
+        Ok(event.request.fingerprint().unwrap())
+    }
+}
+
+#[tokio::test]
+async fn a_backlog_of_slow_jobs_keeps_every_place_busy() {
+    let (_dir, store, caller) = store();
+    for n in 0..10 {
+        capture(&store, &caller, &format!("slow {n}"));
+    }
+    let options = Options { concurrency: 2, ..Options::default() };
+    let started = Instant::now();
+    let worker = Worker::start(Arc::clone(&store), Slow, options).await.unwrap();
+    let empty = || store.queue_stats(now()).unwrap() == QueueStats::default();
+    until(Duration::from_secs(20), "the backlog", empty).await;
+    // Five rounds of 300 ms. Waiting for a poll in each made it 3 s.
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(2_400), "{took:?}");
+    worker.stop().await;
 }

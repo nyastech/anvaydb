@@ -162,12 +162,15 @@ impl<P: Processor> Runner<P> {
 
     /// Stores outcomes and starts up to `claim` new jobs.
     async fn exchange(&mut self, claim: usize) -> Result<(), StoreError> {
+        if claim == 0 && self.finished.is_empty() {
+            return Ok(()); // Every place is taken, and nothing has changed.
+        }
         let store = Arc::clone(&self.store);
         let (finished, policy) = (self.finished.clone(), self.options.policy);
         let request = ExchangeRequest { worker: self.id, finished, claim, policy };
         let patience = if self.busy { BUSY_PATIENCE } else { self.options.poll };
         let done = blocking(move || {
-            if request.finished.is_empty() && !store.may_have_due_job(now()) {
+            if request.finished.is_empty() && !store.has_due_job(now(), &request.policy) {
                 return Ok(Exchange::default());
             }
             store.exchange_shared(&request, patience, now)

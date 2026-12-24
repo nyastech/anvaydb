@@ -196,13 +196,13 @@ class GateTest(unittest.TestCase):
 
     def test_backlog_runs_must_each_support_the_summary(self):
         run = {
-            "backlog": 1000, "steady_requests": 50, "arrivals_during_drain": 9, "events": 1060,
-            "drain_seconds": 5.0, "attempts": 1320, "provider_calls": 1310,
+            "backlog": 1000, "steady_requests": 50, "arrivals_during_drain": 20, "events": 1071,
+            "jobs_lost": 8, "oldest_job_age_seconds": 6.0, "drain_seconds": 5.0, "attempts": 1320, "provider_calls": 1310,
             "capture_p50_ms": 4.0, "capture_p95_ms": 6.0, "capture_p99_ms": 7.0,
             "lag_p50_ms": 100.0, "lag_p95_ms": 200.0, "lag_p99_ms": 300.0,
             "unfinished_jobs": 0, "wrong_results": 0, "max_attempts_per_event": 3,
         }
-        workload = {"runs": 2, "backlog": 1000, "steady_requests": 50, "first_attempt_failure_ratio": 0.2}
+        workload = {"runs": 2, "backlog": 1000, "steady_requests": 50, "arrivals_per_second": 5, "first_attempt_failure_ratio": 0.2}
         summary = {
             "backlog_runs": 2, "backlog_jobs": 1000, "drain_jobs_per_second": 200.0,
             "unfinished_jobs": 0, "wrong_results": 0, "max_attempts_per_event": 3,
@@ -220,12 +220,19 @@ class GateTest(unittest.TestCase):
         self.assertIn("exactly once", check(runs=(0,)))
         self.assertIn("exactly once", check(runs=(0, 0)))
         for change, reason in (
-            ({"steady_requests": 49, "events": 1059}, "whole workload"),
-            ({"events": 1070}, "whole workload"),
+            ({"steady_requests": 49, "events": 1070}, "whole workload"),
+            ({"events": 1080}, "whole workload"),
             ({"drain_seconds": 0}, "unusable"),
             ({"lag_p95_ms": None}, "unusable"),
             ({"capture_p95_ms": 8.0}, "contradictory"),
-            ({"provider_calls": 1060, "attempts": 1060}, "injected"),
+            ({"provider_calls": 1071, "attempts": 1071}, "injected"),
+            ({"max_attempts_per_event": 1}, "injected"),
+            ({"jobs_lost": 0}, "lost no worker"),
+            ({"jobs_lost": None}, "unusable"),
+            ({"arrivals_during_drain": 0, "events": 1051}, "too few arrivals"),
+            ({"oldest_job_age_seconds": None}, "unusable"),
+            ({"unfinished_jobs": -1}, "unusable"),
+            ({"wrong_results": -1}, "unusable"),
             ({"provider_calls": 1330}, "injected"),
             ({"unfinished_jobs": 1}, "unfinished_jobs"),
         ):

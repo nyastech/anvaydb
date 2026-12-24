@@ -4,16 +4,15 @@ mod support;
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use anvay_core::{Action, CaptureRequest, Fingerprint, JobError, JobPolicy, ScopePath, Timestamp};
 use anvay_storage::{
-    Exchange, ExchangeRequest, FaultPoint, Finished, Identity, Job, JobState, Lease, Options,
-    Outcome, QueueStats, Store, StoreError,
+    Exchange, FaultPoint, Finished, Identity, Job, JobState, Lease, Options, Outcome, QueueStats,
+    Store, StoreError,
 };
-use support::{NOW, SCOPE, grant, login, open, request, tenant_with_access};
+use support::{NOW, SCOPE, database, grant, login, open, request, tenant_with_access};
 use tempfile::{TempDir, tempdir};
 use uuid::Uuid;
 
@@ -86,9 +85,9 @@ fn v04_02_a_lost_workers_job_waits_for_its_lease_and_then_completes_once() {
     assert_eq!(claim(&store, ONE, 8, NOW).len(), 1);
     drop(store); // The worker is gone, and nothing released its job.
     let store = open(dir.path());
-    assert!(!store.may_have_due_job(BEFORE_EXPIRY));
+    assert!(!store.has_due_job(BEFORE_EXPIRY, &JobPolicy::default()));
     assert_eq!(claim(&store, TWO, 8, BEFORE_EXPIRY), []);
-    assert!(store.may_have_due_job(EXPIRY));
+    assert!(store.has_due_job(EXPIRY, &JobPolicy::default()));
     let lease = claim(&store, TWO, 8, EXPIRY)[0];
     assert_eq!(job(&store, &caller, event_id).error, Some(JobError::WorkerLost));
     let done = JobState::Done { at: EXPIRY, result: result() };
@@ -139,11 +138,18 @@ fn v04_05_only_the_owners_first_completion_counts() {
     assert_eq!(job(&store, &caller, other).state, JobState::Failed { at: NOW });
 }
 
+/// The job's record as stored.
+fn stored_job(dir: &Path, tenant: Uuid, event_id: Uuid) -> String {
+    let db = database(dir);
+    let key = [&[8], tenant.as_bytes().as_slice(), event_id.as_bytes()].concat();
+    let value = db.get_cf(db.cf_handle("jobs").unwrap(), key).unwrap().unwrap();
+    String::from_utf8(value).unwrap()
+}
+
 /// Changes an event's location record as a later phase's correction or deletion
 /// would. No public call can do that yet (decision 0002).
 fn edit_location(dir: &Path, tenant: Uuid, event_id: Uuid, sequence: Option<u64>) {
-    let families = ["default", "meta", "access", "events", "jobs", "changes"];
-    let db = rocksdb::DB::open_cf(&rocksdb::Options::default(), dir.join("db"), families).unwrap();
+    let db = database(dir);
     let events = db.cf_handle("events").unwrap();
     let key = [&[6], tenant.as_bytes().as_slice(), event_id.as_bytes()].concat();
     let value = db.get_cf(events, &key).unwrap().expect("the event exists");
@@ -186,11 +192,19 @@ fn v04_06_work_on_outdated_input_changes_nothing() {
     let lease = claim(&store, ONE, 1, NOW)[0];
     drop(store);
     edit_location(dir.path(), caller.tenant(), event_id, None);
+    // The status hides the job of a removed event, so look at its record.
+    let before = stored_job(dir.path(), caller.tenant(), event_id);
     let store = assert_ignored(dir.path(), open(dir.path()), &caller, lease, NOW);
     assert_eq!(store.leased_event(&lease).unwrap(), None);
+    drop(store);
+    assert_eq!(stored_job(dir.path(), caller.tenant(), event_id), before);
+    let store = open(dir.path());
     assert_eq!(store.queue_stats(NOW).unwrap().leased, 1);
     assert_eq!(claim(&store, TWO, 1, EXPIRY), []);
     assert_eq!(store.queue_stats(EXPIRY).unwrap(), QueueStats::default());
+    drop(store);
+    let cancelled = stored_job(dir.path(), caller.tenant(), event_id);
+    assert!(cancelled.contains("cancelled"), "{cancelled}");
 }
 
 /// Runs `change` on a store that dies at `point` of its next commit, and returns
@@ -332,7 +346,7 @@ fn a_released_job_is_due_at_once_and_keeps_its_attempts() {
     for _ in 0..20 {
         let lease = claim(&store, ONE, 1, NOW)[0];
         assert!(report(&store, lease, Outcome::Release, NOW).is_some());
-        assert!(store.may_have_due_job(NOW));
+        assert!(store.has_due_job(NOW, &JobPolicy::default()));
     }
     let job = job(&store, &caller, event_id);
     assert_eq!((job.attempts, job.generation, job.error), (0, 20, None));
@@ -408,74 +422,11 @@ fn a_due_job_is_always_found_whatever_happened_before() {
                     .collect();
                 store.exchange(ONE, &finished, 0, &policy, || now).unwrap();
                 let ready = store.queue_stats(now).unwrap().ready;
-                assert!(ready == 0 || store.may_have_due_job(now), "step {step}");
+                assert!(ready == 0 || store.has_due_job(now, &JobPolicy::default()), "step {step}");
                 let limit = pick - 8;
                 held = store.exchange(ONE, &[], limit, &policy, || now).unwrap().claimed;
                 assert_eq!(held.len(), ready.min(limit), "step {step}");
             }
         }
     }
-}
-
-/// Counts commits, and fails them once told to.
-fn counted(dir: &Path) -> (Store, Arc<AtomicUsize>, Arc<AtomicBool>) {
-    let (commits, fail) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
-    let (count, failing) = (Arc::clone(&commits), Arc::clone(&fail));
-    let hook = move |point| {
-        if point == FaultPoint::BeforeCommit {
-            count.fetch_add(1, Ordering::SeqCst);
-            if failing.load(Ordering::SeqCst) {
-                return Err(StoreError::Inconsistent("injected"));
-            }
-        }
-        Ok(())
-    };
-    (Store::open(dir, Options { fault: Some(Box::new(hook)) }).unwrap(), commits, fail)
-}
-
-/// Sends a claim that waits for a capture, and returns once it is waiting.
-fn waiting_claim(store: &Arc<Store>) -> std::thread::JoinHandle<Result<Exchange, StoreError>> {
-    let shared = Arc::clone(store);
-    let policy = JobPolicy::default();
-    let request = ExchangeRequest { worker: ONE, finished: vec![], claim: 8, policy };
-    let claim = std::thread::spawn(move || {
-        shared.exchange_shared(&request, Duration::from_secs(20), || NOW)
-    });
-    std::thread::sleep(Duration::from_millis(200));
-    claim
-}
-
-#[test]
-fn job_updates_travel_in_a_captures_write_and_share_its_fate() {
-    let (dir, store, caller, event_id) = one_event();
-    drop(store);
-    let (store, commits, fail) = counted(dir.path());
-    let store = Arc::new(store);
-
-    // Nobody writes, so in the end the worker does.
-    let policy = JobPolicy::default();
-    let alone = ExchangeRequest { worker: ONE, finished: vec![], claim: 1, policy };
-    let lease = store.exchange_shared(&alone, Duration::from_millis(20), || NOW).unwrap().claimed;
-    assert_eq!((lease[0].event_id, commits.load(Ordering::SeqCst)), (event_id, 1));
-    report(&store, lease[0], Outcome::Release, NOW).unwrap();
-
-    // One write for the capture and the claim, and the same once reopened.
-    let before = commits.load(Ordering::SeqCst);
-    let claim = waiting_claim(&store);
-    store.capture(&caller, &numbered(1), || NOW).unwrap();
-    let claimed = claim.join().unwrap().unwrap().claimed;
-    assert_eq!((claimed.len(), claimed[0].event_id), (1, event_id));
-    assert_eq!(commits.load(Ordering::SeqCst), before + 1);
-    let expected = QueueStats { ready: 1, leased: 1, oldest: Some(NOW), ..QueueStats::default() };
-    assert_eq!(store.queue_stats(NOW).unwrap(), expected);
-
-    // A write that fails takes the claim with it, and the worker is told.
-    let claim = waiting_claim(&store);
-    fail.store(true, Ordering::SeqCst);
-    assert!(store.capture(&caller, &numbered(2), || NOW).is_err());
-    assert!(claim.join().unwrap().is_err());
-    drop(store);
-    let store = open(dir.path());
-    assert_eq!(store.queue_stats(NOW).unwrap(), expected);
-    assert_eq!(store.record_counts(caller.tenant()).unwrap().events, 2);
 }

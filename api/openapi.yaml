@@ -165,7 +165,7 @@ components:
       properties:
         event_id: { type: string, format: uuid }
         status:
-          enum: [captured, processing, retrying, processed, failed, cancelled]
+          enum: [captured, processing, retrying, processed, failed]
           description: A failed job is not tried again unless it is replayed.
         attempts: { type: integer, minimum: 0, description: Since the event was captured or last replayed }
         last_error:

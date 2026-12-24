@@ -33,7 +33,8 @@ fn describe(event_id: Uuid, job: &Job) -> Result<Value, ApiError> {
         JobState::Leased { .. } => ("processing", None),
         JobState::Done { .. } => ("processed", None),
         JobState::Failed { .. } => ("failed", None),
-        JobState::Cancelled => ("cancelled", None),
+        // Its event was removed, so it is as unknown as the event.
+        JobState::Cancelled => return Err(ApiError::not_found()),
     };
     Ok(json!({
         "event_id": event_id,
