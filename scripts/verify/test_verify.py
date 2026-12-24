@@ -158,6 +158,36 @@ class GateTest(unittest.TestCase):
                 broken[3][name] = value
                 self.assertTrue(verify.check_sweep(SWEEP, broken, metrics), (name, value))
 
+    def test_clean_installs_must_each_support_the_summary(self):
+        def install(run, **changes):
+            figures = {"startup_ms": 100.0, "restart_ms": 90.0, "idle_rss_mib": 30.0, "binary_bytes": 9}
+            return {"run": run, "error": None} | figures | changes
+
+        def check(installs, **changes):
+            summary = {
+                "clean_install_failures": 0,
+                "clean_install_runs": 3,
+                "restarts": 3,
+                "startup_ms": 120.0,
+                "idle_rss_mib": 31.0,
+                "binary_bytes": 9,
+            }
+            workload = {"clean_installs": 3}
+            return verify.check_installs(workload, installs, summary | changes)
+
+        installs = [install(0, restart_ms=120.0), install(1, idle_rss_mib=31.0), install(2)]
+        self.assertEqual(check(installs), [])
+        self.assertTrue(check([]))
+        self.assertTrue(check(installs[:2]))
+        self.assertTrue(check([*installs[:2], install(1)]))
+        self.assertTrue(check([*installs[:2], install(2, error="build failed")]))
+        self.assertTrue(check(installs, startup_ms=100.0))
+        self.assertTrue(check(installs, idle_rss_mib=30.0))
+        self.assertTrue(check(installs, restarts=4))
+        for name in ("startup_ms", "restart_ms", "idle_rss_mib", "binary_bytes"):
+            for value in (None, 0, -1, True, "5", float("nan"), float("inf")):
+                self.assertTrue(check([*installs[:2], install(2, **{name: value})]), (name, value))
+
     def test_regressions_against_the_accepted_baseline_block(self):
         def check(changes=None, commit="old"):
             results = [result | {n: result[n] * f for n, f in (changes or {}).items()} for result in self.sweep()]

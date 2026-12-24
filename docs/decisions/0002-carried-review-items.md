@@ -43,3 +43,8 @@ operators to reissue unconfirmed changes before enabling reads.
   two tests for the case. `v03a_11_a_real_write_failure_is_not_acknowledged_and_stops_writes`
   limits the server's file size, so RocksDB's own write fails partway, and then
   checks the reply, the refusal of later writes and the reopened record counts.
+- **Readiness can report success for up to a second after the live log is
+  lost.** Each probe writes and syncs, so its success is reused for one second
+  to keep unauthenticated callers from causing load. Any readiness answer is
+  that old by the time it is used. Safety does not depend on it: every capture
+  and retry checks the live log itself before it is acknowledged.

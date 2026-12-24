@@ -170,6 +170,29 @@ def check_sweep(workload: dict, results: list, metrics: dict) -> list[str]:
     return errors
 
 
+def check_installs(workload: dict, installs: list, metrics: dict) -> list[str]:
+    """Every clean install must be there, have worked and support the summary."""
+    if sorted(install["run"] for install in installs) != list(range(workload["clean_installs"])):
+        return ["raw report does not hold each clean install exactly once"]
+    for install in installs:
+        if install["error"] is not None:
+            return [f"clean install {install['run']} failed"]
+        for name in ("startup_ms", "restart_ms", "idle_rss_mib", "binary_bytes"):
+            value = install[name]
+            if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+                return [f"unusable {name} for clean install {install['run']}"]
+    summary = {
+        "clean_install_failures": 0,
+        "clean_install_runs": len(installs),
+        "restarts": len(installs),
+        "startup_ms": max(max(i["startup_ms"], i["restart_ms"]) for i in installs),
+        "idle_rss_mib": max(i["idle_rss_mib"] for i in installs),
+        "binary_bytes": max(i["binary_bytes"] for i in installs),
+    }
+    wrong = [name for name, value in summary.items() if metrics[name] != value]
+    return [f"{name} does not match the raw report" for name in wrong]
+
+
 def variant_median(results: list, variant: tuple, name: str) -> float:
     return statistics.median(
         result[name]
@@ -273,15 +296,18 @@ def check_raw(
     ref: str, folder: str, names: list[str], workload: dict, metrics: dict, baseline: str | None
 ) -> list[str]:
     """metrics.json must be exactly what the raw reports say."""
-    combined, results = {}, []
+    combined, results, installs = {}, [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if repeated := combined.keys() & report["metrics"].keys():
             return [f"metrics reported more than once: {', '.join(sorted(repeated))}"]
         combined |= report["metrics"]
         results += report.get("results", [])
+        installs += report.get("installs", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
+    if "clean_installs" in workload:
+        return check_installs(workload, installs, metrics)
     if "reference" not in workload:
         return []
     errors = check_sweep(workload, results, metrics)

@@ -72,21 +72,23 @@ def stop(server: subprocess.Popen) -> None:
 
 
 def install_and_restart(
-    run: int, folder: Path, cache: str | None
-) -> tuple[subprocess.Popen, float, int]:
-    """Returns the restarted server, its slower startup time and its binary's size."""
+    run: int, folder: Path, cache: str | None, record: dict
+) -> subprocess.Popen:
+    """Returns the restarted server, and adds both startup times and the size of
+    its binary to the record."""
     binary, data = install(folder / f"clone-{run}", cache), folder / f"data-{run}"
-    server, first = start(binary, data)
+    record["binary_bytes"] = binary.stat().st_size
+    server, record["startup_ms"] = start(binary, data)
     try:
         identity = json.loads((data / "FORMAT").read_text())["store_id"]
         stop(server)
     finally:
         server.kill()
-    server, second = start(binary, data)
+    server, record["restart_ms"] = start(binary, data)
     if json.loads((data / "FORMAT").read_text())["store_id"] != identity:
         server.kill()
         raise ValueError("store identity changed across a restart")
-    return server, max(first, second), binary.stat().st_size
+    return server
 
 
 def rss_mib(server: subprocess.Popen) -> float:
@@ -105,41 +107,42 @@ def main() -> int:
     args.output.mkdir(parents=True, exist_ok=True)
     # Absolute, because Cargo runs in another folder.
     args.output = args.output.resolve()
-    startups, memory, sizes, failures = [], [], [], []
+    installs, failures = [], []
     kind = subprocess.check_output(["stat", "-f", "-c", "%T", args.output], text=True).strip()
     if kind in {"tmpfs", "ramfs"}:
         parser.error("--output must be on a real disk; clones and stores go there too")
     with tempfile.TemporaryDirectory(dir=args.output) as folder:
         for run in range(args.runs):
+            record = {"run": run, "error": None}
+            installs.append(record)
             try:
-                server, startup, size = install_and_restart(
-                    run, Path(folder), args.dependency_cache
-                )
+                server = install_and_restart(run, Path(folder), args.dependency_cache, record)
                 try:
                     # Measured alone, before the next build can disturb it.
                     time.sleep(IDLE_SECONDS)
-                    memory.append(rss_mib(server))
-                    startups.append(startup)
-                    sizes.append(size)
+                    record["idle_rss_mib"] = rss_mib(server)
                     stop(server)
                 finally:
                     server.kill()
                     server.wait()
             except (subprocess.SubprocessError, OSError, ValueError, KeyError) as error:
+                record["error"] = str(error)
                 failures.append(f"run {run}: {error}")
+    worked = [record for record in installs if record["error"] is None]
     metrics = {
         "clean_install_failures": len(failures),
         "clean_install_runs": args.runs,
-        "restarts": len(startups),
+        "restarts": len(worked),
         "reused_compiled_dependencies": int(args.dependency_cache is not None),
     }
-    if startups and memory:
+    if worked:
         metrics |= {
-            "startup_ms": max(startups),
-            "idle_rss_mib": max(memory),
-            "binary_bytes": max(sizes),
+            "startup_ms": max(max(r["startup_ms"], r["restart_ms"]) for r in worked),
+            "idle_rss_mib": max(r["idle_rss_mib"] for r in worked),
+            "binary_bytes": max(r["binary_bytes"] for r in worked),
         }
-    (args.output / "metrics.json").write_text(json.dumps({"metrics": metrics}, indent=2) + "\n")
+    report = {"metrics": metrics, "installs": installs}
+    (args.output / "metrics.json").write_text(json.dumps(report, indent=2) + "\n")
     detail = f"<failure message={quoteattr('; '.join(failures))}/>" if failures else ""
     case = f'<testcase name="v01a_01_clean_installs">{detail}</testcase>'
     (args.output / "tests.xml").write_text(f"<testsuites><testsuite>{case}</testsuite></testsuites>\n")
