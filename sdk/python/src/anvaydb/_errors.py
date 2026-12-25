@@ -47,6 +47,12 @@ class Conflict(ApiError):
         value = self.details.get("existing_event_id")
         return value if isinstance(value, str) else None
 
+    @property
+    def revision(self) -> int | None:
+        """The present revision of the claim, if the conflict is about a fact."""
+        value = self.details.get("revision")
+        return value if isinstance(value, int) else None
+
 
 class Unavailable(ApiError):
     """The server cannot answer now. The same request may work later."""

@@ -71,6 +71,43 @@ class RealServer(unittest.TestCase):
             with self.assertRaises(anvaydb.InvalidRequest):
                 self.client.recall_batch(wrong, "quagga")
 
+    def test_facts(self):
+        def ask(**times):
+            claims = self.client.ask(SCOPE, "sdk campaign", "budget", **times).claims
+            return [version.value for claim in claims for version in claim.versions]
+
+        source = self.capture("sdk-fact", text="the budget was approved").event_id
+        first = self.client.record_fact(
+            SCOPE, "sdk campaign", "budget", 500_000, verified=True, sources=[source],
+            valid_from=datetime(2026, 1, 1, tzinfo=timezone.utc), idempotency_key="sdk-first",
+        )
+        change = {"based_on": first.revision, "valid_from": "2026-02-01T00:00:00Z"}
+        second = self.client.correct_fact(SCOPE, "sdk campaign", "budget", 800_000, **change)
+        self.assertEqual((first.revision, second.revision, second.replayed), (1, 2, False))
+        self.assertEqual(ask(valid_at="2026-02-05T00:00:00Z", known_at=first.recorded_at), [500_000])
+        self.assertEqual(ask(valid_at="2026-02-05T00:00:00Z", known_at=second.recorded_at), [800_000])
+        self.assertEqual(ask(valid_at="2026-01-20T00:00:00Z"), [500_000])
+        with self.assertRaises(anvaydb.Conflict) as caught:
+            self.client.correct_fact(SCOPE, "sdk campaign", "budget", 1, **change)
+        self.assertEqual((caught.exception.code, caught.exception.revision), ("FACT_CHANGED", 2))
+        with self.assertRaises(anvaydb.Conflict) as caught:
+            self.client.record_fact(
+                SCOPE, "sdk campaign", "budget", 1, verified=True, valid_from="2026-03-01T00:00:00Z"
+            )
+        self.assertEqual((caught.exception.code, caught.exception.revision), ("FACT_CONFLICT", 2))
+        old = self.client.ask(SCOPE, "sdk campaign", valid_at="2026-01-20T00:00:00Z").claims[0]
+        self.assertEqual((old.versions[0].sources, old.cardinality), ((source,), "one"))
+        deadline = time.monotonic() + 15
+        while not (facts := self.client.recall(SCOPE, "campaign 800000").facts):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        self.assertEqual((facts[0].version.value, facts[0].revision), (800_000, 2))
+        with self.assertRaises(ValueError):
+            self.client.correct_fact(SCOPE, "sdk campaign", "budget", None, **change)
+        change["based_on"] = 2
+        self.client.withdraw_fact(SCOPE, "sdk campaign", "budget", **change)
+        self.assertEqual(ask(valid_at="2026-02-05T00:00:00Z"), [])
+
     def test_missing_vectors_can_be_told_apart(self):
         for semantic in ("ok", "partial", "unavailable"):
             pack = {"layers": {}, "index": {"up_to_date": True}, "semantic": semantic}

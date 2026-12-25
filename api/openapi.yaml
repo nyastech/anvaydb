@@ -111,6 +111,68 @@ paths:
         "413": { $ref: "#/components/responses/Error" }
         "415": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
+  /v1/facts:
+    post:
+      summary: Record a value of a claim
+      description: >
+        Needs an assert grant for exactly this scope, or a decide grant if the
+        value is verified. Unverified values contradict nothing. A verified one
+        that overlaps another in valid time is refused, unless the claim has many
+        values.
+      parameters:
+        - { $ref: "#/components/parameters/Actor" }
+      requestBody:
+        required: true
+        description: At most 64 KiB.
+        content: { application/json: { schema: { $ref: "#/components/schemas/Record" } } }
+      responses: &changed
+        "201": { description: The change is durable, content: { application/json: { schema: { $ref: "#/components/schemas/Recorded" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Error" }
+        "408": { $ref: "#/components/responses/Error" }
+        "409":
+          description: >
+            FACT_CONFLICT: a verified value exists for this time. FACT_CHANGED:
+            the claim is not at the revision in based_on. Both give the present
+            revision in details. PAYLOAD_MISMATCH or IDEMPOTENCY_KEY_TAKEN: the
+            key was used before.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/facts/correct:
+    post:
+      summary: Replace or withdraw what is known for a span of time
+      description: >
+        Needs a decide grant for exactly this scope. Earlier knowledge is kept and
+        can be asked about with known_at.
+      parameters:
+        - { $ref: "#/components/parameters/Actor" }
+      requestBody:
+        required: true
+        description: At most 64 KiB.
+        content: { application/json: { schema: { $ref: "#/components/schemas/Correct" } } }
+      responses: *changed
+  /v1/facts/ask:
+    post:
+      summary: Ask what held at one moment, as known at another
+      description: Needs a recall grant for exactly this scope.
+      parameters:
+        - { $ref: "#/components/parameters/Actor" }
+      requestBody:
+        required: true
+        description: At most 64 KiB.
+        content: { application/json: { schema: { $ref: "#/components/schemas/Ask" } } }
+      responses:
+        "200": { description: Claims with a value for these times, content: { application/json: { schema: { $ref: "#/components/schemas/Answer" } } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Error" }
+        "408": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/events/{event_id}:
     get:
       summary: Read one event
@@ -308,7 +370,7 @@ components:
       additionalProperties: false
       required: [scopes, query]
       properties:
-        scopes: { type: array, minItems: 1, maxItems: 7, uniqueItems: true, description: Times the events limit at most 100, items: { $ref: "#/components/schemas/Scope" } }
+        scopes: { type: array, minItems: 1, maxItems: 7, uniqueItems: true, description: Times the events or facts limit at most 100, items: { $ref: "#/components/schemas/Scope" } }
         query: { type: string, minLength: 1, description: At most 16 KiB in UTF-8 }
         include:
           description: All layers if left out
@@ -340,18 +402,18 @@ components:
             words counted this time. Off: there is no embedding provider.
         layers:
           type: object
-          description: Only the requested layers. All but events are empty in this version.
+          description: Only the requested layers. All but events and facts are empty in this version.
           properties:
             events: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/Found" } }
             episodes: { type: array, maxItems: 0 }
-            facts: { type: array, maxItems: 0 }
+            facts: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/FoundFact" } }
             beliefs: { type: array, maxItems: 0 }
             understanding: { type: array, maxItems: 0 }
         index:
           type: object
           required: [up_to_date]
           properties:
-            up_to_date: { type: boolean, description: False if the scope has events that the search could not see yet }
+            up_to_date: { type: boolean, description: False if the scope has events or facts that the search could not see yet }
     PackBatch:
       type: object
       required: [results]
@@ -385,3 +447,113 @@ components:
         modality: { $ref: "#/components/schemas/Modality" }
         context: { $ref: "#/components/schemas/Context" }
         recorded_at: { type: string, format: date-time }
+    FactName: { type: string, minLength: 1, description: "At most 256 bytes in UTF-8, without outer spaces or control characters" }
+    Qualifiers: { type: object, maxProperties: 8, additionalProperties: { $ref: "#/components/schemas/FactName" }, description: Part of what the claim is about }
+    FactValue: { type: [string, number, boolean], description: A text of at most 4096 bytes in UTF-8, or an exactly storable number }
+    Period:
+      type: object
+      additionalProperties: false
+      required: [from]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: string, format: date-time, description: Not part of the period. Without it, until further notice }
+    Record:
+      type: object
+      additionalProperties: false
+      required: [scope, subject, predicate, value, valid]
+      properties:
+        scope: { $ref: "#/components/schemas/Scope" }
+        subject: { $ref: "#/components/schemas/FactName" }
+        predicate: { $ref: "#/components/schemas/FactName" }
+        qualifiers: { $ref: "#/components/schemas/Qualifiers" }
+        value: { $ref: "#/components/schemas/FactValue" }
+        valid: { $ref: "#/components/schemas/Period" }
+        verified: { type: boolean, default: false }
+        cardinality: { enum: [one, many], default: one, description: How many verified values the claim can have at a time. Fixed once it exists }
+        sources: { type: array, maxItems: 16, items: { type: string, format: uuid }, description: Events of this scope that the caller may look up }
+        reason: { type: string, minLength: 1, description: At most 1024 bytes in UTF-8 }
+        idempotency_key: { type: string, minLength: 1, description: At most 256 bytes in UTF-8 }
+    Correct:
+      type: object
+      additionalProperties: false
+      required: [scope, subject, predicate, value, valid, based_on]
+      properties:
+        scope: { $ref: "#/components/schemas/Scope" }
+        subject: { $ref: "#/components/schemas/FactName" }
+        predicate: { $ref: "#/components/schemas/FactName" }
+        qualifiers: { $ref: "#/components/schemas/Qualifiers" }
+        value: { oneOf: [{ $ref: "#/components/schemas/FactValue" }, { type: "null" }], description: Null withdraws the claim for this time }
+        valid: { $ref: "#/components/schemas/Period" }
+        based_on: { type: integer, minimum: 0, description: The revision that the caller saw }
+        replaces: { $ref: "#/components/schemas/FactValue" }
+        sources: { type: array, maxItems: 16, items: { type: string, format: uuid } }
+        reason: { type: string, minLength: 1 }
+        idempotency_key: { type: string, minLength: 1 }
+    Recorded:
+      type: object
+      required: [claim_id, revision, recorded_at, replayed]
+      properties:
+        claim_id: { type: string, format: uuid }
+        revision: { type: integer, minimum: 1 }
+        recorded_at: { type: string, format: date-time, description: From when on the change is known }
+        replayed: { type: boolean }
+    Ask:
+      type: object
+      additionalProperties: false
+      required: [scope, subject]
+      properties:
+        scope: { $ref: "#/components/schemas/Scope" }
+        subject: { $ref: "#/components/schemas/FactName" }
+        predicate: { $ref: "#/components/schemas/FactName" }
+        qualifiers: { $ref: "#/components/schemas/Qualifiers" }
+        valid_at: { type: string, format: date-time, description: Now if left out }
+        known_at: { type: string, format: date-time, description: All that is known if left out }
+        limit: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    Interval:
+      type: object
+      required: [from, to]
+      properties:
+        from: { type: string, format: date-time }
+        to: { type: [string, "null"], format: date-time }
+    Version:
+      type: object
+      required: [value, verified, valid, recorded, actor, sources, reason]
+      properties:
+        value: { $ref: "#/components/schemas/FactValue" }
+        verified: { type: boolean }
+        valid: { $ref: "#/components/schemas/Interval" }
+        recorded: { $ref: "#/components/schemas/Interval" }
+        actor: { type: string }
+        sources: { type: array, items: { type: string, format: uuid } }
+        reason: { type: [string, "null"] }
+    Answer:
+      type: object
+      required: [claims, more]
+      properties:
+        more: { type: boolean, description: Further claims were left out }
+        claims:
+          type: array
+          items:
+            type: object
+            required: [claim_id, subject, predicate, qualifiers, cardinality, revision, versions]
+            properties:
+              claim_id: { type: string, format: uuid }
+              subject: { type: string }
+              predicate: { type: string }
+              qualifiers: { $ref: "#/components/schemas/Qualifiers" }
+              cardinality: { enum: [one, many] }
+              revision: { type: integer, description: "The present one, also when asking about the past" }
+              versions: { type: array, items: { $ref: "#/components/schemas/Version" } }
+    FoundFact:
+      allOf:
+        - { $ref: "#/components/schemas/Version" }
+        - type: object
+          required: [id, text, subject, predicate, qualifiers, revision, context]
+          properties:
+            id: { type: string, format: uuid, description: The claim }
+            text: { type: string, description: "The fact in one line. It counts towards max_text_bytes and is never cut" }
+            subject: { type: string }
+            predicate: { type: string }
+            qualifiers: { $ref: "#/components/schemas/Qualifiers" }
+            revision: { type: integer }
+            context: { type: object, required: [observed_at], properties: { observed_at: { type: string, format: date-time } } }
