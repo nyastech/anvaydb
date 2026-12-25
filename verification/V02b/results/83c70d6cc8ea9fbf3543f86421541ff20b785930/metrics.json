@@ -1,0 +1,7 @@
+{
+  "metrics": {
+    "batch_check_p95_ms": 0.366668,
+    "batches": 10000,
+    "policy_mismatches": 0
+  }
+}
