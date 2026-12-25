@@ -19,7 +19,7 @@ accepted evidence for its own inputs, and only with steps for the new phase.
 - `metrics.json`: `{"metrics": {name: number}}`, covering every `[[gate]]` in
   `workload.toml`.
 - `raw-*.json`: each complete measurement report, including every run and variant,
-  or every policy decision. The gate recomputes the metrics from it.
+  or every policy decision and frozen query. The gate recomputes the metrics from it.
 - `review.md`: the review record, with a `Decision: PASS` line.
 - `manifest.json`: tested commit, input digest, decision, whether performance
   was measured on an `isolated` runner, and a SHA-256 for every other file.
