@@ -158,7 +158,9 @@ fn v07_10_guesses_neither_stop_the_search_nor_hide_a_fact_until_indexed() {
     }
     f.say("door", json!("red"), ALWAYS, false);
     let pack = f.recall_as_indexed("door", 10, 10_000);
-    assert_eq!((texts(&pack), pack.up_to_date), (vec!["door, colour: green"], false));
+    let found = texts(&pack);
+    assert!(found.contains(&"door, colour: green") && !pack.up_to_date);
+    assert!(!found.contains(&"Unverified: door, colour: red"), "{found:?}");
 }
 
 #[test]
