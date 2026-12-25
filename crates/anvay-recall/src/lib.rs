@@ -1,6 +1,7 @@
 //! Finds the events of one scope that match a query, for callers who may see
 //! them. See `docs/decisions/0007-text-search.md`.
 
+mod facts;
 mod merge;
 
 use std::sync::Arc;
@@ -10,6 +11,8 @@ use anvay_index::{TextIndex, Unavailable};
 use anvay_storage::{Event, Identity, Store, StoreError, UnitVector, VectorSet};
 use thiserror::Error;
 use uuid::Uuid;
+
+pub use self::facts::FoundFact;
 
 /// Candidates fetched beyond the limit, in case some have changed since.
 const SPARE: usize = 20;
@@ -42,6 +45,8 @@ pub struct Question<'a> {
     pub meaning: Meaning<'a>,
     /// The most events to return.
     pub limit: usize,
+    /// The most facts to return.
+    pub facts: usize,
 }
 
 /// How far the search by meaning went.
@@ -84,6 +89,8 @@ pub struct Found {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pack {
     pub events: Vec<Found>,
+    /// One for each value that is valid and known now.
+    pub facts: Vec<FoundFact>,
     /// False if the scope has events that the search could not see yet.
     pub up_to_date: bool,
     pub semantic: Semantic,
@@ -123,7 +130,7 @@ impl Recall {
         clock: impl FnOnce() -> Timestamp,
     ) -> Result<Candidates, RecallError> {
         self.store.check_access(identity, scope, Action::Recall, clock)?;
-        let Question { text, meaning, limit } = *question;
+        let Question { text, meaning, limit, .. } = *question;
         let semantic = match meaning {
             Meaning::Off => Semantic::Off,
             Meaning::Unavailable => Semantic::Unavailable,
@@ -203,7 +210,15 @@ impl Recall {
         for (scope, allowed) in scopes {
             let pack = if allowed {
                 let found = self.search(identity, &scope, question, &clock);
-                permitted(found.and_then(|found| self.deliver(identity, found, share, &clock)))?
+                permitted(found.and_then(|found| {
+                    // First, as they are short and never cut.
+                    let facts = self.facts(identity, &scope, question, share / 2, &clock)?;
+                    let left = share - facts.bytes;
+                    let mut pack = self.deliver(identity, found, left, &clock)?;
+                    pack.up_to_date &= facts.up_to_date;
+                    pack.facts = facts.found;
+                    Ok(pack)
+                }))?
             } else {
                 None
             };
@@ -237,7 +252,7 @@ impl Recall {
             })?;
             up_to_date &= unchanged;
         }
-        Ok(Pack { events, up_to_date, semantic })
+        Ok(Pack { events, facts: Vec::new(), up_to_date, semantic })
     }
 }
 

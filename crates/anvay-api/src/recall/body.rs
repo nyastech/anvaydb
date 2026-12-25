@@ -13,7 +13,7 @@ const MAX_LAYER_LIMIT: usize = 50;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 /// An agent and six peers.
 const MAX_SCOPES: usize = 7;
-/// Over all scopes of a batch.
+/// Over all scopes of a batch, and the same for facts.
 const MAX_BATCH_EVENTS: usize = 100;
 
 const fn default_limit() -> usize {
@@ -46,7 +46,7 @@ pub struct LayerLimits {
     #[serde(default = "default_limit")]
     episodes: usize,
     #[serde(default = "default_limit")]
-    facts: usize,
+    pub facts: usize,
     #[serde(default = "default_limit")]
     beliefs: usize,
     #[serde(default = "default_limit")]
@@ -140,6 +140,12 @@ impl Ask {
         Ok(self)
     }
 
+    /// How many facts each scope may return.
+    pub fn facts(&self) -> usize {
+        let wanted = self.include.contains(&Layer::Facts);
+        if wanted { self.budgets.per_layer_limits.0.facts } else { 0 }
+    }
+
     /// How many events each scope may return.
     pub fn events(&self) -> usize {
         let wanted = self.include.contains(&Layer::Events);
@@ -162,9 +168,9 @@ pub fn parse_batch(bytes: &[u8]) -> Result<(Vec<ScopePath>, Ask), ApiError> {
     if different.len() < scopes.len() {
         return Err(ApiError::invalid("a batch may name each scope once"));
     }
-    if scopes.len() * ask.events() > MAX_BATCH_EVENTS {
+    if scopes.len() * ask.events().max(ask.facts()) > MAX_BATCH_EVENTS {
         return Err(ApiError::invalid(format!(
-            "scopes times the events limit may be at most {MAX_BATCH_EVENTS}"
+            "scopes times the events or facts limit may be at most {MAX_BATCH_EVENTS}"
         )));
     }
     Ok((scopes, ask))

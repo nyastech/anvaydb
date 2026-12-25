@@ -1,24 +1,25 @@
 //! Facts, their corrections, and questions about them. See
 //! `docs/decisions/0009-facts-and-time.md`.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod read;
 
 use anvay_core::{
     Action, Basis, Cardinality, Claim, Correction, Fingerprint, InvalidInput, Outcome, Principal,
     ScopePath, Span, Timestamp, Version, check_value, conflicts, correct,
 };
-use rocksdb::{Direction, IteratorMode, Snapshot, WriteBatch};
+use rocksdb::WriteBatch;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
+pub use self::read::{Answer, ClaimState, ClaimText, Question};
 use crate::changes::sequence_key;
 use crate::keys::{KNOWLEDGE, Key, Kind};
-use crate::records::{Change as LogEntry, decode};
+use crate::records::Change as LogEntry;
 use crate::{Identity, Store, StoreError};
 
 /// Versions of one claim that can be known at once. Every change reads them all.
-const MAX_KNOWN: usize = 1_000;
+const MAX_KNOWN: usize = 200;
 const MAX_KEY_BYTES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -56,48 +57,6 @@ pub struct Recorded {
     /// True when an earlier identical request already made the change.
     #[serde(skip)]
     pub replayed: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct Question {
-    pub subject: String,
-    pub predicate: Option<String>,
-    /// Those given must match. Others may exist.
-    pub qualifiers: BTreeMap<String, String>,
-    /// Now, unless given.
-    pub valid_at: Option<Timestamp>,
-    /// All that is known, unless given.
-    pub known_at: Option<Timestamp>,
-    /// The most claims to return.
-    pub limit: usize,
-}
-
-/// A claim, and those of its versions that answer the question.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaimState {
-    pub claim_id: Uuid,
-    pub claim: Claim,
-    pub cardinality: Cardinality,
-    /// The present one, also when asking about the past.
-    pub revision: u64,
-    pub versions: Vec<Version>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Answer {
-    pub claims: Vec<ClaimState>,
-    /// The limit left out further claims.
-    pub more: bool,
-}
-
-/// A claim as the search index sees it. It checks no access.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaimText {
-    pub scope: ScopePath,
-    /// The number of its latest entry in the change log.
-    pub sequence: u64,
-    pub recorded_at: Timestamp,
-    pub text: String,
 }
 
 /// The present state of a claim, besides its versions.
@@ -343,120 +302,5 @@ impl Store {
         self.put(batch, KNOWLEDGE, &place_key(space.tenant, claim_id), &place)?;
         self.put(batch, KNOWLEDGE, &space.key(Kind::NewestFactInScope).into_bytes(), sequence)?;
         self.log_change(batch, space.tenant, *sequence, LogEntry::Claim { claim_id })
-    }
-
-    /// A claim as it is now, for the server's own indexing: its names and every
-    /// value known now. It checks no access, so nothing from it may reach a caller.
-    ///
-    /// # Errors
-    /// Fails if a record cannot be read.
-    pub fn claim_to_index(
-        &self, tenant: Uuid, claim_id: Uuid,
-    ) -> Result<Option<ClaimText>, StoreError> {
-        // One view, so that the text is of the revision it is stored under.
-        let view = self.snapshot();
-        let place = self.get_at::<Place>(&view, KNOWLEDGE, &place_key(tenant, claim_id))?;
-        let Some(Place { scope, subject }) = place else { return Ok(None) };
-        let space = Space { tenant, scope: &scope };
-        let head = self.get_at::<Head>(&view, KNOWLEDGE, &space.head(&subject, claim_id))?;
-        let Head { claim, sequence, recorded_at, .. } = head.ok_or(StoreError::Corrupt)?;
-        let mut values = BTreeSet::new();
-        let prefix = space.versions(Kind::Known, claim_id).into_bytes();
-        let mode = IteratorMode::From(&prefix, Direction::Forward);
-        for entry in view.iterator_cf(self.family(KNOWLEDGE)?, mode) {
-            let (key, value) = entry?;
-            if !key.starts_with(&prefix) {
-                break;
-            }
-            let version: Version = decode(&value)?;
-            values.insert(match version.value {
-                Value::String(text) => text,
-                other => other.to_string(),
-            });
-        }
-        if values.is_empty() {
-            return Ok(None);
-        }
-        let Claim { subject, predicate, qualifiers } = claim;
-        let named = qualifiers.into_iter().flat_map(<[String; 2]>::from);
-        let parts: Vec<_> = [subject, predicate].into_iter().chain(named).chain(values).collect();
-        let text = parts.join("\n");
-        Ok(Some(ClaimText { scope, sequence, recorded_at, text }))
-    }
-
-    /// The versions that held at one moment, as known at another. Access and all
-    /// records are read from one view.
-    ///
-    /// # Errors
-    /// Returns [`StoreError::Denied`] unless the caller may recall the scope.
-    pub fn ask(
-        &self, identity: &Identity, scope: &ScopePath, question: &Question,
-        clock: impl Fn() -> Timestamp,
-    ) -> Result<Answer, StoreError> {
-        let view = self.snapshot();
-        self.check_access_at(&view, identity, scope, Action::Recall, &clock)?;
-        let space = Space { tenant: identity.tenant(), scope };
-        let valid_at = question.valid_at.unwrap_or_else(clock);
-        let prefix = space.claims(&question.subject).into_bytes();
-        let start = IteratorMode::From(&prefix, Direction::Forward);
-        let mut answer = Answer { claims: Vec::new(), more: false };
-        for entry in view.iterator_cf(self.family(KNOWLEDGE)?, start) {
-            let (key, value) = entry?;
-            let Some(claim_id) = key.strip_prefix(prefix.as_slice()) else { break };
-            let claim_id = Uuid::from_slice(claim_id).map_err(|_| StoreError::Corrupt)?;
-            let head: Head = decode(&value)?;
-            if !question.matches(&head.claim) {
-                continue;
-            }
-            let versions = self.versions_at(&view, space, claim_id, valid_at, question.known_at)?;
-            if versions.is_empty() {
-                continue;
-            }
-            if answer.claims.len() == question.limit {
-                answer.more = true;
-                break;
-            }
-            let Head { claim, cardinality, revision, .. } = head;
-            answer.claims.push(ClaimState { claim_id, claim, cardinality, revision, versions });
-        }
-        Ok(answer)
-    }
-
-    fn versions_at(
-        &self, view: &Snapshot<'_>, space: Space<'_>, claim_id: Uuid, valid_at: Timestamp,
-        known_at: Option<Timestamp>,
-    ) -> Result<Vec<Version>, StoreError> {
-        let mut found = Vec::new();
-        let mut collect = |prefix: Vec<u8>, start: &[u8]| {
-            let mode = IteratorMode::From(start, Direction::Forward);
-            for entry in view.iterator_cf(self.family(KNOWLEDGE)?, mode) {
-                let (key, value) = entry?;
-                if !key.starts_with(&prefix) {
-                    break;
-                }
-                let version: Version = decode(&value)?;
-                let known = known_at.is_none_or(|moment| version.recorded.contains(moment));
-                if known && version.valid.contains(valid_at) {
-                    found.push(version);
-                }
-            }
-            Ok::<_, StoreError>(())
-        };
-        let known = space.versions(Kind::Known, claim_id).into_bytes();
-        collect(known.clone(), &known)?;
-        if let Some(moment) = known_at {
-            // Those closed at that moment or before were not known then.
-            let after = ordered(moment).saturating_add(1);
-            let closed = || space.versions(Kind::Closed, claim_id);
-            collect(closed().into_bytes(), &closed().number(after).into_bytes())?;
-        }
-        Ok(found)
-    }
-}
-
-impl Question {
-    fn matches(&self, claim: &Claim) -> bool {
-        self.predicate.as_ref().is_none_or(|predicate| *predicate == claim.predicate)
-            && self.qualifiers.iter().all(|(name, value)| claim.qualifiers.get(name) == Some(value))
     }
 }

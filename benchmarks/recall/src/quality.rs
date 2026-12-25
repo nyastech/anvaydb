@@ -106,7 +106,7 @@ impl Fixture {
     fn ask(&self, query: &Query, meaning: Meaning<'_>) -> Result<Vec<usize>> {
         let caller = data::caller(&self.callers, query.workspace)?;
         let scope = ScopePath::parse(&data::scope(query.workspace))?;
-        let question = Question { text: &query.text, meaning, limit: TOP };
+        let question = Question { text: &query.text, meaning, limit: TOP, facts: 0 };
         let candidates = self.recall.search(caller, &scope, &question, || NOW)?;
         let pack = self.recall.deliver(caller, candidates, 0, || NOW)?;
         let number = |id| Ok(*self.numbers.get(id).ok_or("an unknown event was found")?);

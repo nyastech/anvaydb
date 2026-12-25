@@ -150,6 +150,7 @@ dependencies = [
  "anvay-core",
  "anvay-index",
  "anvay-storage",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tracing",

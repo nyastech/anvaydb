@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+serde_json.workspace = true
 anvay-core.workspace = true
 anvay-index.workspace = true
 anvay-storage.workspace = true
