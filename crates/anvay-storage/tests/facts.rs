@@ -90,6 +90,68 @@ fn send(store: &Store, caller: &Identity, fact: &FactRequest, now: i64) -> u64 {
 }
 
 #[test]
+fn v07_05_a_late_value_answers_for_its_own_span_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = decider(&store, "t");
+    send(&store, &caller, &record(json!("a"), span(100, 200)), 1_000);
+    send(&store, &caller, &record(json!("b"), span(300, 400)), 1_001);
+    send(&store, &caller, &record(json!("between"), span(220, 250)), 2_000);
+    send(&store, &caller, &correct(Some(json!("before")), span(-50, 10), 3), 2_001);
+    let edges = [-51, -50, 9, 10, 100, 199, 200, 219, 220, 249, 250, 300, 399, 400];
+    let told = |known| edges.map(|valid| values(&store, &caller, valid, known));
+    let expected = |late: bool| {
+        edges.map(|valid| match valid {
+            -50..10 if late => vec![json!("before")],
+            100..200 => vec![json!("a")],
+            220..250 if late => vec![json!("between")],
+            300..400 => vec![json!("b")],
+            _ => vec![],
+        })
+    };
+    assert_eq!(told(Some(1_999)), expected(false));
+    assert_eq!(told(None), expected(true));
+}
+
+#[test]
+fn v07_09_many_values_overlap_and_one_can_be_corrected() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = decider(&store, "t");
+    let member = |name: &str, valid| {
+        let (value, cardinality) = (json!(name), Cardinality::Many);
+        fact(FactChange::Record { value, valid, verified: true, cardinality })
+    };
+    let swap = |old: &str, new: Option<&str>, valid, based_on| {
+        let (value, replaces) = (new.map(|new| json!(new)), Some(json!(old)));
+        fact(FactChange::Correct { correction: Correction { value, valid, replaces }, based_on })
+    };
+    for name in ["ada", "ben", "cy"] {
+        send(&store, &caller, &member(name, span(10, 100)), 1);
+    }
+    let twice = store.change_fact(&caller, &member("ben", span(90, 200)), || at(2));
+    assert!(matches!(twice, Err(StoreError::FactConflict { revision: 3 })));
+    let refused = |fact: &FactRequest| {
+        assert!(matches!(store.change_fact(&caller, fact, || at(2)), Err(StoreError::Invalid(_))));
+    };
+    refused(&record(json!("dee"), ALWAYS));
+    refused(&correct(Some(json!("dee")), ALWAYS, 3));
+    refused(&swap("nobody", Some("dee"), ALWAYS, 3));
+    refused(&swap("ben", None, span(100, 200), 3));
+    // The new value is already there for a part of the time.
+    send(&store, &caller, &swap("ben", Some("cy"), span(50, 120), 3), 3);
+    let team = |valid| {
+        let mut names = values(&store, &caller, valid, None);
+        names.sort_by_key(ToString::to_string);
+        names
+    };
+    assert_eq!(team(49), ["ada", "ben", "cy"]);
+    assert_eq!(team(50), ["ada", "cy"]);
+    assert_eq!(team(100), ["cy"]);
+    assert_eq!(team(120), Vec::<Value>::new());
+}
+
+#[test]
 fn v07_06_of_simultaneous_corrections_exactly_one_succeeds() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());

@@ -5,6 +5,7 @@ On February 10 it is corrected to ₹8 lakh from February 1.
 
 | Case | Action | Required outcome |
 |---|---|---|
+| V07-00 | Make 10,000 seeded changes and ask at both sides of every edge | Every decision and answer equals the oracle's |
 | V07-01 | Ask for February 5, known on February 6 | ₹5 lakh |
 | V07-02 | Ask for February 5, known on February 11 | ₹8 lakh |
 | V07-03 | Ask for January 20, known on February 11 | ₹5 lakh |

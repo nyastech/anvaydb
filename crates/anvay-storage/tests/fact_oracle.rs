@@ -5,6 +5,7 @@
 mod support;
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use anvay_core::{Action, Cardinality, Claim, Correction, ScopePath, Span, Timestamp};
 use anvay_storage::{FactChange, FactRequest, Identity, Question, Store, StoreError};
@@ -154,25 +155,31 @@ fn answers(store: &Store, caller: &Identity, index: usize, valid: i64, known: i6
 }
 
 /// Both sides of every edge that the step made or could have made.
-fn check(store: &Store, caller: &Identity, index: usize, oracle: &Oracle, step: &Step) -> usize {
+fn check(
+    store: &Store, caller: &Identity, index: usize, oracle: &Oracle, step: &Step,
+) -> (usize, usize) {
     let many = index % 4 == 3;
     let known = oracle.steps.last().map_or(0, |(known, _)| *known);
     let earlier = oracle.steps.get(oracle.steps.len() / 2).map_or(0, |(known, _)| *known);
-    let mut mismatches = 0;
+    let (mut asked, mut wrong) = (0, 0);
     for edge in [Some(step.start), step.end].into_iter().flatten() {
         for valid in [edge - 1, edge] {
             for known in [known - 1, known, known + 1, earlier - 1, earlier] {
                 let expected: Vec<_> = oracle.values(many, valid, known).into_iter().collect();
-                mismatches += usize::from(answers(store, caller, index, valid, known) != expected);
+                asked += 1;
+                wrong += usize::from(answers(store, caller, index, valid, known) != expected);
             }
         }
     }
-    mismatches
+    (asked, wrong)
 }
 
-/// Makes changes in a store of its own. Returns how many were refused, and how
-/// many answers or decisions were wrong.
-fn run(share: u64) -> (usize, usize) {
+/// A change: whether the oracle and the store accepted it, and how many questions
+/// were asked after it and answered wrongly.
+type Change = (bool, bool, usize, usize);
+
+/// Makes changes in a store of its own.
+fn run(share: u64) -> Vec<Change> {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let tenant = tenant_with_access(&store, "t");
@@ -182,7 +189,7 @@ fn run(share: u64) -> (usize, usize) {
     let caller = login(&store, "t");
     let mut random = Random(SEED + share);
     let mut oracles: Vec<Oracle> = (0..CLAIMS).map(|_| Oracle::default()).collect();
-    let (mut mismatches, mut refused, mut clock) = (0, 0, 1_000);
+    let (mut changes, mut clock) = (Vec::new(), 1_000);
     for _ in 0..CHANGES / SHARES {
         let index = usize::try_from(random.below(CLAIMS)).unwrap();
         let many = index % 4 == 3;
@@ -193,38 +200,53 @@ fn run(share: u64) -> (usize, usize) {
         let based_on = u64::try_from(oracle.steps.len()).unwrap();
         let sent = request(index, many, &step, based_on);
         let result = store.change_fact(&caller, &sent, || Timestamp::from_micros(clock));
-        mismatches += usize::from(result.is_ok() != oracle.accepts(many, &step));
+        let (expected, accepted) = (oracle.accepts(many, &step), result.is_ok());
+        let mut mistimed = 0;
         match result {
             Ok(recorded) => {
                 let last = oracle.steps.last().map_or(i64::MIN, |(known, _)| *known);
                 let expected = clock.max(last.saturating_add(1));
-                mismatches += usize::from(recorded.recorded_at.as_micros() != expected);
+                mistimed = usize::from(recorded.recorded_at.as_micros() != expected);
                 oracle.steps.push((expected, step.clone()));
             }
             Err(
                 StoreError::FactConflict { .. }
                 | StoreError::FactChanged { .. }
                 | StoreError::Invalid(_),
-            ) => refused += 1,
+            ) => {}
             Err(error) => panic!("{error}"),
         }
-        mismatches += check(&store, &caller, index, &oracles[index], &step);
+        let (asked, wrong) = check(&store, &caller, index, &oracles[index], &step);
+        changes.push((expected, accepted, asked, wrong + mistimed));
     }
-    (refused, mismatches)
+    changes
+}
+
+/// Read by the merge gate as evidence.
+fn write_metrics(changes: &[Change]) -> usize {
+    let wrong = |(expected, accepted, _, wrong): &Change| usize::from(expected != accepted) + wrong;
+    let mismatches = changes.iter().map(wrong).sum();
+    let report = json!({
+        "metrics": { "oracle_changes": changes.len(), "oracle_mismatches": mismatches },
+        "oracle": changes,
+    });
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("v07-metrics.json");
+    std::fs::write(path, report.to_string()).unwrap();
+    mismatches
 }
 
 #[test]
-fn v07_10000_changes_match_an_oracle_without_intervals() {
+fn v07_00_ten_thousand_changes_match_an_oracle_without_intervals() {
     // Claims do not affect each other, so the shares can run side by side.
-    let totals = std::thread::scope(|threads| {
+    let changes: Vec<Change> = std::thread::scope(|threads| {
         // All must have started before the first is waited for.
         #[allow(clippy::needless_collect)]
         let runs: Vec<_> =
             (0..SHARES as u64).map(|share| threads.spawn(move || run(share))).collect();
-        runs.into_iter().map(|run| run.join().unwrap()).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+        runs.into_iter().flat_map(|run| run.join().unwrap()).collect()
     });
-    let (refused, mismatches) = totals;
-    assert_eq!(mismatches, 0);
+    assert_eq!((write_metrics(&changes), changes.len()), (0, CHANGES));
     // Or the test would say little.
-    assert!((1_000..9_000).contains(&refused), "{refused}");
+    let refused = changes.iter().filter(|change| !change.0).count();
+    assert!((CHANGES / 10..CHANGES * 9 / 10).contains(&refused), "{refused}");
 }

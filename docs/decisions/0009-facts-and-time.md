@@ -13,6 +13,8 @@ Status: accepted for phase 5.
 ## Two times
 - **Valid time** says when a value held in the world. The caller gives it.
 - **Recorded time** says when this store knew it. Only the server sets it.
+- Without a known time, a question uses all that is stored, even if the clock was
+  set back since.
 - Both are half-open intervals in UTC. An open end means "until further notice".
 - Recorded time rises with every change of a claim, even if the clock is set back.
   A change is then recorded one microsecond after the one before it.
@@ -26,6 +28,7 @@ Status: accepted for phase 5.
 - A correction without a value withdraws the claim for that span.
 - Recording a different value over an existing one is refused with a conflict.
   Replacing it takes a correction, so that it cannot happen by accident.
+- The new value holds for the whole span, also where nothing was known before.
 - A correction names the revision of the claim it was based on. If the claim has
   changed since, it is refused. Of two simultaneous corrections one succeeds, and
   the other caller sees the new state and decides again.
@@ -34,6 +37,8 @@ Status: accepted for phase 5.
 ## One value or many
 - By default a claim has at most one verified value at any moment. A claim can be
   created as having many, such as the members of a team. That is then fixed.
+- A claim can have at most 200 versions that are known at once, since each change
+  reads them all. Closed versions have no limit.
 - With many values, each has its own intervals. A correction names the value that
   it replaces.
 - **Unverified** statements are kept apart. They compete with nothing, close
@@ -50,6 +55,9 @@ Status: accepted for phase 5.
   counts as part of a separate space, so events rank exactly as before.
 - Recall returns facts that are valid and known now in the `facts` layer. The
   store decides that, not the index. Facts get no vectors in this phase.
+- Facts may use up to half of a recall's text budget, and come before events in
+  it. They are never cut, since a part of a value would be another value. One that
+  does not fit is left out.
 
 ## Storage
 - Facts are in a new column family, `knowledge`. Opening a store with this version

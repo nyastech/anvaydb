@@ -565,6 +565,38 @@ def check_hybrid(workload: dict, runs: list, quality: dict, frozen: list, metric
     })
 
 
+def check_facts(workload: dict, runs: list, changes: list, metrics: dict) -> list[str]:
+    """Each change holds whether the oracle and the store accepted it, and how
+    many questions were asked after it and answered wrongly."""
+    counts = ("run", "claims", "most_versions", "questions", "corrections", "errors", "unauthorized", "peak_rss_kib")
+    if problem := problem_in_runs(runs, counts, ("question", "correction")):
+        return [problem]
+    if sorted(run["run"] for run in runs) != list(range(workload["runs"])):
+        return ["raw report does not hold each run exactly once"]
+    for run in runs:
+        rate = workload["corrections_per_second"] / workload["questions_per_second"]
+        if any(run[name] < workload[name] for name in ("claims", "most_versions")) or not run["peak_rss_kib"]:
+            return [f"run {run['run']} did not measure the workload"]
+        if run["corrections"] < rate * run["questions"]:
+            return [f"run {run['run']} did not measure the workload"]
+    for wanted, given, asked, wrong in changes:
+        if type(wanted) is not bool or type(given) is not bool or not is_count(asked) or not is_count(wrong + 1):
+            return ["raw report holds an unusable change"]
+    refused = sum(not wanted for wanted, *_ in changes)
+    if not len(changes) < 10 * refused < 9 * len(changes):
+        return ["raw report holds too few accepted or refused changes"]
+    return unlike(metrics, {
+        "oracle_changes": len(changes),
+        "oracle_mismatches": sum((wanted is not given) + wrong for wanted, given, _, wrong in changes),
+        "fact_runs": len(runs),
+        "questions": sum(run["questions"] for run in runs),
+        "question_p95_ms": statistics.median_low([run["question"]["p95"] for run in runs]),
+        "correction_p95_ms": statistics.median_low([run["correction"]["p95"] for run in runs]),
+        "fact_errors": sum(run["errors"] for run in runs),
+        "unauthorized_results": sum(run["unauthorized"] for run in runs),
+    })
+
+
 def nearest_rank(values: list, percent: int) -> float:
     return sorted(values)[math.ceil(len(values) * percent / 100) - 1]
 
@@ -576,6 +608,7 @@ def check_raw(
     combined, results, installs, decisions, backlogs = {}, [], [], [], []
     index, visibility, recalls, starts = [], [], [], []
     batches, vectors, hybrid, quality = [], [], [], None
+    facts, changes = [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -595,6 +628,8 @@ def check_raw(
         vectors += report.get("vectors", [])
         hybrid += report.get("hybrid", [])
         quality = report.get("quality", quality)
+        facts += report.get("facts", [])
+        changes += report.get("oracle", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
@@ -608,6 +643,8 @@ def check_raw(
     if "batches_per_second" in workload:
         frozen = text_recalls(show(ref, "benchmarks/recall/frozen/text-search.jsonl").decode())
         return check_hybrid(workload, hybrid, quality, frozen, metrics)
+    if "corrections_per_second" in workload:
+        return check_facts(workload, facts, changes, metrics)
     if "backlog" in workload:
         return check_backlogs(workload, backlogs, metrics)
     if "profiles" in workload:

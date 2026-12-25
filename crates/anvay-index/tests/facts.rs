@@ -3,6 +3,9 @@
 
 mod support;
 
+use std::io::{BufRead, BufReader};
+use std::path::Path;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -139,6 +142,51 @@ fn v07_18_corrections_during_a_rebuild_are_all_in_the_new_index() {
     assert_eq!(find_facts(&index, &caller, &format!("new{rounds}")).len(), left);
     assert_eq!(find_facts(&index, &caller, "old"), Vec::<Uuid>::new());
     assert_eq!(find(&index, &caller, "old").len(), 30);
+}
+
+/// Not a test of its own: the process that the next test kills.
+#[test]
+fn crash_child() {
+    let Ok(dir) = std::env::var("ANVAY_FACT_CRASH_DIR") else { return };
+    let store = open(Path::new(&dir));
+    let caller = store.authenticate("token", NOW).unwrap();
+    let index = TextIndex::open(Arc::clone(&store), Path::new(&dir));
+    println!("\nstarted");
+    let start = std::env::var("ANVAY_FACT_CRASH_ROUND").unwrap();
+    // More than it can do before it is killed.
+    for number in 0..100_000 {
+        let subject = format!("door {start} {number}");
+        set(&store, &caller, &subject, Some("green"), 0);
+        set(&store, &caller, &subject, (number % 3 != 0).then_some("blue"), 1);
+        index.step().unwrap();
+    }
+}
+
+#[test]
+fn v07_18_kills_at_any_moment_leave_every_claim_once() {
+    let dir = tempdir().unwrap();
+    drop(decider(&open(dir.path()), "token"));
+    for round in 0..12_u64 {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["crash_child", "--exact", "--nocapture"])
+            .env("ANVAY_FACT_CRASH_DIR", dir.path())
+            .env("ANVAY_FACT_CRASH_ROUND", round.to_string())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        assert!(lines.any(|line| line.unwrap() == "started"));
+        std::thread::sleep(Duration::from_millis(round * 37 % 300));
+        child.kill().unwrap();
+        assert!(!child.wait().unwrap().success());
+
+        let store = open(dir.path());
+        let caller = store.authenticate("token", NOW).unwrap();
+        let index = TextIndex::open(Arc::clone(&store), dir.path());
+        assert_matches_rebuild(&store, &index);
+        // The last claim of each round may have been killed before its correction.
+        assert!(find_facts(&index, &caller, "green").len() <= usize::try_from(round).unwrap() + 1);
+    }
 }
 
 /// A claim is never there twice.
