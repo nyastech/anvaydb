@@ -26,6 +26,9 @@ Status: accepted for phase 4.
   startup stops, as for any other damage. This includes a torn write that lacks
   the first page of one of its 32 KiB blocks, about one page in eight. Somebody
   then has to decide whether to cut the log or to restore a backup.
+- The first write since a start is an exception. It goes to a new log that
+  `FORMAT` does not name yet, so it was never confirmed and is always dropped if
+  it is not whole.
 - A disk that loses pages it had confirmed is not a power loss, but can look like
   one. Losing one page can cost the last confirmed write. Losing a longer run of
   pages can cost all writes from the first of them on. Only the length of the

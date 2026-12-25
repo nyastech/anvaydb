@@ -111,6 +111,9 @@ async fn an_event_that_meets_a_quota_waits_and_is_never_skipped() {
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     assert!(embeddings.totals().failures > 10);
+    // One other failure afterwards is only the first of its kind.
+    fake.set(Behaviour::FailText("alpha", 500));
+    assert_eq!(embeddings.step().await.unwrap(), Progress::Applied);
     assert_eq!(embeddings.totals().skipped, 0);
     fake.set(Behaviour::Work);
     catch_up(&embeddings).await;

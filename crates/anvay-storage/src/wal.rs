@@ -281,7 +281,14 @@ pub fn check(database: &Path, acknowledged: u64) -> Result<(), StoreError> {
     }
     let (mut ended, mut last) = (false, None);
     for (number, path) in logs {
-        let Scan { whole, records, torn } = scan(File::open(&path)?)?;
+        // `acknowledged` moves on before a write is confirmed, so all that a newer log
+        // can hold is the unfinished first write since the last start.
+        let unconfirmed = number > acknowledged && !ended;
+        let Scan { whole, records, torn } = match scan(File::open(&path)?) {
+            Ok(scan) if scan.whole || !unconfirmed => scan,
+            Err(error) if !error.is_damage() || !unconfirmed => return Err(error),
+            _ => Scan { whole: false, records: 0, torn: Some(0) },
+        };
         if number == acknowledged && records == 0 {
             return Err(DAMAGED);
         }

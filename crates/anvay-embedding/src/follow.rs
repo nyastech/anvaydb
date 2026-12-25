@@ -76,13 +76,15 @@ struct Care {
     limit: usize,
     /// How often the next text has failed alone.
     tries: u32,
+    /// How often a quota has kept it waiting.
+    waits: u32,
     not_before: Option<Instant>,
     damaged: bool,
 }
 
 impl Default for Care {
     fn default() -> Self {
-        Self { limit: MOST_CHANGES, tries: 0, not_before: None, damaged: false }
+        Self { limit: MOST_CHANGES, tries: 0, waits: 0, not_before: None, damaged: false }
     }
 }
 
@@ -315,13 +317,17 @@ impl Embeddings {
         self.require_provider(error).await?;
         // A quota can refuse real texts and still accept the short one. That is not
         // the text's fault, so it only waits.
-        let most = if error == TOO_MANY { MOST_TRIES - 1 } else { MOST_TRIES };
-        let tries = (care.tries + 1).min(most);
+        let (tries, waits) = if error == TOO_MANY {
+            (care.tries, (care.waits + 1).min(MOST_TRIES - 1))
+        } else {
+            (care.tries + 1, 0)
+        };
         if error == ProviderError::Refused || tries == MOST_TRIES {
             return Ok(None);
         }
-        let not_before = Some(Instant::now() + self.provider.retry() * 2_u32.pow(tries - 1));
-        let care = Care { limit: 1, tries, not_before, damaged: false };
+        let doubled = tries.max(waits) - 1;
+        let not_before = Some(Instant::now() + self.provider.retry() * 2_u32.pow(doubled));
+        let care = Care { limit: 1, tries, waits, not_before, damaged: false };
         self.set_care(tenant, care);
         Ok(Some(Progress::Applied))
     }

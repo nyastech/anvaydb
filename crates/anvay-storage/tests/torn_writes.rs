@@ -54,14 +54,44 @@ fn blank(bytes: &[u8], from: usize, to: usize) -> Vec<u8> {
     bytes
 }
 
+fn copy_folder(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_folder(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 /// A copy of a closed store in which this log has other content.
 fn copy_with(dir: &Path, log: &Path, bytes: &[u8]) -> tempfile::TempDir {
     let copy = tempfile::tempdir().unwrap();
-    let from = dir.join(".");
-    let copied = std::process::Command::new("cp").arg("-a").arg(from).arg(copy.path()).status();
-    assert!(copied.unwrap().success());
+    copy_folder(dir, copy.path());
     fs::write(copy.path().join(log.strip_prefix(dir).unwrap()), bytes).unwrap();
     copy
+}
+
+#[test]
+fn an_unfinished_first_write_since_a_start_is_dropped_whatever_is_missing() {
+    for size in [10, 20_000, 100_000] {
+        let dir = tempfile::tempdir().unwrap();
+        store_with_wal(dir.path());
+        let format = fs::read(dir.path().join("FORMAT")).unwrap();
+        let (live, bytes) = store_with_more(dir.path(), 1, size);
+        // As it was before the write could be confirmed.
+        fs::write(dir.path().join("FORMAT"), format).unwrap();
+        for page in (0..bytes.len()).step_by(4_096) {
+            let end = (page + 4_096).min(bytes.len());
+            let copy = copy_with(dir.path(), &live, &blank(&bytes, page, end));
+            let store = open(copy.path());
+            let events = store.record_counts(login(&store, "t1").tenant()).unwrap().events;
+            assert_eq!(events, 20, "{size} {page}");
+        }
+    }
 }
 
 #[test]
