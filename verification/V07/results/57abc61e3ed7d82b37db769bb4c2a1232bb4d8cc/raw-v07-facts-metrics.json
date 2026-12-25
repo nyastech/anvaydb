@@ -1,0 +1,129 @@
+{
+  "error": null,
+  "facts": [
+    {
+      "claims": 100000,
+      "clients": 16,
+      "correction": {
+        "p50": 5.6163430000000005,
+        "p95": 6.433852,
+        "p99": 7.647694
+      },
+      "corrections": 500,
+      "errors": 0,
+      "most_versions": 100,
+      "peak_rss_kib": 111560,
+      "question": {
+        "p50": 2.308234,
+        "p95": 2.969745,
+        "p99": 3.357882
+      },
+      "questions": 2000,
+      "read_back": 500,
+      "run": 0,
+      "scopes": 100,
+      "unauthorized": 0
+    },
+    {
+      "claims": 100000,
+      "clients": 16,
+      "correction": {
+        "p50": 5.156588,
+        "p95": 6.0043370000000005,
+        "p99": 8.391543
+      },
+      "corrections": 500,
+      "errors": 0,
+      "most_versions": 100,
+      "peak_rss_kib": 112092,
+      "question": {
+        "p50": 1.918887,
+        "p95": 2.705889,
+        "p99": 5.418164
+      },
+      "questions": 2000,
+      "read_back": 500,
+      "run": 1,
+      "scopes": 100,
+      "unauthorized": 0
+    },
+    {
+      "claims": 100000,
+      "clients": 16,
+      "correction": {
+        "p50": 5.331574000000001,
+        "p95": 6.202151000000001,
+        "p99": 7.118512
+      },
+      "corrections": 500,
+      "errors": 0,
+      "most_versions": 100,
+      "peak_rss_kib": 110740,
+      "question": {
+        "p50": 2.063006,
+        "p95": 2.723319,
+        "p99": 3.098658
+      },
+      "questions": 2000,
+      "read_back": 500,
+      "run": 2,
+      "scopes": 100,
+      "unauthorized": 0
+    },
+    {
+      "claims": 100000,
+      "clients": 16,
+      "correction": {
+        "p50": 5.877165,
+        "p95": 6.765841,
+        "p99": 7.971393
+      },
+      "corrections": 500,
+      "errors": 0,
+      "most_versions": 100,
+      "peak_rss_kib": 110728,
+      "question": {
+        "p50": 2.538006,
+        "p95": 3.173496,
+        "p99": 3.529879
+      },
+      "questions": 2000,
+      "read_back": 500,
+      "run": 3,
+      "scopes": 100,
+      "unauthorized": 0
+    },
+    {
+      "claims": 100000,
+      "clients": 16,
+      "correction": {
+        "p50": 5.0590399999999995,
+        "p95": 5.732971,
+        "p99": 6.989687
+      },
+      "corrections": 500,
+      "errors": 0,
+      "most_versions": 100,
+      "peak_rss_kib": 113968,
+      "question": {
+        "p50": 1.849751,
+        "p95": 2.626705,
+        "p99": 5.10968
+      },
+      "questions": 2000,
+      "read_back": 500,
+      "run": 4,
+      "scopes": 100,
+      "unauthorized": 0
+    }
+  ],
+  "full": true,
+  "metrics": {
+    "correction_p95_ms": 6.202151000000001,
+    "fact_errors": 0,
+    "fact_runs": 5,
+    "question_p95_ms": 2.723319,
+    "questions": 10000,
+    "unauthorized_results": 0
+  }
+}
