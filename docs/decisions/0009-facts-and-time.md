@@ -92,7 +92,9 @@ Status: accepted for phase 5.
   stays as fast to read as others.
 - One question reads a bounded number of records. It then says that there may be
   more. A claim that is named completely is read first, so it is always found.
-- A damaged claim is left out of an answer, which says so.
+- A damaged claim is left out of an answer, which says so. In the index it keeps the
+  names and values that can still be read. A recall for only what was lost cannot
+  find it, and does not say so.
 - A correction, its receipt and its index change are one synced batch.
 
 ## Not in this phase

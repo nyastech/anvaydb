@@ -194,6 +194,25 @@ class StandIns(unittest.TestCase):
                 self.recall(base)
             self.assertEqual(caught.exception.status, status)
 
+    def test_answers_that_lack_something_are_not_understood(self):
+        day = "2026-01-01T00:00:00Z"
+        claim = {"claims": [{"versions": [{"valid": None}]}], "more": False, "unreadable": False}
+        calls = [
+            ({}, lambda c: c.capture(SCOPE, text="a")),
+            ({"layers": {"events": [1]}}, lambda c: c.recall(SCOPE, "one")),
+            ({"results": [{}]}, lambda c: c.recall_batch([SCOPE], "one")),
+            ({}, lambda c: c.record_fact(SCOPE, "a", "b", 1, valid_from=day)),
+            ({}, lambda c: c.ask(SCOPE, "a")),
+            (claim, lambda c: c.ask(SCOPE, "a")),
+            ({"claims": 1}, lambda c: c.ask(SCOPE, "a")),
+            ({}, lambda c: c.wait_until_indexed("a")),
+        ]
+        for body, call in calls:
+            with self.subTest(body=body), stand_in(reply(200, body)) as base:
+                with self.assertRaises(anvaydb.ApiError) as caught:
+                    call(Client(base, "token"))
+                self.assertEqual(caught.exception.status, 200)
+
     def test_slow_answers_time_out_as_a_whole(self):
         def silent(_connection):
             time.sleep(2)

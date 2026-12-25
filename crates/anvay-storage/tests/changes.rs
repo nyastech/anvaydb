@@ -7,9 +7,18 @@ use std::path::Path;
 
 use anvay_core::{Action, CaptureRequest, Content, ScopePath};
 use anvay_storage::{Change, Store, StoreError};
-use support::{NOW, database, grant, login, open, request, tenant_with_access};
+use serde_json::json;
+use support::facts::{ALWAYS, record, send};
+use support::{NOW, SCOPE, database, grant, login, open, request, tenant_with_access};
 use tempfile::tempdir;
 use uuid::Uuid;
+
+/// Makes a closed store look as if nothing knew yet that all newest changes are kept.
+fn forget_that_scopes_are_marked(db: &rocksdb::DB) {
+    let meta = db.cf_handle("meta").unwrap();
+    assert!(db.get_cf(meta, "scopes_marked").unwrap().is_some());
+    db.delete_cf(meta, "scopes_marked").unwrap();
+}
 
 /// The stored form of change 1, after the version of the encoding.
 const OUTDATED: &[u8] = b"\x011";
@@ -79,6 +88,7 @@ fn stores_from_before_newest_changes_were_kept_by_scope_get_them_when_opened() {
             .filter(|key| key.ends_with(&end))
             .collect();
         assert_eq!(keys.len(), 1);
+        forget_that_scopes_are_marked(&db);
         match outdated {
             None => db.delete_cf(events, &keys[0]).unwrap(),
             Some(number) => db.put_cf(events, &keys[0], number).unwrap(),
@@ -140,6 +150,7 @@ fn damage(dir: &Path, tenant: Uuid, event_id: Uuid, value: Option<&[u8]>, marker
         Some(value) => db.put_cf(events, &key, value).unwrap(),
     }
     if markers {
+        forget_that_scopes_are_marked(&db);
         let start = [&[16], tenant.as_bytes().as_slice()].concat();
         db.delete_range_cf(events, &start, &[&start[..], &[255]].concat()).unwrap();
     }
@@ -178,8 +189,8 @@ fn damage_to_one_event_changes_what_is_known_about_no_scope() {
     }
 }
 
-#[test]
-fn a_marker_that_no_event_explains_is_kept() {
+/// Two events, of which damage hides the second from the locations or the markers.
+fn store_that_lost_an_event(lost: u8) {
     let dir = tempdir().unwrap();
     let store = open(dir.path());
     let tenant = tenant_with_access(&store, "token");
@@ -189,8 +200,16 @@ fn a_marker_that_no_event_explains_is_kept() {
     drop(store);
     let db = database(dir.path());
     let events = db.cf_handle("events").unwrap();
-    // All locations, and the second event itself.
+    forget_that_scopes_are_marked(&db);
+    let markers = [&[16], tenant.as_bytes().as_slice()].concat();
+    if lost == 16 {
+        db.delete_range_cf(events, &markers, &[&markers[..], &[255]].concat()).unwrap();
+    }
+    // The second event itself, and maybe all locations.
     for (kind, only) in [(6, None), (5, Some(2_u64.to_be_bytes()))] {
+        if kind == 6 && lost != 6 {
+            continue;
+        }
         let start = [&[kind], tenant.as_bytes().as_slice()].concat();
         let keys = db.prefix_iterator_cf(events, &start).map(|entry| entry.unwrap().0);
         let keys: Vec<_> = keys.take_while(|key| key.starts_with(&start)).collect();
@@ -203,4 +222,74 @@ fn a_marker_that_no_event_explains_is_kept() {
     let store = open(dir.path());
     assert!(store.scope_changed_after(tenant, &request("a").scope, 1).unwrap());
     assert!(!store.scope_changed_after(tenant, &request("a").scope, 2).unwrap());
+}
+
+#[test]
+fn a_change_is_remembered_if_a_marker_or_a_location_still_tells_of_it() {
+    store_that_lost_an_event(6);
+    store_that_lost_an_event(16);
+}
+
+#[test]
+fn an_event_that_only_the_change_log_knows_leaves_its_tenant_behind() {
+    // The removed event is no loss, but the one before it is, if its records are gone.
+    for lost in [false, true] {
+        let dir = tempdir().unwrap();
+        let store = open(dir.path());
+        let tenant = tenant_with_access(&store, "token");
+        let ids = [0, 1, 2].map(|key| {
+            store.capture(&login(&store, "token"), &numbered(key), || NOW).unwrap().event_id
+        });
+        store.remove_event(tenant, ids[2]).unwrap();
+        drop(store);
+        damage(dir.path(), tenant, ids[1], if lost { None } else { Some(b"x") }, true);
+        if lost {
+            let db = database(dir.path());
+            let events = db.cf_handle("events").unwrap();
+            let start = [&[5], tenant.as_bytes().as_slice()].concat();
+            let keys = db.prefix_iterator_cf(events, &start).map(|entry| entry.unwrap().0);
+            let key = keys.take_while(|key| key.starts_with(&start)).last().unwrap();
+            assert!(key.ends_with(&2_u64.to_be_bytes()));
+            db.delete_cf(events, key).unwrap();
+        }
+        let store = open(dir.path());
+        let scope = request("a").scope;
+        assert!(store.scope_changed_after(tenant, &scope, 1).unwrap());
+        assert_eq!(store.scope_changed_after(tenant, &scope, 9).unwrap(), lost);
+    }
+}
+
+#[test]
+fn a_tenant_whose_newest_changes_cannot_be_found_stays_behind_after_later_writes() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let tenant = tenant_with_access(&store, "token");
+    store.put_grant(tenant, &grant("agent:one", SCOPE, Action::Decide)).unwrap();
+    for key in 0..2 {
+        store.capture(&login(&store, "token"), &numbered(key), || NOW).unwrap();
+    }
+    drop(store);
+    let db = database(dir.path());
+    forget_that_scopes_are_marked(&db);
+    let events = db.cf_handle("events").unwrap();
+    let markers = [&[16], tenant.as_bytes().as_slice()].concat();
+    db.delete_range_cf(events, &markers, &[&markers[..], &[255]].concat()).unwrap();
+    // The key of an event of a scope with an impossible name.
+    let key = [&[5], tenant.as_bytes().as_slice(), &[0, 0, 0, 1, b'?'], &[0; 8]].concat();
+    db.put_cf(events, &key, b"x").unwrap();
+    drop(db);
+    let behind = |store: &Store| store.scope_changed_after(tenant, &request("a").scope, 9).unwrap();
+    let store = open(dir.path());
+    assert!(behind(&store));
+    // The tenant's last change is now one that needs no marker.
+    send(&store, &login(&store, "token"), &record(json!(1), ALWAYS), 1_000);
+    drop(store);
+    assert!(behind(&open(dir.path())));
+    // Once the damage is gone, it is found.
+    let db = database(dir.path());
+    db.delete_cf(db.cf_handle("events").unwrap(), &key).unwrap();
+    drop(db);
+    let store = open(dir.path());
+    assert!(!behind(&store));
+    assert!(store.scope_changed_after(tenant, &request("a").scope, 1).unwrap());
 }

@@ -2,7 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anvay_core::{Action, Cardinality, Claim, ScopePath, Timestamp, Version};
+use anvay_core::{
+    Action, Cardinality, Claim, InvalidInput, ScopePath, Timestamp, Version, check_names,
+};
 use rocksdb::{Direction, IteratorMode, Snapshot};
 use serde_json::Value;
 use uuid::Uuid;
@@ -80,9 +82,20 @@ pub struct ClaimText {
     pub text: String,
 }
 
+impl ClaimText {
+    /// Of a claim of which nothing else can be read.
+    fn of_place(Place { scope, subject, predicate }: Place) -> Self {
+        let text = [subject, predicate].join("\n");
+        Self { scope, sequence: 0, recorded_at: Timestamp::from_micros(0), text }
+    }
+}
+
 impl Store {
     /// A claim as it is now, for the server's own indexing: its names and every
     /// value known now. It checks no access, so nothing from it may reach a caller.
+    ///
+    /// What is damaged is left out. The claim can then still be found by the rest,
+    /// and a recall that finds it reports the damage.
     ///
     /// # Errors
     /// Fails if a record cannot be read.
@@ -95,9 +108,16 @@ impl Store {
         let Some(Place { scope, subject, predicate }) = place else { return Ok(None) };
         let space = Space { tenant, scope: &scope };
         let head = space.head(&subject, &predicate, claim_id);
-        let head = self.get_at::<Head>(&view, KNOWLEDGE, &head)?;
-        let Head { claim, sequence, recorded_at, .. } = head.ok_or(StoreError::Corrupt)?;
-        let mut values = BTreeSet::new();
+        let head = match self.get_at::<Head>(&view, KNOWLEDGE, &head) {
+            Ok(Some(head)) => head,
+            Err(error) if !error.is_damage() => return Err(error),
+            Ok(None) | Err(_) => {
+                tracing::error!(%claim_id, "a claim is damaged, so only its place is searchable");
+                return Ok(Some(ClaimText::of_place(Place { scope, subject, predicate })));
+            }
+        };
+        let Head { claim, sequence, recorded_at, .. } = head;
+        let (mut values, mut damaged) = (BTreeSet::new(), false);
         let prefix = space.versions(Kind::Known, claim_id).into_bytes();
         let mode = IteratorMode::From(&prefix, Direction::Forward);
         for entry in view.iterator_cf(self.family(KNOWLEDGE)?, mode) {
@@ -105,13 +125,16 @@ impl Store {
             if !key.starts_with(&prefix) {
                 break;
             }
-            let version: Version = decode(&value)?;
-            values.insert(match version.value {
-                Value::String(text) => text,
-                other => other.to_string(),
-            });
+            match decode::<Version>(&value) {
+                Ok(Version { value: Value::String(text), .. }) => _ = values.insert(text),
+                Ok(version) => _ = values.insert(version.value.to_string()),
+                Err(error) => {
+                    tracing::error!(%claim_id, %error, "a value cannot be read or searched");
+                    damaged = true;
+                }
+            }
         }
-        if values.is_empty() {
+        if values.is_empty() && !damaged {
             return Ok(None);
         }
         let Claim { subject, predicate, qualifiers } = claim;
@@ -125,11 +148,13 @@ impl Store {
     /// records are read from one view.
     ///
     /// # Errors
-    /// Returns [`StoreError::Denied`] unless the caller may recall the scope.
+    /// Returns [`StoreError::Denied`] unless the caller may recall the scope. Fails
+    /// if no claim can have the names given.
     pub fn ask(
         &self, identity: &Identity, scope: &ScopePath, question: &Question,
         clock: impl Fn() -> Timestamp,
     ) -> Result<Answer, StoreError> {
+        question.validate()?;
         let view = self.snapshot();
         self.check_access_at(&view, identity, scope, Action::Recall, &clock)?;
         let space = Space { tenant: identity.tenant(), scope };
@@ -372,6 +397,10 @@ impl Store {
 }
 
 impl Question {
+    fn validate(&self) -> Result<(), InvalidInput> {
+        check_names(&self.subject, self.predicate.as_deref(), &self.qualifiers)
+    }
+
     /// Of the keys of all claims that may match.
     fn prefix(&self, space: Space<'_>) -> Vec<u8> {
         let claims = space.claims(&self.subject);

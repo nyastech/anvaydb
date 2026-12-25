@@ -39,15 +39,6 @@ fn v05a_02_replaced_content_and_removed_events_are_not_found() {
     assert_matches_rebuild(&store, &index);
 }
 
-/// Ends the helper threads even when a check fails, or the test would hang.
-struct StopOnDrop<'a>(&'a AtomicBool);
-
-impl Drop for StopOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
 /// Changes the store until `stop`, and returns how often.
 fn keep_changing(store: &Store, caller: &Identity, stop: &AtomicBool) -> usize {
     let mut ids = Vec::new();

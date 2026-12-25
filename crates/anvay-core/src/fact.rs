@@ -85,19 +85,29 @@ fn check_name(name: &str, field: &'static str) -> Result<(), InvalidInput> {
     Ok(())
 }
 
+/// Checks the names of a claim, or of a question about claims.
+///
+/// # Errors
+/// Returns the first field that breaks a limit.
+pub fn check_names(
+    subject: &str, predicate: Option<&str>, qualifiers: &BTreeMap<String, String>,
+) -> Result<(), InvalidInput> {
+    check_name(subject, "subject")?;
+    predicate.map_or(Ok(()), |predicate| check_name(predicate, "predicate"))?;
+    if qualifiers.len() > MAX_QUALIFIERS {
+        return Err(InvalidInput::new("qualifiers", "must have at most 8 entries"));
+    }
+    qualifiers.iter().try_for_each(|(name, value)| {
+        check_name(name, "qualifiers")?;
+        check_name(value, "qualifiers")
+    })
+}
+
 impl Claim {
     /// # Errors
     /// Returns the first field that breaks a limit.
     pub fn validate(&self) -> Result<(), InvalidInput> {
-        check_name(&self.subject, "subject")?;
-        check_name(&self.predicate, "predicate")?;
-        if self.qualifiers.len() > MAX_QUALIFIERS {
-            return Err(InvalidInput::new("qualifiers", "must have at most 8 entries"));
-        }
-        self.qualifiers.iter().try_for_each(|(name, value)| {
-            check_name(name, "qualifiers")?;
-            check_name(value, "qualifiers")
-        })
+        check_names(&self.subject, Some(&self.predicate), &self.qualifiers)
     }
 
     /// The same for equal claims of one scope, and only for them.

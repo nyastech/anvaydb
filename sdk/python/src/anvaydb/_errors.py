@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 
@@ -75,3 +77,12 @@ def from_answer(status: int, body: Any) -> ApiError:
         str(known.get("message", "the answer is not from AnvayDB")),
         details if isinstance(details, dict) else {},
     )
+
+
+@contextmanager
+def not_understood() -> Iterator[None]:
+    """For reading a successful answer, which may lack what it should have."""
+    try:
+        yield
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise ApiError(200, "UNKNOWN", "the answer is not from AnvayDB", {}) from error

@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from ._errors import AnvayError, ConnectionFailed, RequestTimeout, from_answer
+from ._errors import AnvayError, ConnectionFailed, RequestTimeout, from_answer, not_understood
 
 LAYERS = ("events", "episodes", "facts", "beliefs", "understanding")
 
@@ -367,7 +367,8 @@ class Client:
         if idempotency_key is not None:
             body["idempotency_key"] = idempotency_key
         found = self._send("POST", "/v1/experience?wait=captured", body, timeout=timeout)
-        return Captured(event_id=found["event_id"], replayed=found["replayed"])
+        with not_understood():
+            return Captured(event_id=found["event_id"], replayed=found["replayed"])
 
     def recall(
         self,
@@ -383,7 +384,9 @@ class Client:
         if the server has an embedding provider, a similar meaning."""
         budgets = _budgets(limits, max_text_bytes)
         body = {"scope": scope, "query": query, "include": list(include), "budgets": budgets}
-        return _pack(self._send("POST", "/v1/recall", body, timeout=timeout))
+        found = self._send("POST", "/v1/recall", body, timeout=timeout)
+        with not_understood():
+            return _pack(found)
 
     def recall_batch(
         self,
@@ -401,10 +404,11 @@ class Client:
         budgets = _budgets(limits, max_text_bytes)
         body = {"scopes": list(scopes), "query": query, "include": list(include), "budgets": budgets}
         found = self._send("POST", "/v1/recall/batch", body, timeout=timeout)
-        return {
-            entry["scope"]: _pack(entry) if entry["status"] == "ok" else None
-            for entry in found["results"]
-        }
+        with not_understood():
+            return {
+                entry["scope"]: _pack(entry) if entry["status"] == "ok" else None
+                for entry in found["results"]
+            }
 
     def record_fact(
         self,
@@ -494,12 +498,13 @@ class Client:
         if idempotency_key is not None:
             body["idempotency_key"] = idempotency_key
         found = self._send("POST", path, body, timeout=timeout)
-        return Recorded(
-            claim_id=found["claim_id"],
-            revision=found["revision"],
-            recorded_at=found["recorded_at"],
-            replayed=found["replayed"],
-        )
+        with not_understood():
+            return Recorded(
+                claim_id=found["claim_id"],
+                revision=found["revision"],
+                recorded_at=found["recorded_at"],
+                replayed=found["replayed"],
+            )
 
     def ask(
         self,
@@ -527,8 +532,9 @@ class Client:
         if limit is not None:
             body["limit"] = limit
         found = self._send("POST", "/v1/facts/ask", body, timeout=timeout)
-        claims = tuple(_claim(item) for item in found["claims"])
-        return Answer(claims=claims, more=found["more"], unreadable=found["unreadable"])
+        with not_understood():
+            claims = tuple(_claim(item) for item in found["claims"])
+            return Answer(claims=claims, more=found["more"], unreadable=found["unreadable"])
 
     def event(self, event_id: str, *, timeout: float | None = None) -> dict[str, Any]:
         """The complete event, with its content as it was captured."""
@@ -545,7 +551,9 @@ class Client:
             left = deadline - time.monotonic()
             if left <= 0:
                 raise RequestTimeout("the event was not indexed in time")
-            status = self.status(event_id, timeout=min(left, self._timeout))["status"]
+            found = self.status(event_id, timeout=min(left, self._timeout))
+            with not_understood():
+                status = found["status"]
             if status == "indexed":
                 return
             if status == "failed":

@@ -175,6 +175,17 @@ async fn v07_16_invalid_requests_store_nothing() {
         body[field] = value;
         assert_error(post(base, "facts/correct", &body).await, 400, "INVALID_REQUEST").await;
     }
+    for (field, value) in [
+        ("subject", json!("campaign atlas ")),
+        ("subject", json!("")),
+        ("predicate", json!("a\nb")),
+        ("qualifiers", json!({"a": " b"})),
+        ("qualifiers", (0..9).map(|n| (n.to_string(), json!("a"))).collect()),
+    ] {
+        let mut body = json!({"scope": SCOPE, "subject": "campaign atlas"});
+        body[field] = value;
+        assert_error(post(base, "facts/ask", &body).await, 400, "INVALID_REQUEST").await;
+    }
     let never = corrected(&json!(1), 0);
     assert_error(post(base, "facts/correct", &never).await, 400, "INVALID_REQUEST").await;
     // Leaving out the value is not a withdrawal.

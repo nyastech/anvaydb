@@ -233,28 +233,45 @@ fn v07_10_guesses_do_not_help_to_end_the_search() {
     assert_eq!((&found[1..], pack.more_facts), (&["door, colour: green"][..], true));
 }
 
-#[test]
-fn a_damaged_fact_is_left_out_and_that_is_reported() {
-    let Fixture { _dir: dir, store, index, recall, caller } = {
-        let f = Fixture::new();
-        f.say("door", json!("damaged"), ALWAYS, true);
-        f.say("door two", json!("green"), ALWAYS, true);
-        assert!(!f.recall("door", 10, 10_000).more_facts);
-        f
-    };
-    drop((store, index, recall, caller));
+/// Damages the known version of a fact, or the claim itself, in a closed store.
+fn damage(dir: &TempDir, kind: u8, holding: &str) {
     let (options, path) = (rocksdb::Options::default(), dir.path().join("db"));
     let families = rocksdb::DB::list_cf(&options, &path).unwrap();
     let database = rocksdb::DB::open_cf(&options, &path, families).unwrap();
     let family = database.cf_handle("knowledge").unwrap();
+    let mut count = 0;
     for entry in database.iterator_cf(family, rocksdb::IteratorMode::Start) {
         let (key, value) = entry.unwrap();
-        // A version that is known.
-        if key[0] == 19 && String::from_utf8_lossy(&value).contains("damaged") {
+        let record = [&key[..], &value[..]].concat();
+        if key[0] == kind && String::from_utf8_lossy(&record).contains(holding) {
             database.put_cf(family, key, b"x").unwrap();
+            count += 1;
         }
     }
-    drop(database);
-    let pack = Fixture::open(dir).recall_as_indexed("door", 10, 10_000);
-    assert_eq!((texts(&pack), pack.more_facts), (vec!["door two, colour: green"], true));
+    assert_eq!(count, 1);
+}
+
+#[test]
+fn a_damaged_fact_is_left_out_and_that_is_reported() {
+    for (kind, holding) in [(19, "damaged"), (17, "broken")] {
+        let Fixture { _dir: dir, store, index, recall, caller } = {
+            let f = Fixture::new();
+            f.say("broken door", json!("damaged"), ALWAYS, true);
+            f.say("door two", json!("green"), ALWAYS, true);
+            assert!(!f.recall("door", 10, 10_000).more_facts);
+            f
+        };
+        drop((store, index, recall, caller));
+        damage(&dir, kind, holding);
+        let f = Fixture::open(dir);
+        let expected = (vec!["door two, colour: green"], true);
+        let pack = f.recall_as_indexed("door", 10, 10_000);
+        assert_eq!((texts(&pack), pack.more_facts), expected);
+        // An index built from what is left still knows that there was a fact.
+        let Fixture { _dir: dir, store, index, recall, caller } = f;
+        drop((store, index, recall, caller));
+        std::fs::remove_dir_all(dir.path().join("index")).unwrap();
+        let pack = Fixture::open(dir).recall("door", 10, 10_000);
+        assert_eq!((texts(&pack), pack.more_facts), expected, "{kind}");
+    }
 }

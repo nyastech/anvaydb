@@ -13,6 +13,7 @@
 - No request fails, and no answer comes from outside its scope.
 - Recall and capture stay within the limits of V09a and V09b. Report throughput,
   p95 and peak memory against phase 4, naming any change beyond the plan's
-  regression limits.
+  regression limits. The review record states these results. The merge gate does
+  not check them.
 - Measured on an isolated runner, or on the reserved development machine under
   decisions 0004 and 0006. Otherwise this step is BLOCKED.

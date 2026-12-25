@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
 
-use anvay_core::{Action, Cardinality, Correction};
+use anvay_core::{Action, Cardinality, Correction, Timestamp};
 use anvay_storage::{FactChange, FactRequest, FaultPoint, Options, Question, Store, StoreError};
 use serde_json::{Value, json};
 use support::facts::*;
@@ -163,6 +163,18 @@ fn v07_11_recorded_times_rise_when_the_clock_is_set_back() {
     }
     // Without a known time, all that is stored is known, whatever the clock says.
     assert_eq!(values(&store, &caller, 5, None), [json!(4)]);
+}
+
+#[test]
+fn v07_11_nothing_is_recorded_after_the_last_time_that_can_be_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = decider(&store, "t");
+    let last = Timestamp::parse_rfc3339("9999-12-31T23:59:59.999999Z").unwrap();
+    send(&store, &caller, &record(json!(1), ALWAYS), last.as_micros());
+    let next = store.change_fact(&caller, &correct(Some(json!(2)), ALWAYS, 1), || at(1_000));
+    assert!(matches!(next, Err(StoreError::Inconsistent(_))), "{next:?}");
+    assert_eq!(values(&store, &caller, 5, None), [json!(1)]);
 }
 
 #[test]

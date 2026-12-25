@@ -100,6 +100,10 @@ impl DataDir {
 
     /// Records that a repair is about to empty this log. `newest_log` stays, since
     /// no older log may be damaged either.
+    ///
+    /// One number is enough, and it never has to be cleared: `RocksDB` does not use the
+    /// number of a log again, and an emptied log is gone, durably, before the next
+    /// write. Check both again when changing the recovery mode or updating `RocksDB`.
     pub fn record_emptied(&mut self, number: u64) -> Result<(), StoreError> {
         self.update(Format { emptied_log: number, ..self.format })
     }

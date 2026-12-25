@@ -160,7 +160,7 @@ bench_index() { bench_search index target/v05a-metrics.json "$@"; }
 bench_visibility() { bench_search visibility target/v03b-metrics.json "$@"; }
 bench_recall() { bench_search recall target/v09a-metrics.json "$@"; }
 bench_vectors() { bench_search vectors target/v06a-metrics.json "$@"; }
-bench_facts() { bench_search facts target/v07-metrics.json "$@"; }
+bench_facts() { bench_search facts target/v07-facts-metrics.json "$@"; }
 bench_hybrid() { bench_search hybrid target/v09b-metrics.json "$@"; }
 
 bench_search() {

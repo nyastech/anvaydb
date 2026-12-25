@@ -124,6 +124,7 @@ fn v07_18_corrections_during_a_rebuild_are_all_in_the_new_index() {
     }
     let stop = AtomicBool::new(false);
     let rounds = std::thread::scope(|threads| {
+        let stopping = StopOnDrop(&stop);
         let changing = threads.spawn(|| {
             let mut round = 1;
             while !stop.load(Ordering::Relaxed) || round < 4 {
@@ -141,7 +142,7 @@ fn v07_18_corrections_during_a_rebuild_are_all_in_the_new_index() {
             round - 1
         });
         let made: Vec<_> = (0..6).map(|_| built_meanwhile(&store, &caller)).collect();
-        stop.store(true, Ordering::Relaxed);
+        drop(stopping);
         let rounds = changing.join().unwrap();
         let expected = rebuilt(&store);
         for (_folder, index) in made {

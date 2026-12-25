@@ -356,6 +356,8 @@ impl Store {
         // The clock may have been set back.
         let earliest = head.as_ref().map(|head| head.recorded_at.as_micros() + 1);
         let now = now.max(earliest.map_or(now, Timestamp::from_micros));
+        // It could be stored, but never be shown.
+        now.to_rfc3339().map_err(|_| StoreError::Inconsistent("no later time can be recorded"))?;
         let Outcome { closed, added } = change.apply(head.as_ref(), &versions, basis, now)?;
         let sequence = self.advance(batch, &sequence_key(space.tenant), 1)?;
         let mut verified = versions.iter().filter(|version| version.verified).count();

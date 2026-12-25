@@ -2,6 +2,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anvay_core::{
     Action, CaptureRequest, Content, Grant, Modality, Principal, ScopePath, Timestamp,
@@ -78,4 +79,13 @@ pub fn live_folder(dir: &Path) -> std::path::PathBuf {
         .collect();
     assert_eq!(folders.len(), 1, "{folders:?}");
     folders[0].clone()
+}
+
+/// Ends the helper threads even when a check fails, or the test would hang.
+pub struct StopOnDrop<'a>(pub &'a AtomicBool);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }
