@@ -13,7 +13,7 @@ use tantivy::{DocId, Score, Searcher, SegmentReader, Term};
 use uuid::Uuid;
 
 use crate::generation::scope_term;
-use crate::{Generation, IndexError, split};
+use crate::{Generation, IndexError, Layer, split};
 
 /// A form of a word counts for less than the word as written, which matches in
 /// both fields.
@@ -24,7 +24,7 @@ const USUAL_WORDS: u64 = 32;
 /// Words beyond this many add time but hardly change the order.
 const MAX_QUERY_WORDS: usize = 64;
 
-/// An event that may match. The store decides whether it still exists and may
+/// An event or claim that may match. The store decides whether it still exists and may
 /// be shown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hit {
@@ -98,9 +98,15 @@ impl Generation {
     pub fn search(
         &self, tenant: Uuid, scope: &ScopePath, text: &str, limit: usize,
     ) -> Result<Vec<Hit>, IndexError> {
+        self.search_layer(tenant, Layer::Events, scope, text, limit)
+    }
+
+    pub(crate) fn search_layer(
+        &self, tenant: Uuid, layer: Layer, scope: &ScopePath, text: &str, limit: usize,
+    ) -> Result<Vec<Hit>, IndexError> {
         let fields = self.fields();
         let searcher = self.reader().searcher();
-        let scope = scope_term(fields.scope, tenant, scope);
+        let scope = scope_term(fields.scope, tenant, layer, scope);
         let in_scope = TermQuery::new(scope.clone(), IndexRecordOption::Basic);
         let documents = searcher.search(&in_scope, &Count)? as u64;
         let words = split(text);

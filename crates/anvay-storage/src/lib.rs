@@ -22,7 +22,9 @@ pub use access::Identity;
 pub use capture::Captured;
 pub use changes::LoggedChange;
 pub use error::StoreError;
-pub use facts::{Answer, Change as FactChange, ClaimState, FactRequest, Question, Recorded};
+pub use facts::{
+    Answer, Change as FactChange, ClaimState, ClaimText, FactRequest, Question, Recorded,
+};
 pub use format::create_private;
 pub use jobs::{Exchange, Finished, Lease, Outcome};
 pub use operate::FailedPage;

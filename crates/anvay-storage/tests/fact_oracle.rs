@@ -1,6 +1,6 @@
 //! Compares facts with an oracle that keeps no intervals. For each question it
 //! goes through all changes from the start.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 mod support;
 
@@ -217,6 +217,8 @@ fn run(share: u64) -> (usize, usize) {
 fn v07_10000_changes_match_an_oracle_without_intervals() {
     // Claims do not affect each other, so the shares can run side by side.
     let totals = std::thread::scope(|threads| {
+        // All must have started before the first is waited for.
+        #[allow(clippy::needless_collect)]
         let runs: Vec<_> =
             (0..SHARES as u64).map(|share| threads.spawn(move || run(share))).collect();
         runs.into_iter().map(|run| run.join().unwrap()).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))

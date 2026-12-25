@@ -1,7 +1,7 @@
 //! Facts, their corrections, and questions about them. See
 //! `docs/decisions/0009-facts-and-time.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anvay_core::{
     Action, Basis, Cardinality, Claim, Correction, Fingerprint, InvalidInput, Outcome, Principal,
@@ -88,6 +88,16 @@ pub struct Answer {
     pub claims: Vec<ClaimState>,
     /// The limit left out further claims.
     pub more: bool,
+}
+
+/// A claim as the search index sees it. It checks no access.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClaimText {
+    pub scope: ScopePath,
+    /// The number of its latest entry in the change log.
+    pub sequence: u64,
+    pub recorded_at: Timestamp,
+    pub text: String,
 }
 
 /// The present state of a claim, besides its versions.
@@ -333,6 +343,45 @@ impl Store {
         self.put(batch, KNOWLEDGE, &place_key(space.tenant, claim_id), &place)?;
         self.put(batch, KNOWLEDGE, &space.key(Kind::NewestFactInScope).into_bytes(), sequence)?;
         self.log_change(batch, space.tenant, *sequence, LogEntry::Claim { claim_id })
+    }
+
+    /// A claim as it is now, for the server's own indexing: its names and every
+    /// value known now. It checks no access, so nothing from it may reach a caller.
+    ///
+    /// # Errors
+    /// Fails if a record cannot be read.
+    pub fn claim_to_index(
+        &self, tenant: Uuid, claim_id: Uuid,
+    ) -> Result<Option<ClaimText>, StoreError> {
+        // One view, so that the text is of the revision it is stored under.
+        let view = self.snapshot();
+        let place = self.get_at::<Place>(&view, KNOWLEDGE, &place_key(tenant, claim_id))?;
+        let Some(Place { scope, subject }) = place else { return Ok(None) };
+        let space = Space { tenant, scope: &scope };
+        let head = self.get_at::<Head>(&view, KNOWLEDGE, &space.head(&subject, claim_id))?;
+        let Head { claim, sequence, recorded_at, .. } = head.ok_or(StoreError::Corrupt)?;
+        let mut values = BTreeSet::new();
+        let prefix = space.versions(Kind::Known, claim_id).into_bytes();
+        let mode = IteratorMode::From(&prefix, Direction::Forward);
+        for entry in view.iterator_cf(self.family(KNOWLEDGE)?, mode) {
+            let (key, value) = entry?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            let version: Version = decode(&value)?;
+            values.insert(match version.value {
+                Value::String(text) => text,
+                other => other.to_string(),
+            });
+        }
+        if values.is_empty() {
+            return Ok(None);
+        }
+        let Claim { subject, predicate, qualifiers } = claim;
+        let named = qualifiers.into_iter().flat_map(<[String; 2]>::from);
+        let parts: Vec<_> = [subject, predicate].into_iter().chain(named).chain(values).collect();
+        let text = parts.join("\n");
+        Ok(Some(ClaimText { scope, sequence, recorded_at, text }))
     }
 
     /// The versions that held at one moment, as known at another. Access and all

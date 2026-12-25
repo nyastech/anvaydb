@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use anvay_core::{ScopePath, Timestamp};
-use anvay_index::{Document, Generation, Positions, Update};
+use anvay_index::{Document, Generation, Layer, Positions, Update};
 use tempfile::{TempDir, tempdir};
 use uuid::Uuid;
 
@@ -32,6 +32,7 @@ fn apply(index: &Generation, texts: &[Event], position: u64) {
             tenant: text.tenant,
             event_id: text.id,
             document: text.text.as_deref().map(|words| Document {
+                layer: Layer::Events,
                 scope: &text.scope,
                 revision: text.revision,
                 observed_at: Timestamp::from_micros(text.observed_at),

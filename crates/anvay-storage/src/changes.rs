@@ -6,7 +6,7 @@ use rocksdb::{Direction, IteratorMode, WriteBatch};
 use uuid::Uuid;
 
 use crate::capture::{event_key, location_key};
-use crate::keys::{ACCESS, CHANGES, EVENTS, Key, Kind, META};
+use crate::keys::{ACCESS, CHANGES, EVENTS, KNOWLEDGE, Key, Kind, META};
 use crate::records::{Change, Event, EventLocation, decode};
 use crate::{Store, StoreError};
 
@@ -87,11 +87,29 @@ impl Store {
     pub fn event_ids_after(
         &self, tenant: Uuid, after: Option<Uuid>, limit: usize,
     ) -> Result<Vec<Uuid>, StoreError> {
-        let prefix = Key::tenant(Kind::EventById, tenant).into_bytes();
-        let start = location_key(tenant, after.unwrap_or_default());
+        self.ids_after(EVENTS, Kind::EventById, tenant, after, limit)
+    }
+
+    /// Up to `limit` of the tenant's claim IDs after `after`, in order.
+    ///
+    /// # Errors
+    /// Fails if the scan fails.
+    pub fn claim_ids_after(
+        &self, tenant: Uuid, after: Option<Uuid>, limit: usize,
+    ) -> Result<Vec<Uuid>, StoreError> {
+        self.ids_after(KNOWLEDGE, Kind::ClaimPlace, tenant, after, limit)
+    }
+
+    /// For records whose key is the tenant and an ID.
+    fn ids_after(
+        &self, family: &str, kind: Kind, tenant: Uuid, after: Option<Uuid>, limit: usize,
+    ) -> Result<Vec<Uuid>, StoreError> {
+        let prefix = Key::tenant(kind, tenant).into_bytes();
+        let start =
+            Key::tenant(kind, tenant).fixed(after.unwrap_or_default().as_bytes()).into_bytes();
         let mode = IteratorMode::From(&start, Direction::Forward);
         let mut found = Vec::new();
-        for entry in self.db.iterator_cf(self.family(EVENTS)?, mode) {
+        for entry in self.db.iterator_cf(self.family(family)?, mode) {
             let (key, _) = entry?;
             let Some(id) = key.strip_prefix(prefix.as_slice()) else { break };
             let id = Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)?;

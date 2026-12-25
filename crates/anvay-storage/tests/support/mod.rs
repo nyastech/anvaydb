@@ -44,6 +44,7 @@ pub fn login(store: &Store, token: &str) -> Identity {
     store.authenticate(token, NOW).unwrap()
 }
 
+#[allow(dead_code)]
 pub fn request(text: &str) -> CaptureRequest {
     CaptureRequest {
         scope: ScopePath::parse(SCOPE).unwrap(),

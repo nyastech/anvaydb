@@ -61,9 +61,17 @@ pub struct Entry {
     pub digest: u64,
 }
 
-/// The searchable state of one event.
+/// Facts are ranked apart from events, so that neither affects the other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    Events,
+    Facts,
+}
+
+/// The searchable state of one event or claim.
 #[derive(Debug, Clone)]
 pub struct Document<'a> {
+    pub layer: Layer,
     pub scope: &'a ScopePath,
     pub revision: u64,
     pub observed_at: Timestamp,
@@ -113,8 +121,13 @@ fn schema() -> (Schema, Fields) {
 }
 
 /// The tenant is part of the term, so equal scope names never meet.
-pub fn scope_term(field: Field, tenant: Uuid, scope: &ScopePath) -> Term {
-    Term::from_field_text(field, &format!("{}/{}", tenant.simple(), scope.as_str()))
+pub fn scope_term(field: Field, tenant: Uuid, layer: Layer, scope: &ScopePath) -> Term {
+    // No scope starts with a slash, so the two never meet either.
+    let start = match layer {
+        Layer::Events => "",
+        Layer::Facts => "/",
+    };
+    Term::from_field_text(field, &format!("{}/{start}{}", tenant.simple(), scope.as_str()))
 }
 
 fn event_term(field: Field, tenant: Uuid, event_id: Uuid) -> Term {
@@ -129,8 +142,13 @@ fn tokens(words: Vec<String>) -> PreTokenizedString {
     }
 }
 
-fn digest(tenant: Uuid, scope: &ScopePath, words: &Words) -> u64 {
+fn digest(tenant: Uuid, document: &Document<'_>, words: &Words) -> u64 {
+    let scope = document.scope;
     let start = crc32c::crc32c_append(crc32c::crc32c(tenant.as_bytes()), scope.as_str().as_bytes());
+    let start = match document.layer {
+        Layer::Events => start,
+        Layer::Facts => crc32c::crc32c_append(start, b"/"),
+    };
     let sum = |words: &[String]| {
         words.iter().fold(start, |sum, word| {
             crc32c::crc32c_append(crc32c::crc32c_append(sum, word.as_bytes()), b" ")
@@ -304,10 +322,10 @@ impl Generation {
         let words = split(document.text);
         let (id_high, id_low) = event_id.as_u64_pair();
         let mut fields = TantivyDocument::new();
-        fields.add_u64(self.fields.digest, digest(tenant, document.scope, &words));
+        fields.add_u64(self.fields.digest, digest(tenant, document, &words));
         let term = |term: Term| term.value().as_str().unwrap_or_default().to_owned();
         fields.add_text(event, term(event_term(event, tenant, event_id)));
-        fields.add_text(scope, term(scope_term(scope, tenant, document.scope)));
+        fields.add_text(scope, term(scope_term(scope, tenant, document.layer, document.scope)));
         fields.add_pre_tokenized_text(exact, tokens(words.exact));
         fields.add_pre_tokenized_text(roots, tokens(words.roots));
         fields.add_u64(self.fields.revision, document.revision);
