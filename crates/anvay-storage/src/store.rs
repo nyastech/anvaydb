@@ -14,7 +14,8 @@ use uuid::Uuid;
 
 use crate::format::{DataDir, Format, create_private};
 use crate::keys::{
-    CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, Key, Kind, META, STORE_ID, VECTORS,
+    CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, KNOWLEDGE, Key, Kind, META, STORE_ID,
+    VECTORS,
 };
 use crate::queue::QueueIndex;
 use crate::records::{decode, encode};
@@ -92,6 +93,12 @@ fn family<'a>(db: &'a DB, name: &str) -> Result<&'a ColumnFamily, StoreError> {
     db.cf_handle(name).ok_or(StoreError::Inconsistent("column family is missing"))
 }
 
+fn record_options() -> rocksdb::Options {
+    let mut options = rocksdb::Options::default();
+    options.set_compression_type(DBCompressionType::Lz4);
+    options
+}
+
 /// Large values that are read in order, and do not compress.
 fn vector_options() -> rocksdb::Options {
     let mut blocks = BlockBasedOptions::default();
@@ -118,20 +125,23 @@ fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, Store
     options.set_wal_recovery_mode(DBRecoveryMode::TolerateCorruptedTailRecords);
     options.set_track_and_verify_wals_in_manifest(true);
     // Families do not inherit these options, so each gets its own.
-    let mut families: Vec<_> = FAMILIES
-        .map(|name| {
-            let mut options = rocksdb::Options::default();
-            options.set_compression_type(DBCompressionType::Lz4);
-            ColumnFamilyDescriptor::new(name, options)
-        })
-        .into();
+    let mut families: Vec<_> =
+        FAMILIES.map(|name| ColumnFamilyDescriptor::new(name, record_options())).into();
     // Every family that exists must be opened.
     let created = path.join("CURRENT").exists();
-    let has_vectors = created && DB::list_cf(&options, path)?.iter().any(|name| name == VECTORS);
+    let existing = if created { DB::list_cf(&options, path)? } else { Vec::new() };
+    let has = |family: &str| existing.iter().any(|name| name == family);
+    let (has_vectors, has_facts) = (has(VECTORS), has(KNOWLEDGE));
+    if has_facts {
+        families.push(ColumnFamilyDescriptor::new(KNOWLEDGE, record_options()));
+    }
     if has_vectors {
         families.push(ColumnFamilyDescriptor::new(VECTORS, vector_options()));
     }
     let mut db = DB::open_cf_descriptors(&options, path, families)?;
+    if !has_facts {
+        db.create_cf(KNOWLEDGE, &record_options())?;
+    }
     if vectors && !has_vectors {
         db.create_cf(VECTORS, &vector_options())?;
     }

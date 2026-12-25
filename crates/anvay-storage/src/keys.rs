@@ -10,6 +10,8 @@ pub const JOBS: &str = "jobs";
 pub const CHANGES: &str = "changes";
 /// Only in stores that have used vectors, since older servers cannot open it.
 pub const VECTORS: &str = "vectors";
+/// Facts. Stores made before it get it when they are opened.
+pub const KNOWLEDGE: &str = "knowledge";
 pub const FAMILIES: [&str; 5] = [META, ACCESS, EVENTS, JOBS, CHANGES];
 
 pub const STORE_ID: &[u8] = b"store_id";
@@ -38,6 +40,16 @@ pub enum Kind {
     VectorPosition = 15,
     /// The newest change that added or replaced an event of a scope.
     NewestInScope = 16,
+    /// A claim, ordered by scope and subject.
+    Claim = 17,
+    /// The scope and subject that a claim is under.
+    ClaimPlace = 18,
+    /// Versions that are known now.
+    Known = 19,
+    /// Versions that a correction closed, ordered by when that was.
+    Closed = 20,
+    FactReceipt = 21,
+    NewestFactInScope = 22,
 }
 
 pub struct Key(Vec<u8>);

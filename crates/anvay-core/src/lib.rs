@@ -3,6 +3,7 @@
 mod access;
 mod capture;
 mod error;
+mod fact;
 mod job;
 mod json;
 mod readable;
@@ -12,6 +13,9 @@ mod timestamp;
 pub use access::{Action, Denied, Grant, authorize};
 pub use capture::{CaptureRequest, Content, Fingerprint, Modality, not_null};
 pub use error::InvalidInput;
+pub use fact::{
+    Basis, Cardinality, Claim, Correction, Outcome, Span, Version, check_value, conflicts, correct,
+};
 pub use job::{JobError, JobPolicy};
 pub use scope::{Principal, ScopePath};
 pub use timestamp::Timestamp;

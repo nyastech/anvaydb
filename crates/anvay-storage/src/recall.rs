@@ -132,7 +132,11 @@ impl Store {
         let Some(LoggedChange { change, .. }) = last.first() else { return Ok(true) };
         let (Change::Insert { event_id }
         | Change::Replace { event_id }
-        | Change::Remove { event_id }) = change;
+        | Change::Remove { event_id }) = change
+        else {
+            // Only builds that keep the newest changes know facts.
+            return Ok(true);
+        };
         // Only builds that keep the newest changes can remove events.
         let Some(location) = self.location(tenant, *event_id)? else { return Ok(true) };
         let marked = self.get::<u64>(EVENTS, &newest_key(tenant, &location.scope))?;

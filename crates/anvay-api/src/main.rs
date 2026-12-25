@@ -80,14 +80,21 @@ const fn is_token_byte(byte: u8) -> bool {
 fn provision_demo(store: &Store, token: &str) -> Result<(), Box<dyn Error>> {
     let principal = Principal::parse(DEMO_ACTOR)?;
     let scope = ScopePath::parse(DEMO_SCOPE)?;
-    let grants =
-        [Action::Capture, Action::Lookup, Action::Recall, Action::Operate].map(|action| Grant {
-            principal: principal.clone(),
-            scope: scope.clone(),
-            action,
-            expires_at: None,
-            revoked: false,
-        });
+    let grants = [
+        Action::Capture,
+        Action::Lookup,
+        Action::Recall,
+        Action::Operate,
+        Action::Assert,
+        Action::Decide,
+    ]
+    .map(|action| Grant {
+        principal: principal.clone(),
+        scope: scope.clone(),
+        action,
+        expires_at: None,
+        revoked: false,
+    });
     Ok(store.provision(DEMO_TENANT, &principal, token, &grants)?)
 }
 

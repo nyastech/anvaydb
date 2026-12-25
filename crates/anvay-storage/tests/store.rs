@@ -491,7 +491,7 @@ fn every_column_family_uses_lz4() {
     let files = fs::read_dir(dir.path().join("db")).unwrap().map(|entry| entry.unwrap().path());
     let options = files.filter(|path| path.to_string_lossy().contains("OPTIONS-")).max().unwrap();
     let text = fs::read_to_string(options).unwrap();
-    for name in ["meta", "access", "events", "jobs", "changes"] {
+    for name in ["meta", "access", "events", "jobs", "changes", "knowledge"] {
         let (_, section) = text.split_once(&format!("[CFOptions \"{name}\"]")).unwrap();
         let section = section.split_once("[TableOptions").unwrap().0;
         assert!(section.contains("  compression=kLZ4Compression"), "{name}");
