@@ -62,8 +62,10 @@ pub struct Answer {
 /// How far a recall of facts went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Recalled {
-    /// No claim was left out because it has changed since the index saw it.
+    /// Nothing was left out because it has changed since the index saw it.
     pub unchanged: bool,
+    /// A claim was left out because its records are damaged.
+    pub unreadable: bool,
     /// All candidates were read, or left out for one of the reasons known.
     pub finished: bool,
 }
@@ -194,7 +196,8 @@ impl Store {
         }
         if let Some(moment) = known_at {
             let changed = (head.created_at, head.recorded_at);
-            self.closed_at(view, space, claim_id, moment, changed, collect)?;
+            let seeks = self.closed_at(view, space, claim_id, moment, changed, collect)?;
+            used.reads += seeks;
         }
         found.sort_by_key(|version| version.recorded.from);
         Ok(found)
@@ -283,8 +286,10 @@ impl Reader<'_> {
 
 impl Store {
     /// Passes the claims that are still as the index saw them to `each`, in order,
-    /// with the versions that hold and are known now, until it returns `false`. A
-    /// candidate is a claim ID with the number of the change that the index saw.
+    /// with the versions that hold and are known now, until it returns `false`. If
+    /// only unverified values have changed, it passes the verified ones, so that
+    /// nobody can hide these by guessing. A candidate is a claim ID with the number
+    /// of the change that the index saw.
     ///
     /// # Errors
     /// Returns [`StoreError::Denied`] unless the caller may recall the scope.
@@ -297,7 +302,7 @@ impl Store {
         self.check_access_at(&view, identity, scope, Action::Recall, &clock)?;
         let space = Space { tenant: identity.tenant(), scope };
         let now = clock();
-        let mut recalled = Recalled { unchanged: true, finished: true };
+        let mut recalled = Recalled { unchanged: true, unreadable: false, finished: true };
         let mut used = Used::default();
         for (claim_id, sequence) in candidates {
             if used.reads > MAX_READS {
@@ -309,14 +314,14 @@ impl Store {
                 // One damaged claim must not hide the others.
                 Err(error) if error.is_damage() => {
                     tracing::error!(%claim_id, %error, "a claim cannot be read, so recall leaves it out");
+                    recalled.unreadable = true;
                     continue;
                 }
                 state => state?,
             };
-            let Some(state) = state else {
-                recalled.unchanged = false;
-                continue;
-            };
+            let (state, current) = state.map_or((None, false), |(state, now)| (Some(state), now));
+            recalled.unchanged &= current;
+            let Some(state) = state else { continue };
             if !state.versions.is_empty() && !each(state) {
                 recalled.finished = false;
                 break;
@@ -325,11 +330,12 @@ impl Store {
         Ok(recalled)
     }
 
-    /// Nothing if the claim has changed since `sequence`.
+    /// Nothing if a verified value has changed since `sequence`. Also returns whether
+    /// nothing else has.
     fn claim_now(
         &self, view: &Snapshot<'_>, space: Space<'_>, (claim_id, sequence): (Uuid, u64),
         now: Timestamp, used: &mut Used,
-    ) -> Result<Option<ClaimState>, StoreError> {
+    ) -> Result<Option<(ClaimState, bool)>, StoreError> {
         let place: Option<Place> =
             self.get_at(view, KNOWLEDGE, &place_key(space.tenant, claim_id))?;
         // What the index says about scopes is not trusted.
@@ -338,12 +344,15 @@ impl Store {
         };
         let key = space.head(&place.subject, &place.predicate, claim_id);
         let head = self.get_at::<Head>(view, KNOWLEDGE, &key)?.ok_or(StoreError::Corrupt)?;
-        if head.sequence != sequence {
+        let current = head.sequence == sequence;
+        if !current && (head.verified_sequence == 0 || head.verified_sequence > sequence) {
             return Ok(None);
         }
-        let versions = self.versions_at(view, space, (claim_id, &head), now, None, used)?;
+        let mut versions = self.versions_at(view, space, (claim_id, &head), now, None, used)?;
+        versions.retain(|version| current || version.verified);
         let Head { claim, cardinality, revision, .. } = head;
-        Ok(Some(ClaimState { claim_id, claim, cardinality, revision, versions }))
+        let state = ClaimState { claim_id, claim, cardinality, revision, versions };
+        Ok(Some((state, current)))
     }
 
     /// Whether a change after `position` added or changed a claim of this scope.

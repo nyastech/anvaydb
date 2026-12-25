@@ -415,8 +415,8 @@ components:
           type: boolean
           description: >
             Facts that match may have been left out: for the limit, for the text
-            budget, because too many candidates do not hold now, or as unverified
-            values of a claim beyond the newest two.
+            budget, because too many candidates do not hold now, because their stored
+            data is damaged, or as unverified values of a claim beyond the newest two.
         index:
           type: object
           required: [up_to_date]
@@ -455,7 +455,7 @@ components:
         modality: { $ref: "#/components/schemas/Modality" }
         context: { $ref: "#/components/schemas/Context" }
         recorded_at: { type: string, format: date-time }
-    FactName: { type: string, minLength: 1, description: "At most 256 bytes in UTF-8, without outer spaces or control characters" }
+    FactName: { type: string, minLength: 1, description: "At most 256 bytes in UTF-8, without outer spaces, line breaks or control characters" }
     Qualifiers: { type: object, maxProperties: 8, additionalProperties: { $ref: "#/components/schemas/FactName" }, description: Part of what the claim is about }
     FactValue: { type: [string, number, boolean], description: "A text of at most 4096 bytes in UTF-8, without control characters but line breaks and tabs, or an exactly storable number. 5 and 5.0 are the same" }
     Period:
@@ -479,7 +479,7 @@ components:
         verified: { type: boolean, default: false }
         cardinality: { enum: [one, many], default: one, description: "How many verified values the claim can have at a time. The first verified value decides it, and an unverified one ignores it" }
         sources: { type: array, maxItems: 16, items: { type: string, format: uuid }, description: Events of this scope that the caller may look up }
-        reason: { type: string, minLength: 1, description: At most 1024 bytes in UTF-8 }
+        reason: { type: string, minLength: 1, description: "At most 1024 bytes in UTF-8, without control characters but line breaks and tabs" }
         idempotency_key: { type: string, minLength: 1, description: At most 256 bytes in UTF-8 }
     Correct:
       type: object
@@ -495,7 +495,7 @@ components:
         based_on: { type: integer, minimum: 1, description: The revision that the caller saw }
         replaces: { $ref: "#/components/schemas/FactValue" }
         sources: { type: array, maxItems: 16, items: { type: string, format: uuid } }
-        reason: { type: string, minLength: 1 }
+        reason: { type: string, minLength: 1, description: "At most 1024 bytes in UTF-8, without control characters but line breaks and tabs" }
         idempotency_key: { type: string, minLength: 1 }
     Recorded:
       type: object
@@ -535,7 +535,9 @@ components:
         sources: { type: array, items: { type: string, format: uuid } }
         reason: { type: [string, "null"] }
         closed_by:
-          description: Who corrected or withdrew it, for a version that is no longer known
+          description: >
+            For a version that is no longer known, who corrected or withdrew it, or
+            made the unverified statement that took its place
           oneOf:
             - { type: "null" }
             - type: object

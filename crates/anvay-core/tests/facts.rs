@@ -159,6 +159,9 @@ fn only_whole_numbers_are_written_differently() {
         (json!(5.0), json!(5)),
         (json!(-0.0), json!(0)),
         (json!(-7.0), json!(-7)),
+        // Not the exact value of the nearest double, which nobody sent.
+        (json!(1.234_567_890_123_456_8e18), json!(1_234_567_890_123_456_800_i64)),
+        (json!(-1.234_567_890_123_456_8e18), json!(-1_234_567_890_123_456_800_i64)),
         (json!(1e19), json!(10_000_000_000_000_000_000_u64)),
     ] {
         assert_eq!(normalize(given), expected);
@@ -183,7 +186,7 @@ fn invalid_claims_spans_and_values_are_refused() {
     for value in [json!(0), json!(false), json!("x".repeat(4_096)), json!("a\n\tb")] {
         assert!(check_value(&value).is_ok());
     }
-    for subject in ["", " a", "a\n", &"x".repeat(257)] {
+    for subject in ["", " a", "a\n", "a\u{2028}b", "a\u{85}b", &"x".repeat(257)] {
         let qualifiers = BTreeMap::new();
         let claim = Claim { subject: subject.into(), predicate: "p".into(), qualifiers };
         assert!(claim.validate().is_err());

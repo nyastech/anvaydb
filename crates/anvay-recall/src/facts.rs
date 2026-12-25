@@ -1,8 +1,9 @@
 //! Facts of one scope that match a query.
 
-use anvay_core::{Claim, ScopePath, Timestamp, Version};
+use anvay_core::{Claim, ScopePath, Timestamp, Version, breaks_or_controls};
 use anvay_index::Unavailable;
 use anvay_storage::{ClaimState, Identity};
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::{Question, Recall, RecallError, SPARE};
@@ -32,11 +33,16 @@ const MOST_CANDIDATES: usize = 1_000;
 /// Of one claim, so that guesses cannot crowd out everything else.
 const MOST_UNVERIFIED: usize = 2;
 
+fn escaped(value: &Value) -> String {
+    // The breaks that JSON leaves as they are.
+    value.to_string().replace('\u{2028}', "\\u2028").replace('\u{2029}', "\\u2029")
+}
+
 /// In one line, whatever the value is, so that it cannot look like another fact.
 fn describe(claim: &Claim, Version { value, verified, .. }: &Version) -> String {
     let Claim { subject, predicate, qualifiers } = claim;
-    let plain = value.as_str().filter(|text| !text.contains(char::is_control));
-    let value = plain.map_or_else(|| value.to_string(), str::to_owned);
+    let plain = value.as_str().filter(|text| !text.contains(breaks_or_controls));
+    let value = plain.map_or_else(|| escaped(value), str::to_owned);
     let mark = if *verified { "" } else { "Unverified: " };
     let qualifiers: Vec<_> =
         qualifiers.iter().map(|(name, value)| format!("{name}: {value}")).collect();
@@ -57,9 +63,9 @@ impl Recall {
             return Ok(facts);
         }
         for most in [question.facts + SPARE, MOST_CANDIDATES] {
-            let all;
-            (facts, all) = self.facts_among(most, identity, scope, question, budget, &clock)?;
-            if all || facts.more {
+            let done;
+            (facts, done) = self.facts_among(most, identity, scope, question, budget, &clock)?;
+            if done {
                 return Ok(facts);
             }
         }
@@ -67,7 +73,8 @@ impl Recall {
         Ok(facts)
     }
 
-    /// The facts among the first candidates, and whether these were all.
+    /// The facts among the first candidates, and whether more candidates cannot add
+    /// any. That something was left out here is no reason to stop.
     fn facts_among(
         &self, most: usize, identity: &Identity, scope: &ScopePath, question: &Question<'_>,
         budget: usize, clock: impl Fn() -> Timestamp,
@@ -104,7 +111,7 @@ impl Recall {
             true
         })?;
         facts.up_to_date = recalled.unchanged && !changed;
-        facts.more = left_out || !recalled.finished;
-        Ok((facts, all))
+        facts.more = left_out || recalled.unreadable || !recalled.finished;
+        Ok((facts, all || !recalled.finished))
     }
 }

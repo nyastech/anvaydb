@@ -17,6 +17,8 @@ const SEED: u64 = 20_261_226;
 const CHANGES: usize = 10_000;
 /// Independent stores, each with its share of the changes.
 const SHARES: usize = 8;
+/// Before 1970, and passes it on the way.
+const START: i64 = -1_000;
 /// In each store.
 const CLAIMS: i64 = 25;
 
@@ -34,10 +36,10 @@ impl Random {
 }
 
 /// An unverified value that no verified answer may show.
-fn guess(random: &mut Random, index: usize) -> FactRequest {
-    let start = Timestamp::from_micros(random.below(60) - 10);
+fn guess(index: usize, value: i64, start: i64) -> FactRequest {
+    let start = Timestamp::from_micros(start);
     let change = FactChange::Record {
-        value: json!(100 + random.below(80)),
+        value: json!(value),
         valid: Span { from: start, to: None },
         verified: false,
         cardinality: Cardinality::One,
@@ -70,6 +72,9 @@ struct Oracle {
     steps: Vec<(i64, Step)>,
     /// When the claim last changed in any way.
     changed: Option<i64>,
+    /// Unverified values with their starts, and since when and until when each is
+    /// known.
+    guesses: Vec<(i64, i64, i64, i64)>,
 }
 
 impl Oracle {
@@ -97,6 +102,25 @@ impl Oracle {
             held.extend(step.value);
         }
         held
+    }
+
+    /// A repetition takes the place of what was said before.
+    fn guess(&mut self, value: i64, start: i64, now: i64) {
+        for (said, since, _, until) in &mut self.guesses {
+            if (*said, *since, *until) == (value, start, i64::MAX) {
+                *until = now;
+            }
+        }
+        self.guesses.push((value, start, now, i64::MAX));
+    }
+
+    fn guessed(&self, valid_at: i64, known_at: i64) -> Vec<i64> {
+        let holds = |(_, start, from, until): &&(i64, i64, i64, i64)| {
+            valid_at >= *start && known_at >= *from && known_at < *until
+        };
+        let mut values: Vec<_> = self.guesses.iter().filter(holds).map(|guess| guess.0).collect();
+        values.sort_unstable();
+        values
     }
 
     /// Every moment at which an answer can change, within a step's span.
@@ -162,7 +186,10 @@ fn request(index: usize, many: bool, step: &Step, based_on: u64) -> FactRequest 
     }
 }
 
-fn answers(store: &Store, caller: &Identity, index: usize, valid: i64, known: i64) -> Vec<i64> {
+/// The verified and the unverified values.
+fn answers(
+    store: &Store, caller: &Identity, index: usize, valid: i64, known: i64,
+) -> [Vec<i64>; 2] {
     let question = Question {
         subject: claim(index).subject,
         predicate: None,
@@ -173,11 +200,13 @@ fn answers(store: &Store, caller: &Identity, index: usize, valid: i64, known: i6
     };
     let scope = ScopePath::parse(SCOPE).unwrap();
     let answer = store.ask(caller, &scope, &question, || support::NOW).unwrap();
-    let versions =
-        answer.claims.into_iter().flat_map(|claim| claim.versions).filter(|v| v.verified);
-    let mut values: Vec<_> = versions.map(|v| Value::as_i64(&v.value).unwrap()).collect();
-    values.sort_unstable();
-    values
+    let versions: Vec<_> = answer.claims.into_iter().flat_map(|claim| claim.versions).collect();
+    [true, false].map(|verified| {
+        let wanted = versions.iter().filter(|version| version.verified == verified);
+        let mut values: Vec<_> = wanted.map(|v| Value::as_i64(&v.value).unwrap()).collect();
+        values.sort_unstable();
+        values
+    })
 }
 
 /// Both sides of every edge that the step made or could have made.
@@ -185,13 +214,14 @@ fn check(
     store: &Store, caller: &Identity, index: usize, oracle: &Oracle, step: &Step,
 ) -> (usize, usize) {
     let many = index % 4 == 3;
-    let known = oracle.steps.last().map_or(0, |(known, _)| *known);
-    let earlier = oracle.steps.get(oracle.steps.len() / 2).map_or(0, |(known, _)| *known);
+    let known = oracle.steps.last().map_or(START, |(known, _)| *known);
+    let earlier = oracle.steps.get(oracle.steps.len() / 2).map_or(START, |(known, _)| *known);
     let (mut asked, mut wrong) = (0, 0);
     for edge in [Some(step.start), step.end].into_iter().flatten() {
         for valid in [edge - 1, edge] {
             for known in [known - 1, known, known + 1, earlier - 1, earlier] {
-                let expected: Vec<_> = oracle.values(many, valid, known).into_iter().collect();
+                let verified = oracle.values(many, valid, known).into_iter().collect();
+                let expected = [verified, oracle.guessed(valid, known)];
                 asked += 1;
                 wrong += usize::from(answers(store, caller, index, valid, known) != expected);
             }
@@ -204,6 +234,20 @@ fn check(
 /// were asked after it and answered wrongly.
 type Change = (bool, bool, usize, usize);
 
+/// Makes an unverified change.
+fn say(
+    store: &Store, caller: &Identity, random: &mut Random, index: usize, oracle: &mut Oracle,
+    clock: i64,
+) {
+    // So few that they are often repeated.
+    let (value, start) = (100 + random.below(3), random.below(3) * 10);
+    let sent = guess(index, value, start);
+    let recorded = store.change_fact(caller, &sent, || Timestamp::from_micros(clock));
+    let now = oracle.known_from(clock);
+    assert_eq!(recorded.unwrap().recorded_at.as_micros(), now);
+    oracle.guess(value, start, now);
+}
+
 /// Makes changes in a store of its own.
 fn run(share: u64) -> Vec<Change> {
     let dir = tempfile::tempdir().unwrap();
@@ -215,7 +259,7 @@ fn run(share: u64) -> Vec<Change> {
     let caller = login(&store, "t");
     let mut random = Random(SEED + share);
     let mut oracles: Vec<Oracle> = (0..CLAIMS).map(|_| Oracle::default()).collect();
-    let (mut changes, mut clock) = (Vec::new(), 1_000);
+    let (mut changes, mut clock) = (Vec::new(), START);
     for _ in 0..CHANGES / SHARES {
         let index = usize::try_from(random.below(CLAIMS)).unwrap();
         let many = index % 4 == 3;
@@ -224,9 +268,7 @@ fn run(share: u64) -> Vec<Change> {
         clock += random.below(12) - 3;
         let oracle = &mut oracles[index];
         if random.below(3) == 0 {
-            let guess = guess(&mut random, index);
-            let recorded = store.change_fact(&caller, &guess, || Timestamp::from_micros(clock));
-            assert_eq!(recorded.unwrap().recorded_at.as_micros(), oracle.known_from(clock));
+            say(&store, &caller, &mut random, index, oracle, clock);
         }
         let based_on = u64::try_from(oracle.steps.len()).unwrap();
         let sent = request(index, many, &step, based_on);

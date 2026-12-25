@@ -62,17 +62,20 @@ impl Store {
 
     /// Passes each version that was known at `moment` and is closed to `each`,
     /// with its stored size. `changed` spans the claim's first and last change.
+    /// Returns in how many places it looked.
     pub(super) fn closed_at(
         &self, view: &Snapshot<'_>, space: Space<'_>, claim_id: Uuid, moment: Timestamp,
         changed: (Timestamp, Timestamp), mut each: impl FnMut(Version, usize),
-    ) -> Result<(), StoreError> {
+    ) -> Result<usize, StoreError> {
         let (created, latest) = changed;
         // Nothing was known before, and nothing was closed after.
         if moment < created || moment >= latest {
-            return Ok(());
+            return Ok(0);
         }
         let moment = ordered(moment);
+        let mut places = 0;
         for height in 0..=height(ordered(created), ordered(latest)) {
+            places += 1;
             let node = node(moment, height);
             let after = moment >= node;
             let kind = if after { Kind::ClosedByEnd } else { Kind::ClosedByStart };
@@ -90,6 +93,6 @@ impl Store {
                 each(decode(&value)?, value.len());
             }
         }
-        Ok(())
+        Ok(places)
     }
 }

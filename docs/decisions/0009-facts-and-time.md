@@ -53,8 +53,10 @@ Status: accepted for phase 5.
 ## Access
 - `Assert` allows unverified facts, and `Decide` verified facts and corrections.
   Asking takes `Recall`. All are for exactly one scope, as before.
-- A denied caller cannot tell whether a claim exists. One who may decide learns the
-  present revision from a conflict, and nothing else.
+- A denied caller cannot tell whether a claim exists.
+  One who may decide, but not recall, learns from refusals which revision and
+  number of values a claim has, and can test whether a value is there. Give
+  `Decide` only to those who may know the facts of the scope.
 
 ## Search
 - A claim is one document in the text index: subject, predicate, qualifiers and
@@ -69,6 +71,10 @@ Status: accepted for phase 5.
 - The index also has values that do not hold now. If too few of the first
   candidates do, up to 1,000 are read. A recall says whether facts that match may
   have been left out.
+- If only unverified values of a claim have changed since the index saw it, its
+  verified ones are still returned. The recall is then not up to date.
+- Very many large unverified statements can use up what one recall may read. It
+  then says that facts may be missing.
 
 ## Storage
 - Facts are in a new column family, `knowledge`. Opening a store with this version

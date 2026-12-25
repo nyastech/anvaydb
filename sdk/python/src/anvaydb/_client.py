@@ -64,7 +64,8 @@ class Version:
     #: Events that support it.
     sources: tuple[str, ...]
     reason: str | None
-    #: Who corrected or withdrew it, if it is no longer known.
+    #: Who corrected or withdrew it, or replaced it by another unverified
+    #: statement, if it is no longer known.
     closed_by: Basis | None = None
 
 

@@ -4,6 +4,7 @@
 mod support;
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp};
@@ -321,6 +322,14 @@ async fn at_once<F: Future<Output = ()> + Send + 'static>(
     }
 }
 
+async fn until(made: &AtomicBool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !made.load(Ordering::Relaxed) {
+        assert!(Instant::now() < deadline);
+        sleep(Duration::from_millis(1)).await;
+    }
+}
+
 #[tokio::test]
 async fn v07_13_a_kill_during_corrections_loses_no_confirmed_one() {
     let dir = tempfile::tempdir().unwrap();
@@ -336,6 +345,8 @@ async fn v07_13_a_kill_during_corrections_loses_no_confirmed_one() {
         if revision > 0 {
             assert_eq!(values(&base, &json!({})).await, [json!(revision)]);
         }
+        let made = Arc::new(AtomicBool::new(false));
+        let first = Arc::clone(&made);
         let sending = tokio::spawn(async move {
             loop {
                 let next = json!(revision + 1);
@@ -347,12 +358,16 @@ async fn v07_13_a_kill_during_corrections_loses_no_confirmed_one() {
                     Client::new().post(format!("{base}/v1/facts/correct")).json(&next)
                 };
                 match response.bearer_auth(TOKEN).send().await {
-                    Ok(response) if response.status() == 201 => revision += 1,
+                    Ok(response) if response.status() == 201 => {
+                        revision += 1;
+                        first.store(true, Ordering::Relaxed);
+                    }
                     _ => return revision,
                 }
             }
         });
-        sleep(Duration::from_millis(150 + 37 * round)).await;
+        until(&made).await;
+        sleep(Duration::from_millis(37 * round)).await;
         drop(server);
         let last = sending.await.unwrap();
         assert!(last > confirmed);

@@ -4,12 +4,12 @@
 
 mod support;
 
-use anvay_core::{Cardinality, Correction};
+use anvay_core::{Action, Cardinality, Correction, Principal};
 use anvay_storage::{Answer, FactChange, FactRequest, Identity, Question, Store, StoreError};
 use rocksdb::IteratorMode;
 use serde_json::{Value, json};
 use support::facts::*;
-use support::{NOW, SCOPE, database, login, open};
+use support::{NOW, SCOPE, database, grant, login, open};
 
 fn ask(store: &Store, caller: &Identity, predicate: Option<&str>, known: Option<i64>) -> Answer {
     let question = Question {
@@ -77,6 +77,20 @@ fn v07_10_a_repeated_unverified_value_is_there_once() {
     }
     assert_eq!(unverified(&store, &caller, None), [2, 1]);
     assert_eq!(unverified(&store, &caller, Some(11)).len(), 2);
+    // Another span, or another author, is another statement.
+    let cardinality = Cardinality::One;
+    let valid = span(0, 100);
+    send(
+        &store,
+        &caller,
+        &fact(FactChange::Record { value: json!(1), valid, verified: false, cardinality }),
+        14,
+    );
+    let other = Principal::parse("agent:two").unwrap();
+    store.add_credential(caller.tenant(), &other, "two", None).unwrap();
+    store.put_grant(caller.tenant(), &grant("agent:two", SCOPE, Action::Assert)).unwrap();
+    send(&store, &login(&store, "two"), &guess(json!(1)), 15);
+    assert_eq!(unverified(&store, &caller, None), [2, 1, 1, 1]);
 }
 
 #[test]
@@ -194,6 +208,25 @@ fn many_claims_end_an_answer_but_a_named_one_is_always_found() {
         assert_eq!(answer.claims[0].claim.predicate, predicate);
         assert_eq!(answer.more, predicate == "budget");
     }
+}
+
+#[test]
+fn looking_through_histories_counts_as_reading() {
+    const YEAR: i64 = 365 * 86_400_000_000;
+    let dir = in_memory();
+    let store = open(dir.path());
+    let caller = decider(&store, "t");
+    for number in 0..600 {
+        let mut fact = record(json!(1), span(0, 1));
+        fact.claim.predicate = format!("p{number}");
+        send(&store, &caller, &fact, 0);
+        let FactChange::Record { valid, .. } = &mut fact.change else { return };
+        *valid = span(1, 2);
+        send(&store, &caller, &fact, 2 * YEAR);
+    }
+    assert!(!ask(&store, &caller, None, None).more);
+    // Each history has about 47 places that may hold a version known then.
+    assert!(ask(&store, &caller, None, Some(YEAR)).more);
 }
 
 #[test]

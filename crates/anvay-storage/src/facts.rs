@@ -75,6 +75,8 @@ struct Head {
     revision: u64,
     /// The number of its latest entry in the change log.
     sequence: u64,
+    /// The same for the latest change of a verified value, or 0.
+    verified_sequence: u64,
     /// When it first and last changed.
     created_at: Timestamp,
     recorded_at: Timestamp,
@@ -84,14 +86,17 @@ impl Head {
     fn after(
         old: Option<Self>, claim: &Claim, change: &Change, sequence: u64, now: Timestamp,
     ) -> Self {
-        let (cardinality, revision, created_at) =
-            old.map_or((None, 0, now), |old| (old.cardinality, old.revision, old.created_at));
+        let created_at = old.as_ref().map_or(now, |old| old.created_at);
+        let (cardinality, revision, verified_sequence) =
+            old.map_or((None, 0, 0), |old| (old.cardinality, old.revision, old.verified_sequence));
         let cardinality = match change {
             Change::Record { verified: true, cardinality, .. } => Some(*cardinality),
             _ => cardinality,
         };
         let revision = revision + u64::from(change.is_verified());
-        Self { claim: claim.clone(), cardinality, revision, sequence, created_at, recorded_at: now }
+        let verified_sequence = if change.is_verified() { sequence } else { verified_sequence };
+        let (claim, recorded_at) = (claim.clone(), now);
+        Self { claim, cardinality, revision, sequence, verified_sequence, created_at, recorded_at }
     }
 }
 

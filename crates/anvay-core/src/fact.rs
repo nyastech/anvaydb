@@ -65,12 +65,22 @@ pub struct Claim {
     pub qualifiers: BTreeMap<String, String>,
 }
 
+/// Whether a character can break a line, or controls something else. Unicode does
+/// not count its own two separators as control characters.
+#[must_use]
+pub const fn breaks_or_controls(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 fn check_name(name: &str, field: &'static str) -> Result<(), InvalidInput> {
     if name.is_empty() || name.len() > MAX_NAME_BYTES {
         return Err(InvalidInput::new(field, "must be 1 to 256 bytes"));
     }
-    if name.trim() != name || name.chars().any(char::is_control) {
-        return Err(InvalidInput::new(field, "has outer spaces or control characters"));
+    if name.trim() != name || name.contains(breaks_or_controls) {
+        return Err(InvalidInput::new(
+            field,
+            "has outer spaces, line breaks or control characters",
+        ));
     }
     Ok(())
 }
@@ -142,7 +152,10 @@ impl Basis {
         }
         let reason = self.reason.as_deref();
         if reason.is_some_and(|text| !is_text(text, MAX_REASON_BYTES)) {
-            return Err(InvalidInput::new("reason", "must be a text of 1 to 1024 bytes"));
+            return Err(InvalidInput::new(
+                "reason",
+                "must be 1 to 1024 bytes without control characters",
+            ));
         }
         Ok(())
     }
@@ -178,7 +191,10 @@ pub fn check_value(value: &Value) -> Result<(), InvalidInput> {
     if fits {
         Ok(())
     } else {
-        Err(InvalidInput::new("value", "must be a number, a boolean or a text of 1 to 4096 bytes"))
+        Err(InvalidInput::new(
+            "value",
+            "must be a number, a boolean, or a text of 1 to 4096 bytes without control characters",
+        ))
     }
 }
 
@@ -186,9 +202,9 @@ pub fn check_value(value: &Value) -> Result<(), InvalidInput> {
 #[must_use]
 pub fn normalize(value: Value) -> Value {
     let whole = value.as_f64().filter(|number| value.is_f64() && number.fract() == 0.0);
-    // Without an exponent, such a number is its own exact text. Adding zero takes
-    // the sign from a zero.
-    let same = whole.and_then(|number| serde_json::from_str(&format!("{:.0}", number + 0.0)).ok());
+    // The shortest digits that name this number, which are those that were sent.
+    // Adding zero takes the sign from a zero.
+    let same = whole.and_then(|number| serde_json::from_str(&(number + 0.0).to_string()).ok());
     match same {
         Some(Value::Number(number)) if number.is_i64() || number.is_u64() => Value::Number(number),
         _ => value,

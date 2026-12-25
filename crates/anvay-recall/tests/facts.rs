@@ -31,7 +31,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let dir = tempdir().unwrap();
-        let store = Arc::new(Store::open(dir.path(), Options::default()).unwrap());
+        let store = Store::open(dir.path(), Options::default()).unwrap();
         let actor = Principal::parse("agent:one").unwrap();
         let grants = [Action::Recall, Action::Assert, Action::Decide].map(|action| Grant {
             principal: actor.clone(),
@@ -41,6 +41,12 @@ impl Fixture {
             revoked: false,
         });
         store.provision(Uuid::now_v7(), &actor, "token", &grants).unwrap();
+        drop(store);
+        Self::open(dir)
+    }
+
+    fn open(dir: TempDir) -> Self {
+        let store = Arc::new(Store::open(dir.path(), Options::default()).unwrap());
         let caller = store.authenticate("token", NOW).unwrap();
         let index = Arc::new(TextIndex::open(Arc::clone(&store), dir.path()));
         let recall = Recall::new(Arc::clone(&store), Arc::clone(&index));
@@ -62,6 +68,10 @@ impl Fixture {
 
     fn recall(&self, text: &str, facts: usize, budget: usize) -> Pack {
         while self.index.step().unwrap() != Progress::Idle {}
+        self.recall_as_indexed(text, facts, budget)
+    }
+
+    fn recall_as_indexed(&self, text: &str, facts: usize, budget: usize) -> Pack {
         let question = Question { text, meaning: Meaning::Off, limit: 0, facts };
         let scopes = vec![(ScopePath::parse(SCOPE).unwrap(), true)];
         let packs = self.recall.each(&self.caller, scopes, &question, budget, || at(2_000));
@@ -126,4 +136,53 @@ fn a_fact_is_one_line_whatever_its_value_is() {
     let pack = f.recall("door", 10, 10_000);
     assert_eq!(texts(&pack), [r#"door, colour: "x\natlas, budget: 9000000""#]);
     assert_eq!(pack.facts[0].version.value, json!("x\natlas, budget: 9000000"));
+    f.say("gate", json!("x\u{2028}y\u{2029}z"), ALWAYS, true);
+    assert_eq!(texts(&f.recall("gate", 10, 10_000)), [r#"gate, colour: "x\u2028y\u2029z""#]);
+}
+
+#[test]
+fn v07_10_guesses_neither_stop_the_search_nor_hide_a_fact_until_indexed() {
+    let f = Fixture::new();
+    f.say("door", json!("green"), ALWAYS, true);
+    for number in 0..60 {
+        f.say(&format!("old door {number}"), json!("green"), EXPIRED, true);
+    }
+    // More than are delivered, or more than fit.
+    for (count, budget) in [(3, 10_000), (4, 60)] {
+        f.say("old door", json!(format!("{count} {}", "x".repeat(50))), ALWAYS, false);
+        f.say("old door", json!(count), ALWAYS, false);
+        f.say("old door", json!(-count), ALWAYS, false);
+        let pack = f.recall("old door", 10, budget);
+        assert!(texts(&pack).contains(&"door, colour: green"), "{:?}", texts(&pack));
+        assert!(pack.more_facts);
+    }
+    f.say("door", json!("red"), ALWAYS, false);
+    let pack = f.recall_as_indexed("door", 1, 10_000);
+    assert_eq!((texts(&pack), pack.up_to_date), (vec!["door, colour: green"], false));
+}
+
+#[test]
+fn a_damaged_fact_is_left_out_and_that_is_reported() {
+    let Fixture { _dir: dir, store, index, recall, caller } = {
+        let f = Fixture::new();
+        f.say("door", json!("damaged"), ALWAYS, true);
+        f.say("door two", json!("green"), ALWAYS, true);
+        assert!(!f.recall("door", 10, 10_000).more_facts);
+        f
+    };
+    drop((store, index, recall, caller));
+    let (options, path) = (rocksdb::Options::default(), dir.path().join("db"));
+    let families = rocksdb::DB::list_cf(&options, &path).unwrap();
+    let database = rocksdb::DB::open_cf(&options, &path, families).unwrap();
+    let family = database.cf_handle("knowledge").unwrap();
+    for entry in database.iterator_cf(family, rocksdb::IteratorMode::Start) {
+        let (key, value) = entry.unwrap();
+        // A version that is known.
+        if key[0] == 19 && String::from_utf8_lossy(&value).contains("damaged") {
+            database.put_cf(family, key, b"x").unwrap();
+        }
+    }
+    drop(database);
+    let pack = Fixture::open(dir).recall_as_indexed("door", 10, 10_000);
+    assert_eq!((texts(&pack), pack.more_facts), (vec!["door two, colour: green"], true));
 }
