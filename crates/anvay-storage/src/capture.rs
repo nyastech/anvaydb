@@ -3,7 +3,8 @@ use rocksdb::WriteBatch;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
-use crate::keys::{CHANGES, EVENTS, Key, Kind};
+use crate::changes::sequence_key;
+use crate::keys::{EVENTS, Key, Kind};
 use crate::queue::QueueChange;
 use crate::records::{Change, Event, EventLocation, EventText, Job, Receipt};
 use crate::{Identity, Store, StoreError};
@@ -15,11 +16,11 @@ pub struct Captured {
     pub replayed: bool,
 }
 
-fn event_key(tenant: Uuid, scope: &ScopePath, sequence: u64) -> Vec<u8> {
+pub fn event_key(tenant: Uuid, scope: &ScopePath, sequence: u64) -> Vec<u8> {
     Key::tenant(Kind::Event, tenant).text(scope.as_str()).number(sequence).into_bytes()
 }
 
-fn location_key(tenant: Uuid, event_id: Uuid) -> Vec<u8> {
+pub fn location_key(tenant: Uuid, event_id: Uuid) -> Vec<u8> {
     Key::tenant(Kind::EventById, tenant).fixed(event_id.as_bytes()).into_bytes()
 }
 
@@ -51,10 +52,9 @@ impl Store {
         }
         let (mut batch, aboard) = self.board(now);
         let tenant = identity.tenant();
-        let sequence_key = Key::tenant(Kind::Sequence, tenant).into_bytes();
         let event = Event {
             event_id: Uuid::now_v7(),
-            sequence: self.advance(&mut batch, &sequence_key, 1)?,
+            sequence: self.advance(&mut batch, &sequence_key(tenant), 1)?,
             recorded_at: now,
             actor: identity.principal().clone(),
             request: request.clone(),
@@ -95,8 +95,7 @@ impl Store {
             let receipt = Receipt { event_id, actor: event.actor.clone(), fingerprint };
             self.put(batch, EVENTS, &receipt_key(tenant, scope, key), &receipt)?;
         }
-        let change_key = Key::tenant(Kind::Change, tenant).number(sequence).number(0).into_bytes();
-        self.put(batch, CHANGES, &change_key, &Change::Insert { event_id })?;
+        self.log_change(batch, tenant, sequence, Change::Insert { event_id })?;
         self.put_job(batch, tenant, event_id, scope, None, &Job::new(event.recorded_at))
     }
 

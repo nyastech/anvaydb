@@ -1,13 +1,16 @@
 //! The `anvaydb` server executable.
 
 use std::error::Error;
-use std::io::Write;
-use std::net::SocketAddr;
+use std::io::{Read, Write};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
+use anvay_api::{Config, Limits};
 use anvay_core::{Action, Grant, Principal, ScopePath};
+use anvay_index::TextIndex;
 use anvay_storage::{Options, Store};
 use anvay_worker::Fingerprinter;
 use clap::{Parser, Subcommand, ValueEnum};
@@ -18,6 +21,7 @@ use uuid::Uuid;
 const DEMO_TENANT: Uuid = Uuid::from_u128(0xde30);
 const DEMO_ACTOR: &str = "agent:prospector";
 const DEMO_SCOPE: &str = "org:demo/dept:sales/agent:prospector";
+const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
 const MIN_TOKEN_BYTES: usize = 32;
 
 #[derive(Parser)]
@@ -33,7 +37,9 @@ enum Command {
     Serve {
         #[arg(long)]
         data_dir: PathBuf,
-        #[arg(long, default_value = "127.0.0.1:3141")]
+        /// Clients on other machines can connect only if this is not a loopback
+        /// address. Requests are not encrypted, so put a TLS proxy in front.
+        #[arg(long, env = "ANVAY_LISTEN", default_value = "127.0.0.1:3141")]
         listen: SocketAddr,
         /// Also serve metrics here, at `/metrics`. They need no login, so this
         /// address must be private.
@@ -44,6 +50,12 @@ enum Command {
         /// machine can read a command line.
         #[arg(long)]
         profile: Option<Profile>,
+    },
+    /// Succeed if the server at this address can store events now.
+    Health {
+        /// The address given to `--listen`.
+        #[arg(long, env = "ANVAY_LISTEN", default_value = "127.0.0.1:3141")]
+        address: SocketAddr,
     },
 }
 
@@ -85,8 +97,34 @@ fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
     })
 }
 
+fn check_health(mut address: SocketAddr) -> Result<(), Box<dyn Error>> {
+    // A server that listens on every address also listens on this machine's own.
+    match address.ip() {
+        IpAddr::V4(ip) if ip.is_unspecified() => address.set_ip(Ipv4Addr::LOCALHOST.into()),
+        IpAddr::V6(ip) if ip.is_unspecified() => address.set_ip(Ipv6Addr::LOCALHOST.into()),
+        _ => {}
+    }
+    let mut stream = TcpStream::connect_timeout(&address, HEALTH_TIMEOUT)?;
+    stream.set_read_timeout(Some(HEALTH_TIMEOUT))?;
+    write!(stream, "GET /v1/admin/ready HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n")?;
+    let mut status = [0; 12];
+    stream.read_exact(&mut status)?;
+    if status == *b"HTTP/1.1 200" { Ok(()) } else { Err("the server is not ready".into()) }
+}
+
 async fn run() -> Result<(), Box<dyn Error>> {
-    let Command::Serve { data_dir, listen, metrics_listen, profile } = Cli::parse().command;
+    match Cli::parse().command {
+        Command::Health { address } => check_health(address),
+        Command::Serve { data_dir, listen, metrics_listen, profile } => {
+            serve(data_dir, listen, metrics_listen, profile).await
+        }
+    }
+}
+
+async fn serve(
+    data_dir: PathBuf, listen: SocketAddr, metrics_listen: Option<SocketAddr>,
+    profile: Option<Profile>,
+) -> Result<(), Box<dyn Error>> {
     // Checked before the store opens, so a refused start changes no files.
     let demo_token = match profile {
         None => None,
@@ -109,6 +147,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         // An earlier demo run must not leave its access behind.
         None => store.revoke_credentials(DEMO_TENANT)?,
     }
+    let store = Arc::new(store);
+    let index = Arc::new(TextIndex::open(Arc::clone(&store), &data_dir));
     // Before the address is announced, since a stop signal may follow at once.
     let stop = stop_signal()?;
     writeln!(std::io::stdout(), "listening on http://{}", listener.local_addr()?)?;
@@ -116,8 +156,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
         // Not on stdout, which whoever reads the address above may have closed.
         tracing::info!("metrics on http://{}/metrics", metrics.local_addr()?);
     }
-    let options = anvay_worker::Options::default();
-    anvay_api::serve(Arc::new(store), Fingerprinter, options, listener, metrics, stop).await?;
+    let config = Config {
+        processor: Fingerprinter,
+        jobs: anvay_worker::Options::default(),
+        limits: Limits::default(),
+    };
+    anvay_api::serve(store, index, config, listener, metrics, stop).await?;
     Ok(())
 }
 

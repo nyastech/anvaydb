@@ -4,15 +4,21 @@ mod auth;
 mod containers;
 mod error;
 mod events;
+mod indexer;
 mod jobs;
+mod limits;
 mod metrics;
 mod numbers;
 mod object;
 mod ready;
+mod recall;
+mod replies;
 mod serve;
 
 use std::sync::Arc;
 
+use anvay_index::TextIndex;
+use anvay_recall::Recall;
 use anvay_storage::{Store, StoreError};
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -24,11 +30,15 @@ use axum::routing::{get, post};
 use tokio::sync::Semaphore;
 
 use crate::error::ApiError;
+pub use crate::limits::Limits;
 use crate::ready::Readiness;
-pub use crate::serve::{ServeError, serve};
+use crate::replies::Replies;
+pub use crate::serve::{Config, ServeError, serve};
 
 /// Largest accepted request body.
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
+/// Largest accepted recall request.
+const MAX_RECALL_BYTES: usize = 64 * 1024;
 /// Storage calls block, so only this many run at once. The rest wait.
 const MAX_STORAGE_CALLS: usize = 64;
 
@@ -38,6 +48,9 @@ const MAX_CAPTURES: usize = 16;
 /// Lookups that may read an event at once. Each holds a few copies of its text,
 /// and keeps a processor busy, so more would not be faster.
 const MAX_LOOKUPS: usize = 16;
+/// Recalls that may run at once. One can decode many events, but only one at a
+/// time.
+const MAX_RECALLS: usize = 8;
 
 #[derive(Clone)]
 struct AppState {
@@ -45,6 +58,10 @@ struct AppState {
     storage_calls: Arc<Semaphore>,
     captures: Arc<Semaphore>,
     lookups: Arc<Semaphore>,
+    recalls: Arc<Semaphore>,
+    recall: Recall,
+    index: Arc<TextIndex>,
+    replies: Arc<Replies>,
     readiness: Readiness,
 }
 
@@ -75,8 +92,12 @@ async fn forbid_caching(mut response: Response) -> Response {
     response
 }
 
-pub fn router(store: Arc<Store>) -> Router {
+pub fn router(store: Arc<Store>, index: Arc<TextIndex>, limits: Limits) -> Router {
     let state = AppState {
+        recall: Recall::new(Arc::clone(&store), Arc::clone(&index)),
+        recalls: Arc::new(Semaphore::new(MAX_RECALLS)),
+        replies: Arc::new(Replies::new(limits)),
+        index,
         store,
         storage_calls: Arc::new(Semaphore::new(MAX_STORAGE_CALLS)),
         captures: Arc::new(Semaphore::new(MAX_CAPTURES)),
@@ -86,6 +107,7 @@ pub fn router(store: Arc<Store>) -> Router {
     Router::new()
         .route("/v1/admin/ready", get(ready::ready))
         .route("/v1/experience", post(events::capture))
+        .route("/v1/recall", post(recall::recall).layer(DefaultBodyLimit::max(MAX_RECALL_BYTES)))
         .route("/v1/events/{event_id}", get(events::lookup))
         .route("/v1/events/{event_id}/status", get(jobs::status))
         .route("/v1/events/{event_id}/replay", post(jobs::replay))

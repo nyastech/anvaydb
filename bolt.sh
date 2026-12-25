@@ -18,6 +18,7 @@ case "${1:-help}" in
     test) run_tests ;;
     bench) bench "${@:2}" ;;
     clean_install) clean_install "${@:2}" ;;
+    container) container "${@:2}" ;;
     verify) verify "${@:2}" ;;
     all) all "${@:2}" ;;
     help) help ;;

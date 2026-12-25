@@ -1,0 +1,99 @@
+{
+  "error": null,
+  "full": true,
+  "metrics": {
+    "capture_p95_ms": 6.112185,
+    "duplicate_results": 0,
+    "never_visible": 0,
+    "visibility_events": 5000,
+    "visibility_runs": 5,
+    "visible_p95_ms": 492.60040300000003
+  },
+  "visibility": [
+    {
+      "capture": {
+        "p50": 5.106078,
+        "p95": 5.906817,
+        "p99": 7.075319
+      },
+      "duplicates": 0,
+      "events": 1000,
+      "never_visible": 0,
+      "peak_rss_kib": 85104,
+      "run": 0,
+      "visible": {
+        "p50": 268.363554,
+        "p95": 491.801029,
+        "p99": 511.88922199999996
+      }
+    },
+    {
+      "capture": {
+        "p50": 5.014639000000001,
+        "p95": 5.910322,
+        "p99": 6.586896
+      },
+      "duplicates": 0,
+      "events": 1000,
+      "never_visible": 0,
+      "peak_rss_kib": 85096,
+      "run": 1,
+      "visible": {
+        "p50": 269.05128299999996,
+        "p95": 491.218109,
+        "p99": 514.081707
+      }
+    },
+    {
+      "capture": {
+        "p50": 5.263182,
+        "p95": 6.112185,
+        "p99": 6.610772
+      },
+      "duplicates": 0,
+      "events": 1000,
+      "never_visible": 0,
+      "peak_rss_kib": 85236,
+      "run": 2,
+      "visible": {
+        "p50": 268.536553,
+        "p95": 492.326189,
+        "p99": 514.146391
+      }
+    },
+    {
+      "capture": {
+        "p50": 5.524823,
+        "p95": 6.365113,
+        "p99": 7.240723
+      },
+      "duplicates": 0,
+      "events": 1000,
+      "never_visible": 0,
+      "peak_rss_kib": 84844,
+      "run": 3,
+      "visible": {
+        "p50": 268.889248,
+        "p95": 492.60040300000003,
+        "p99": 514.181657
+      }
+    },
+    {
+      "capture": {
+        "p50": 5.703686,
+        "p95": 6.466032,
+        "p99": 7.313536
+      },
+      "duplicates": 0,
+      "events": 1000,
+      "never_visible": 0,
+      "peak_rss_kib": 89032,
+      "run": 4,
+      "visible": {
+        "p50": 268.323735,
+        "p95": 490.497677,
+        "p99": 510.79138
+      }
+    }
+  ]
+}

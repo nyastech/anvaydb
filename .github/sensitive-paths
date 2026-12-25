@@ -15,5 +15,12 @@ crates/anvay-storage/src/access.rs
 crates/anvay-storage/src/format.rs
 crates/anvay-storage/src/keys.rs
 crates/anvay-storage/src/operate.rs
+crates/anvay-storage/src/recall.rs
+crates/anvay-recall/src/*
 crates/anvay-api/src/auth.rs
+crates/anvay-api/src/limits.rs
+crates/anvay-api/src/replies.rs
+Dockerfile
+.dockerignore
+compose.yaml
 migrations/*

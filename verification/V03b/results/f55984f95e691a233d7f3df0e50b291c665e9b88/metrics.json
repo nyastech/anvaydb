@@ -1,0 +1,10 @@
+{
+  "metrics": {
+    "capture_p95_ms": 6.112185,
+    "duplicate_results": 0,
+    "never_visible": 0,
+    "visibility_events": 5000,
+    "visibility_runs": 5,
+    "visible_p95_ms": 492.60040300000003
+  }
+}

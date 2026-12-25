@@ -1,0 +1,32 @@
+seed = 20261224
+runs = 5
+# Captured at the reference rate, each followed until recall returns it.
+events_per_run = 1000
+writes_per_second = 5
+clients = 16
+sync_wal = true
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "visibility_runs"
+min = 5
+
+[[gate]]
+metric = "visibility_events"
+min = 5000
+
+[[gate]]
+metric = "visible_p95_ms"
+max = 5000
+
+[[gate]]
+metric = "never_visible"
+max = 0
+
+[[gate]]
+metric = "duplicate_results"
+max = 0
+
+[[gate]]
+metric = "capture_p95_ms"
+max = 20

@@ -239,6 +239,85 @@ class GateTest(unittest.TestCase):
         ):
             self.assertIn(reason, check(change), change)
 
+    def rejects(self, check, runs, changes):
+        """Each change to one run must be refused for the reason beside it."""
+        for change, reason in changes:
+            changed = [runs[0] | change, *runs[1:]]
+            self.assertIn(reason, " ".join(check(changed)), change)
+        self.assertTrue(check([]))
+        self.assertTrue(check(runs[:-1]))
+        self.assertTrue(check([*runs[:-1], runs[0]]))
+
+    def test_index_reports_must_support_their_metrics(self):
+        times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}
+        workload = {"runs": 2, "profiles": [10, 100], "queries_per_profile": 5}
+        runs = [
+            {"run": run, "events": events, "replaced": 1, "removed": 2, "indexed": events - 2, "mismatches": 0,
+             "queries": 5, "rebuild_seconds": 0.5, "first": times, "warm": times}
+            for run in range(2) for events in (100, 10)
+        ]
+        metrics = {"index_runs": 2, "largest_profile_events": 100, "rebuild_mismatches": 0, "rebuild_seconds": 0.5, "query_p95_ms": 2.0}
+        check = lambda runs, metrics=metrics: verify.check_index(workload, runs, metrics)
+        self.assertEqual(check(runs), [])
+        self.rejects(check, runs, (
+            ({"mismatches": 1}, "rebuild_mismatches does not match"),
+            ({"indexed": 97}, "every event"),
+            ({"queries": 4}, "whole workload"),
+            ({"replaced": 0}, "whole workload"),
+            ({"rebuild_seconds": 0.0}, "unusable"),
+            ({"rebuild_seconds": 0.6}, "rebuild_seconds does not match"),
+            ({"warm": times | {"p95": 2.5}}, "query_p95_ms does not match"),
+            ({"warm": times | {"p95": 9.0}}, "contradictory"),
+            ({"warm": times | {"p99": None}}, "unusable"),
+        ))
+        for name in metrics:
+            self.assertTrue(check(runs, metrics | {name: metrics[name] + 1}))
+
+    def test_visibility_reports_must_support_their_metrics(self):
+        times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}
+        workload = {"runs": 2, "events_per_run": 5}
+        runs = [{"run": run, "events": 5, "never_visible": 0, "duplicates": 0, "capture": times, "visible": times} for run in range(2)]
+        metrics = {"visibility_runs": 2, "visibility_events": 10, "visible_p95_ms": 2.0, "never_visible": 0, "duplicate_results": 0, "capture_p95_ms": 2.0}
+        check = lambda runs, metrics=metrics: verify.check_visibility(workload, runs, metrics)
+        self.assertEqual(check(runs), [])
+        self.rejects(check, runs, (
+            ({"events": 4}, "whole workload"),
+            ({"never_visible": 1}, "never_visible does not match"),
+            ({"duplicates": 1}, "duplicate_results does not match"),
+            ({"visible": times | {"p95": 2.5}}, "visible_p95_ms does not match"),
+        ))
+        for name in metrics:
+            self.assertTrue(check(runs, metrics | {name: metrics[name] + 1}))
+
+    def test_recall_reports_must_support_their_metrics(self):
+        workload = {"runs": 2, "events": 9, "recalls_per_second": 4, "writes_per_second": 1}
+        times = {"p50": 2.0, "p95": 4.0, "p99": 4.0}
+        runs = [
+            {"run": run, "events": 9, "recalls": 4, "captures": 1, "errors": 0, "unauthorized": 0, "results": 4,
+             "recall": times, "recall_ms": [4.0, 1.0, 3.0, 2.0], "capture": times}
+            for run in range(2)
+        ]
+        starts = [{"ready_ms": 5.0, "idle_rss_mib": 6.0}]
+        metrics = {
+            "recall_runs": 2, "recall_requests": 8, "recall_p95_ms": 4.0, "recall_p99_ms": 4.0, "recall_errors": 0,
+            "unauthorized_results": 0, "capture_p95_ms": 4.0, "container_starts": 1,
+        }
+        check = lambda runs, metrics=metrics, starts=starts: verify.check_recalls(workload, runs, starts, metrics)
+        self.assertEqual(check(runs), [])
+        self.rejects(check, runs, (
+            ({"events": 8}, "the workload"),
+            ({"captures": 2}, "the workload"),
+            ({"recall_ms": [4.0]}, "do not support"),
+            ({"recall_ms": [5.0, 1.0, 3.0, 2.0]}, "do not support"),
+            ({"results": 3}, "almost nothing"),
+            ({"errors": 1}, "recall_errors does not match"),
+            ({"unauthorized": 1}, "unauthorized_results does not match"),
+        ))
+        for name in metrics:
+            self.assertTrue(check(runs, metrics | {name: metrics[name] + 1}))
+        self.assertTrue(check(runs, starts=[]))
+        self.assertTrue(check(runs, starts=[{"ready_ms": 0, "idle_rss_mib": 6.0}]))
+
     def test_a_report_of_a_failed_run_cannot_pass(self):
         for error, accepted in ((None, True), ("server hung at startup", False)):
             self.git("reset", "-q", "--hard", self.base)

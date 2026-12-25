@@ -1,0 +1,15 @@
+{
+  "metrics": {
+    "capture_p95_ms": 9.208196000000001,
+    "recall_errors": 0,
+    "recall_p95_ms": 5.8797429999999995,
+    "recall_p99_ms": 6.728663999999999,
+    "recall_requests": 10000,
+    "recall_runs": 5,
+    "unauthorized_results": 0,
+    "container_starts": 5,
+    "container_ready_ms": 418.6219959810842,
+    "container_idle_rss_mib": 18.15234375,
+    "image_bytes": 18964143
+  }
+}

@@ -3,12 +3,14 @@
 
 mod access;
 mod capture;
+mod changes;
 mod error;
 mod format;
 mod jobs;
 mod keys;
 mod operate;
 mod queue;
+mod recall;
 mod records;
 mod share;
 mod store;
@@ -16,10 +18,12 @@ mod wal;
 
 pub use access::Identity;
 pub use capture::Captured;
+pub use changes::LoggedChange;
 pub use error::StoreError;
+pub use format::create_private;
 pub use jobs::{Exchange, Finished, Lease, Outcome};
 pub use operate::FailedPage;
 pub use queue::QueueStats;
-pub use records::{Event, EventText, Job, JobState};
+pub use records::{Change, Event, EventText, Job, JobState};
 pub use share::ExchangeRequest;
 pub use store::{FaultPoint, Options, RecordCounts, Store};

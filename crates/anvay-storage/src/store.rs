@@ -1,5 +1,5 @@
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
@@ -64,6 +64,7 @@ pub struct Store {
     // Dropped in this order: the database closes before the lock is released.
     pub(crate) db: DB,
     files: Mutex<Files>,
+    data_dir: PathBuf,
     id: Uuid,
     coordinator: Mutex<()>,
     pub(crate) queue: Mutex<QueueIndex>,
@@ -142,6 +143,7 @@ impl Store {
         let store = Self {
             db,
             files: Mutex::new(Files { directory, log }),
+            data_dir: data_dir.to_owned(),
             id: format.store_id,
             coordinator: Mutex::new(()),
             queue: Mutex::default(),
@@ -156,6 +158,12 @@ impl Store {
     #[must_use]
     pub const fn store_id(&self) -> Uuid {
         self.id
+    }
+
+    /// Where the store was opened. Everything derived from it belongs there too.
+    #[must_use]
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
     }
 
     /// False once a storage failure has stopped writes.

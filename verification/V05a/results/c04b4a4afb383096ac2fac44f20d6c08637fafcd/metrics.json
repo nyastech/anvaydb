@@ -1,0 +1,9 @@
+{
+  "metrics": {
+    "index_runs": 5,
+    "largest_profile_events": 100000,
+    "query_p95_ms": 5.2710539999999995,
+    "rebuild_mismatches": 0,
+    "rebuild_seconds": 18.228043363
+  }
+}

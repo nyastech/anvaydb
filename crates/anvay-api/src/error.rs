@@ -1,3 +1,4 @@
+use anvay_recall::RecallError;
 use anvay_storage::StoreError;
 use axum::Json;
 use axum::http::StatusCode;
@@ -46,7 +47,7 @@ impl ApiError {
 
     /// Nothing was read or stored, so any request can be sent again.
     pub fn busy() -> Self {
-        Self::new(StatusCode::SERVICE_UNAVAILABLE, "SERVER_BUSY", "too many captures; retry later")
+        Self::new(StatusCode::SERVICE_UNAVAILABLE, "SERVER_BUSY", "too many requests; retry later")
     }
 
     pub fn unauthenticated() -> Self {
@@ -59,6 +60,15 @@ impl ApiError {
 
     pub fn not_found() -> Self {
         Self::new(StatusCode::NOT_FOUND, "NOT_FOUND", "not found")
+    }
+
+    /// Never an empty success, which would look like nothing was remembered.
+    pub fn index_rebuilding() -> Self {
+        Self::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "INDEX_REBUILDING",
+            "the search index is being rebuilt; captures and lookups still work",
+        )
     }
 
     pub fn unavailable() -> Self {
@@ -89,6 +99,15 @@ impl From<StoreError> for ApiError {
                 tracing::error!(error = ?other, "storage call failed");
                 Self::unavailable()
             }
+        }
+    }
+}
+
+impl From<RecallError> for ApiError {
+    fn from(error: RecallError) -> Self {
+        match error {
+            RecallError::Store(error) => error.into(),
+            RecallError::Unavailable(_) => Self::index_rebuilding(),
         }
     }
 }

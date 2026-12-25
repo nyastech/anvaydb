@@ -1,0 +1,45 @@
+seed = 20261224
+runs = 5
+events = 100000
+workspaces = 100
+# Recalls and captures arrive together at these rates.
+recalls_per_second = 20
+writes_per_second = 5
+clients = 16
+# Over all runs, enough for a steady p99.
+minimum_recalls = 10000
+container_starts = 5
+sync_wal = true
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "recall_runs"
+min = 5
+
+[[gate]]
+metric = "recall_requests"
+min = 10000
+
+[[gate]]
+metric = "recall_p95_ms"
+max = 100
+
+[[gate]]
+metric = "recall_p99_ms"
+max = 1200
+
+[[gate]]
+metric = "recall_errors"
+max = 0
+
+[[gate]]
+metric = "unauthorized_results"
+max = 0
+
+[[gate]]
+metric = "capture_p95_ms"
+max = 20
+
+[[gate]]
+metric = "container_starts"
+min = 5

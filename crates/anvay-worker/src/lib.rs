@@ -20,7 +20,8 @@ pub trait Processor: Send + Sync + 'static {
     fn process(&self, event: Event) -> impl Future<Output = Result<Fingerprint, JobError>> + Send;
 }
 
-/// Reads the stored event back and fingerprints it. Phase 3 adds indexing.
+/// Reads the stored event back and fingerprints it. The text index follows the
+/// change log instead, so that an event is never searchable twice.
 pub struct Fingerprinter;
 
 impl Processor for Fingerprinter {

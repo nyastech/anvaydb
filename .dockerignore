@@ -1,0 +1,8 @@
+# Only what the build reads, so that no local data can end up in a layer.
+*
+!Cargo.toml
+!Cargo.lock
+!LICENSE
+!rust-toolchain.toml
+!benchmarks
+!crates

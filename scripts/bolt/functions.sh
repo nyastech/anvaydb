@@ -137,11 +137,11 @@ measure() {
 # A short development run by default. Pass --full for the acceptance workload,
 # which counts only on an isolated runner. Name a benchmark to run only that one.
 bench() {
-    local which=(capture jobs) full=() name
-    case "${1:-}" in capture | jobs) which=("$1") && shift ;; esac
+    local which=(capture jobs index visibility recall) full=() name
+    case "${1:-}" in capture | jobs | index | visibility | recall) which=("$1") && shift ;; esac
     if [ "${1:-}" = --full ]; then full=(--full) && shift; fi
     if [ "$#" -gt 0 ]; then
-        echo "[ERROR] usage: [BASELINE=<commit>] ./bolt bench [capture|jobs] [--full]" >&2
+        echo "[ERROR] usage: [BASELINE=<commit>] ./bolt bench [capture|jobs|index|visibility|recall] [--full]" >&2
         return 2
     fi
     for name in "${which[@]}"; do "bench_${name}" ${full[@]+"${full[@]}"}; done
@@ -154,6 +154,30 @@ bench_jobs() {
     rm -f target/release/jobs-bench
     cargo build --release --locked -p jobs-bench
     measure "${digest}" "${report}" ./target/release/jobs-bench "$@"
+}
+
+bench_index() { bench_search index target/v05a-metrics.json "$@"; }
+bench_visibility() { bench_search visibility target/v03b-metrics.json "$@"; }
+bench_recall() { bench_search recall target/v09a-metrics.json "$@"; }
+
+bench_search() {
+    local digest name="$1" report="$2"
+    shift 2
+    unstamp "${report}"
+    digest="$(provenance)"
+    rm -f target/release/{anvaydb,recall-bench}
+    cargo build --release --locked -p anvay-api -p recall-bench
+    measure "${digest}" "${report}" ./target/release/recall-bench "${name}" "$@"
+}
+
+# V09a-13 and V09a-14. Needs Docker, directly or through sudo.
+container() {
+    local digest status=0 results=(target/container/tests.xml target/container/container.json)
+    unstamp "${results[@]}"
+    digest="$(provenance)"
+    python3 scripts/verify/container.py --output target/container "$@" || status=$?
+    stamp "${digest}" "${results[@]}"
+    return "${status}"
 }
 
 # BASELINE=<commit> also builds that commit and measures it in turn, so the
@@ -199,5 +223,5 @@ all() {
 }
 
 help() {
-    echo "Usage: ./bolt <setup|format|check|fix|build|test|bench|clean_install|verify|all>"
+    echo "Usage: ./bolt <setup|format|check|fix|build|test|bench|clean_install|container|verify|all>"
 }

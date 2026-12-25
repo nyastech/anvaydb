@@ -25,7 +25,7 @@ accepted evidence for its own inputs, and only with steps for the new phase.
   was measured on an `isolated` runner, and a SHA-256 for every other file.
   Decisions 0004 and 0006 say when a reserved development machine counts.
 
-`./bolt test`, `bench` and `clean_install` note which inputs each result came
+`./bolt test`, `bench`, `clean_install` and `container` note which inputs each result came
 from, and `record.py` refuses results from any other inputs or a dirty checkout.
 
 Once a step has accepted evidence on `main`, later evidence for its sweep needs
@@ -38,6 +38,12 @@ with `git fetch origin pull/<number>/head`.
 Timing data must come from a real disk. The benchmark and clean-install tools
 refuse in-memory folders, where a synced write costs nothing, and the policy test
 writes no metrics for one.
+
+The search benchmarks fill their stores in memory, which is not measured, and
+copy them to the disk before anything is timed.
+
+`./bolt container` builds the image and needs Docker. It removes everything it
+makes, except Docker's build cache.
 
 Clean installs need `bwrap` (bubblewrap). It hides the original checkout and, once
 dependencies are downloaded, cuts off the network.

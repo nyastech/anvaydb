@@ -207,6 +207,39 @@ async fn bodies_full_of_tiny_objects_do_not_exhaust_memory() {
     assert!(peak < 192, "{peak} MiB");
 }
 
+/// `1e15` is stored as `1000000000000000.0`, and unread replies are counted.
+#[tokio::test]
+async fn numbers_that_grow_when_stored_still_fit_a_reply() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = serve(store_with_access(dir.path())).await;
+    let sent = body("k", "").to_string();
+    let numbers = vec!["1e15"; 200_000].join(",");
+    let data = format!(r#"{{"kind":"json","data":[{numbers}]}}"#);
+    let sent = sent.replace(r#"{"kind":"text","text":""}"#, &data);
+    let post = Client::new().post(format!("{base}/v1/experience")).bearer_auth(TOKEN);
+    let response = post.header("Content-Type", "application/json").body(sent).send();
+    let id = event_id(response.await.unwrap()).await;
+    let found = lookup(&base, TOKEN, &id).await;
+    assert_eq!(found.status(), 200);
+    assert!(found.bytes().await.unwrap().len() > 3_700_000);
+}
+
+#[test]
+fn the_health_command_checks_the_address_that_the_server_was_given() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let port = server.base.rsplit_once(':').unwrap().1.to_owned();
+    let healthy = |address: String| {
+        let mut health = std::process::Command::new(env!("CARGO_BIN_EXE_anvaydb"));
+        health.arg("health").env("ANVAY_LISTEN", address).stderr(std::process::Stdio::null());
+        health.status().unwrap().success()
+    };
+    assert!(healthy(format!("0.0.0.0:{port}")));
+    assert!(healthy(format!("127.0.0.1:{port}")));
+    drop(server);
+    assert!(!healthy(format!("127.0.0.1:{port}")));
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn many_lookups_of_a_large_event_do_not_exhaust_memory() {

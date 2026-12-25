@@ -1,0 +1,207 @@
+"""Runs against a real server (ANVAY_URL, ANVAY_TOKEN and ANVAY_SCOPE) and, for
+answers that a healthy server does not give, against stand-ins."""
+
+import json
+import os
+import socket
+import threading
+import time
+import unittest
+import unittest.mock
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+import anvaydb
+from anvaydb import Client
+
+SCOPE = os.environ["ANVAY_SCOPE"]
+OBSERVED = "2026-12-23T06:00:00Z"
+
+
+@contextmanager
+def stand_in(answer):
+    """Calls answer(connection) for every connection, after reading its request."""
+    listener = socket.create_server(("127.0.0.1", 0))
+
+    def run():
+        while True:
+            try:
+                connection, _ = listener.accept()
+            except OSError:
+                return
+            with connection:
+                connection.recv(65536)
+                try:
+                    answer(connection)
+                except OSError:
+                    pass
+
+    thread = threading.Thread(target=run, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{listener.getsockname()[1]}"
+    finally:
+        listener.close()
+
+
+def reply(status, body):
+    raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+    head = f"HTTP/1.1 {status} X\r\nContent-Length: {len(raw)}\r\n\r\n"
+    return lambda connection: connection.sendall(head.encode() + raw)
+
+
+class RealServer(unittest.TestCase):
+    def setUp(self):
+        self.client = Client(os.environ["ANVAY_URL"], os.environ["ANVAY_TOKEN"])
+
+    def capture(self, key, **content):
+        return self.client.capture(SCOPE, observed_at=OBSERVED, idempotency_key=key, **content)
+
+    def test_capture_and_recall(self):
+        self.assertTrue(self.client.ready())
+        first = self.capture("sdk-1", text="Rejected zephyr: directory listing", labels=["review"])
+        self.assertFalse(first.replayed)
+        self.assertEqual(self.capture("sdk-1", text="Rejected zephyr: directory listing", labels=["review"]).event_id, first.event_id)
+        self.client.wait_until_indexed(first.event_id)
+        pack = self.client.recall(SCOPE, "zephyr", limits={"events": 3})
+        self.assertEqual([event.id for event in pack.events], [first.event_id])
+        event = pack.events[0]
+        self.assertEqual((event.observed_at, event.labels, event.truncated), (OBSERVED, ("review",), False))
+        self.assertEqual(set(pack.layers), set(anvaydb.LAYERS))
+        cut = self.client.recall(SCOPE, "zephyr", include=["events"], max_text_bytes=8)
+        self.assertEqual((cut.events[0].text, cut.events[0].truncated), ("Rejected", True))
+        self.assertEqual(self.client.event(first.event_id)["content"]["kind"], "text")
+        data = self.client.capture(SCOPE, data={"company": "Borealis"}, observed_at=datetime.now(timezone.utc))
+        self.client.wait_until_indexed(data.event_id)
+        self.assertEqual(self.client.recall(SCOPE, "borealis").events[0].text, "company: Borealis")
+
+    def test_refusals_are_distinct(self):
+        first = self.capture("sdk-2", text="one")
+        with self.assertRaises(anvaydb.Conflict) as caught:
+            self.capture("sdk-2", text="two")
+        self.assertEqual(caught.exception.existing_event_id, first.event_id)
+        for call in (
+            lambda: self.client.recall("org:other", "one"),
+            lambda: Client(os.environ["ANVAY_URL"], "wrong").recall(SCOPE, "one"),
+        ):
+            with self.assertRaises(anvaydb.AccessDenied):
+                call()
+        with self.assertRaises(anvaydb.NotFound):
+            self.client.event("../admin/ready")
+        with self.assertRaises(anvaydb.InvalidRequest):
+            self.client.recall(SCOPE, "one", include=["secrets"])
+
+    def test_a_timed_out_read_leaves_the_client_usable(self):
+        started = time.monotonic()
+        # Also far too short, but the request itself works.
+        with self.assertRaises(anvaydb.RequestTimeout):
+            self.client.recall(SCOPE, "one", timeout=0.000001)
+        self.assertLess(time.monotonic() - started, 1)
+        self.capture("sdk-3", text="after a timeout")
+
+
+class StandIns(unittest.TestCase):
+    def recall(self, base, timeout=0.5):
+        return Client(base, "token").recall(SCOPE, "one", timeout=timeout)
+
+    def test_unavailable(self):
+        body = {"error_code": "INDEX_REBUILDING", "message": "m", "details": {}}
+        with stand_in(reply(503, body)) as base, self.assertRaises(anvaydb.Unavailable) as caught:
+            self.recall(base)
+        self.assertEqual((caught.exception.status, caught.exception.code), (503, "INDEX_REBUILDING"))
+
+    def test_answers_that_are_not_ours(self):
+        for status, body in ((200, b"<html>"), (500, b"oops"), (302, b"{}"), (200, b"[]")):
+            with stand_in(reply(status, body)) as base, self.assertRaises(anvaydb.ApiError) as caught:
+                self.recall(base)
+            self.assertEqual(caught.exception.status, status)
+
+    def test_slow_answers_time_out_as_a_whole(self):
+        def silent(_connection):
+            time.sleep(2)
+
+        def dripping(connection):
+            connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n")
+            for _ in range(20):
+                connection.sendall(b" ")
+                time.sleep(0.1)
+
+        def dripping_headers(connection):
+            for byte in b"HTTP/1.1 200 OK\r\nX-Long: " + b"a" * 40:
+                connection.sendall(bytes([byte]))
+                time.sleep(0.05)
+
+        for answer in (silent, dripping, dripping_headers):
+            with stand_in(answer) as base:
+                started = time.monotonic()
+                with self.assertRaises(anvaydb.RequestTimeout):
+                    self.recall(base)
+                self.assertLess(time.monotonic() - started, 1)
+
+    def test_a_refusal_before_the_request_was_read_is_understood(self):
+        def refuse(connection):
+            body = b'{"error_code": "UNAUTHENTICATED", "message": "m", "details": {}}'
+            connection.sendall(b"HTTP/1.1 401 X\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+            time.sleep(0.2)
+
+        with stand_in(refuse) as base, self.assertRaises(anvaydb.AccessDenied):
+            Client(base, "token").capture(SCOPE, text="a" * 20_000_000)
+
+    def test_an_unsupported_kind_of_address_is_passed_over(self):
+        body = {"layers": {}, "index": {"up_to_date": True}}
+        with stand_in(reply(200, body)) as base:
+            good = ("127.0.0.1", int(base.rsplit(":", 1)[1]))
+            found = [(255, socket.SOCK_STREAM, 0, "", good), (socket.AF_INET, socket.SOCK_STREAM, 6, "", good)]
+            with unittest.mock.patch("socket.getaddrinfo", return_value=found):
+                self.assertEqual(self.recall(base).events, ())
+
+    def test_connecting_has_the_same_deadline_for_all_addresses(self):
+        # Full, so that further connections wait without an answer.
+        with socket.socket() as full:
+            full.bind(("127.0.0.1", 0))
+            full.listen(0)
+            address = full.getsockname()
+            waiting = [socket.socket() for _ in range(4)]
+            for connection in waiting:
+                connection.setblocking(False)
+                connection.connect_ex(address)
+            found = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", address)] * 4
+            started = time.monotonic()
+            with unittest.mock.patch("socket.getaddrinfo", return_value=found):
+                with self.assertRaises(anvaydb.RequestTimeout):
+                    self.recall(f"http://127.0.0.1:{address[1]}")
+            self.assertLess(time.monotonic() - started, 1)
+            for connection in waiting:
+                connection.close()
+
+    def test_broken_connections(self):
+        def broken(connection):
+            connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\n\r\n{}")
+
+        for answer in (broken, lambda connection: None):
+            with stand_in(answer) as base, self.assertRaises(anvaydb.ConnectionFailed):
+                self.recall(base)
+        listener = socket.create_server(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+        listener.close()
+        with self.assertRaises(anvaydb.ConnectionFailed):
+            self.recall(f"http://127.0.0.1:{port}")
+
+    def test_misuse_is_refused_before_anything_is_sent(self):
+        client = Client("http://127.0.0.1:1", "token")
+        for call in (
+            lambda: client.capture(SCOPE),
+            lambda: client.capture(SCOPE, text="a", data={}),
+            lambda: client.capture(SCOPE, text="a", idempotency_key="k"),
+            lambda: client.capture(SCOPE, text="a", observed_at=datetime(2026, 1, 1)),
+            lambda: client.capture(SCOPE, data=float("nan")),
+            lambda: Client("ftp://host", "token"),
+            lambda: Client("http://host", "a\r\nb"),
+        ):
+            with self.assertRaises(ValueError):
+                call()
+        self.assertNotIn("token", repr(client))
+
+
+if __name__ == "__main__":
+    unittest.main()
