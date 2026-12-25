@@ -14,6 +14,8 @@ use anvay_storage::{Options, Store};
 use reqwest::Client;
 use serde_json::json;
 use support::{ACTOR, SCOPE, Server, TOKEN, assert_error, body, capture, event_id, lookup, serve};
+use tokio::sync::oneshot::error::TryRecvError;
+use tokio::sync::oneshot::{self};
 use tokio::task::JoinSet;
 
 /// Starts one upload per capture slot, each promising a body that never comes.
@@ -94,30 +96,42 @@ fn store_with_access(dir: &std::path::Path) -> Store {
     store
 }
 
-/// This test has one async thread, which the server shares with a ticker. Work
-/// done on that thread shows up as a gap between ticks.
+/// Serves from one async thread of its own, shared with a ticker. Work done on
+/// that thread shows up as a gap between ticks, in milliseconds. The client is on
+/// another thread, since its own work would hide the server's. Ends once the
+/// sender is dropped.
+fn serve_with_ticker(
+    store: Store,
+) -> (String, Arc<AtomicU64>, oneshot::Sender<()>, std::thread::JoinHandle<()>) {
+    let gap = Arc::new(AtomicU64::new(0));
+    let widest = Arc::clone(&gap);
+    let (send, base) = std::sync::mpsc::channel();
+    let (stop, mut stopped) = oneshot::channel::<()>();
+    let thread = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async move {
+            send.send(serve(store).await).unwrap();
+            while stopped.try_recv() == Err(TryRecvError::Empty) {
+                let before = Instant::now();
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                let passed = u64::try_from(before.elapsed().as_millis()).unwrap();
+                widest.fetch_max(passed, Ordering::Relaxed);
+            }
+        });
+    });
+    (base.recv().unwrap(), gap, stop, thread)
+}
+
 #[tokio::test]
 async fn large_bodies_are_processed_off_the_async_threads() {
     let dir = tempfile::tempdir().unwrap();
-    let base = serve(store_with_access(dir.path())).await;
+    let (base, gap, stop, thread) = serve_with_ticker(store_with_access(dir.path()));
     let numbers = vec!["1"; 400_000].join(",");
     let sent = body("k", "").to_string();
     let text = r#"{"kind":"text","text":""}"#;
     assert!(sent.contains(text), "{sent}");
     let sent = sent.replace(text, &format!(r#"{{"kind":"json","data":[{numbers}]}}"#));
 
-    let gap = Arc::new(AtomicU64::new(0));
-    let ticker = {
-        let gap = Arc::clone(&gap);
-        tokio::spawn(async move {
-            loop {
-                let before = Instant::now();
-                tokio::time::sleep(Duration::from_millis(1)).await;
-                let passed = u64::try_from(before.elapsed().as_millis()).unwrap();
-                gap.fetch_max(passed, Ordering::Relaxed);
-            }
-        })
-    };
     let url = format!("{base}/v1/experience");
     let post = Client::new()
         .post(url)
@@ -134,7 +148,8 @@ async fn large_bodies_are_processed_off_the_async_threads() {
     assert_eq!(found.headers()["cache-control"], "no-store");
     assert!(found.bytes().await.unwrap().len() > 800_000);
     let (reading, read_gap) = (started.elapsed(), gap.load(Ordering::Relaxed));
-    ticker.abort();
+    drop(stop);
+    thread.join().unwrap();
     for (name, total, gap) in [("write", writing, write_gap), ("read", reading, read_gap)] {
         assert!(u128::from(gap) * 4 < total.as_millis(), "{name}: {gap} ms of {total:?}");
     }

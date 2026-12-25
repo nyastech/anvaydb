@@ -15,11 +15,11 @@ use anvay_worker::Processor;
 use reqwest::{Client, Method, Response};
 use serde_json::{Value, json};
 use support::{
-    ACTOR, SCOPE, Server, TOKEN, assert_error, assert_hidden, body, capture, command, event_id,
+    ACTOR, Running, SCOPE, Server, TOKEN, assert_error, assert_hidden, body, capture, command,
+    event_id,
 };
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
-use tokio::task::{JoinHandle, JoinSet};
+use tokio::task::JoinSet;
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 
@@ -55,17 +55,14 @@ impl Processor for Remote {
     }
 }
 
-/// The product's own serving code inside the test, with a processor the test
-/// controls.
+/// A server inside the test, with a processor the test controls.
 struct Local {
     base: String,
     metrics: String,
-    stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
+    running: Running,
 }
 
 async fn serve(store: Arc<Store>, provider: &Arc<Provider>) -> Local {
-    let index = Arc::new(support::index(&store));
     let listen = async || TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (public, metrics) = (listen().await, listen().await);
     let base = format!("http://{}", public.local_addr().unwrap());
@@ -76,18 +73,14 @@ async fn serve(store: Arc<Store>, provider: &Arc<Provider>) -> Local {
         grace: Duration::from_millis(500),
         ..anvay_worker::Options::default()
     };
-    let (stop, stopped) = oneshot::channel::<()>();
     let config = Config {
         processor: Remote(Arc::clone(provider)),
         jobs: options,
         limits: Limits::default(),
         embeddings: None,
     };
-    let task = tokio::spawn(async move {
-        let stopped = async { drop(stopped.await) };
-        anvay_api::serve(store, index, config, public, Some(metrics), stopped).await.unwrap();
-    });
-    Local { base, metrics: metrics_url, stop, task }
+    let running = Running::start(store, config, public, Some(metrics));
+    Local { base, metrics: metrics_url, running }
 }
 
 /// A tenant whose actor may do `actions` in `SCOPE`.
@@ -233,6 +226,7 @@ async fn v04_07_repeated_failures_back_off_and_then_stop() {
     provider.down.store(false, Ordering::Relaxed);
     sleep(LONGEST * 2).await;
     assert_eq!(status(&server.base, &id).await["attempts"], POLICY.max_attempts);
+    server.running.stop().await;
 }
 
 #[tokio::test]
@@ -267,13 +261,13 @@ async fn v04_08_a_failed_job_is_replayed_once_and_no_other_is() {
     assert_eq!(failed_list(&server.base).await, [] as [Value; 0]);
 
     // Stopping releases the held job, and the next start finishes it.
-    server.stop.send(()).unwrap();
-    server.task.await.unwrap();
+    server.running.stop().await;
     provider.hangs.store(false, Ordering::Relaxed);
     let server = serve(Arc::clone(&store), &provider).await;
     let done = wait_for(&server.base, &id, "indexed").await.pop().unwrap();
     assert_error(replay(&server.base, TOKEN, &id).await, 409, "JOB_NOT_FAILED").await;
     assert_eq!(status(&server.base, &id).await, done);
+    server.running.stop().await;
 }
 
 /// Another actor of the same tenant and scope, with only one grant.
@@ -317,18 +311,18 @@ async fn v04_09_status_and_replay_need_the_exact_grant() {
     for token in [&reader, &writer] {
         errors.push(assert_error(get(base, token, &list_path).await, 403, "FORBIDDEN").await);
     }
-    let elsewhere = get(base, TOKEN, "/v1/jobs/failed?scope=org:demo").await;
-    errors.push(assert_error(elsewhere, 403, "FORBIDDEN").await);
+    let other_scope = "/v1/jobs/failed?scope=org:demo";
+    errors.push(assert_error(get(base, TOKEN, other_scope).await, 403, "FORBIDDEN").await);
     assert_hidden(&errors, &[id.clone(), SCOPE.into(), ACTOR.into()]);
     // The other tenant may operate a scope of the same name, and sees only its own.
     let own: Value = get(base, &stranger, &list_path).await.json().await.unwrap();
     assert_eq!(own, json!({ "jobs": [], "next_after": null }));
     for path in [&status_path, &list_path] {
-        let response = get(base, "unknown", path).await;
-        assert_error(response, 401, "UNAUTHENTICATED").await;
+        assert_error(get(base, "unknown", path).await, 401, "UNAUTHENTICATED").await;
     }
     assert_eq!(status(base, &id).await, failed);
     assert_eq!(failed_list(base).await, std::slice::from_ref(&failed));
+    server.running.stop().await;
 }
 
 #[tokio::test]
@@ -343,8 +337,7 @@ async fn v04_13_stopping_releases_a_running_job_at_once() {
     let running = wait_for(&server.base, &id, "processing").await.pop().unwrap();
     assert_eq!(running["attempts"], 1);
     let asked = Instant::now();
-    server.stop.send(()).unwrap();
-    server.task.await.unwrap();
+    server.running.stop().await;
     // Far less than the 10 seconds a stop may take, or the 30 of a lease.
     assert!(asked.elapsed() < Duration::from_secs(5), "{:?}", asked.elapsed());
     drop(store);
@@ -352,6 +345,7 @@ async fn v04_13_stopping_releases_a_running_job_at_once() {
     let server = serve(open(dir.path()), &provider).await;
     let done = wait_for(&server.base, &id, "indexed").await.pop().unwrap();
     assert_eq!(done["attempts"], 1, "the stopped attempt was given back");
+    server.running.stop().await;
 }
 
 async fn metric(server: &Local, name: &str) -> f64 {
@@ -395,6 +389,7 @@ async fn v04_16_metrics_count_the_work_and_reveal_nothing_else() {
         assert!(!text.contains(private), "{private}");
     }
     assert_eq!(get(&server.base, TOKEN, "/metrics").await.status(), 404);
+    server.running.stop().await;
 }
 
 /// Metrics need no login, so the executable serves them only when asked to.
