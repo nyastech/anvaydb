@@ -147,12 +147,12 @@ fn v07_10_guesses_neither_stop_the_search_nor_hide_a_fact_until_indexed() {
     for number in 0..60 {
         f.say(&format!("old door {number}"), json!("green"), EXPIRED, true);
     }
-    // More than are delivered, or more than fit.
+    // More than are delivered, or more than fit, of the claim that ranks first.
     for (count, budget) in [(3, 10_000), (4, 60)] {
-        f.say("old door", json!(format!("{count} {}", "x".repeat(50))), ALWAYS, false);
-        f.say("old door", json!(count), ALWAYS, false);
-        f.say("old door", json!(-count), ALWAYS, false);
-        let pack = f.recall("old door", 10, budget);
+        f.say("big old door", json!(format!("{count} {}", "x".repeat(50))), ALWAYS, false);
+        f.say("big old door", json!(count), ALWAYS, false);
+        f.say("big old door", json!(-count), ALWAYS, false);
+        let pack = f.recall("big old door", 10, budget);
         assert!(texts(&pack).contains(&"door, colour: green"), "{:?}", texts(&pack));
         assert!(pack.more_facts);
     }
