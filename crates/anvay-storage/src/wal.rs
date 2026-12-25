@@ -270,10 +270,10 @@ impl LiveLog {
 /// Refuses a database whose log was damaged anywhere before its final write,
 /// which may be in an earlier file than the newest one. `acknowledged` is the
 /// newest log known to hold an acknowledged write. Only a newer one replaces it.
-/// A final write in pieces is cut off, since `RocksDB` would refuse it.
-pub fn check(database: &Path, acknowledged: u64) -> Result<(), StoreError> {
+/// A final write in pieces has to be cut off, since `RocksDB` would refuse it.
+pub fn check(database: &Path, acknowledged: u64) -> Result<Option<Repair>, StoreError> {
     if !database.try_exists()? {
-        return Ok(());
+        return Ok(None);
     }
     let logs = logs(database)?;
     if logs.last().map_or(0, |(number, _)| *number) < acknowledged {
@@ -296,13 +296,28 @@ pub fn check(database: &Path, acknowledged: u64) -> Result<(), StoreError> {
             return Err(DAMAGED);
         }
         ended |= !whole;
-        last = last.or_else(|| torn.map(|start| (path, start)));
+        last = last.or_else(|| torn.map(|start| Repair { number, path, start }));
     }
-    if let Some((path, start)) = last {
+    Ok(last)
+}
+
+/// A final write to cut off.
+pub struct Repair {
+    pub number: u64,
+    path: PathBuf,
+    start: u64,
+}
+
+impl Repair {
+    /// Whether nothing else is in the log.
+    pub const fn empties_log(&self) -> bool {
+        self.start == 0
+    }
+
+    pub fn apply(self) -> Result<(), StoreError> {
         tracing::warn!("dropped a final write that a power loss had cut into pieces");
-        let log = File::options().write(true).open(path)?;
-        log.set_len(start)?;
-        log.sync_all()?;
+        let log = File::options().write(true).open(self.path)?;
+        log.set_len(self.start)?;
+        Ok(log.sync_all()?)
     }
-    Ok(())
 }

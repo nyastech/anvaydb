@@ -60,7 +60,8 @@ Status: accepted for phase 4.
 - Captures and text search never wait for any of this.
 - When the model changes, a new generation starts empty and is searched as far
   as it goes. The old one is kept until the new one has caught up, and is then
-  deleted, so a mistaken setting does not throw away paid work.
+  deleted, so a mistaken setting does not throw away paid work. Texts that the new
+  model refuses count as handled, so their old vectors are deleted too.
 
 ## Searching
 - Search is exact: it compares the query with every vector of the scope. An

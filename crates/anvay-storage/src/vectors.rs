@@ -9,7 +9,7 @@ use rocksdb::{Direction, IteratorMode, ReadOptions, WriteBatch};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::keys::{Key, Kind, VECTORS};
+use crate::keys::{Key, Kind, META, NEWEST_VECTOR_SET, VECTORS};
 use crate::records::{decode, encode};
 use crate::{Store, StoreError};
 
@@ -198,8 +198,12 @@ impl Store {
         if let Some(set) = sets.iter().find(|set| set.space == *space) {
             return Ok(set.clone());
         }
-        let id = sets.last().map_or(1, |set| set.id + 1);
+        // Never used again, so that a set dropped meanwhile cannot be mistaken for this
+        // one. Older stores have no such record.
+        let newest = self.get::<u32>(META, NEWEST_VECTOR_SET)?;
+        let id = sets.last().map(|set| set.id).max(newest).unwrap_or(0) + 1;
         let mut batch = WriteBatch::default();
+        self.put(&mut batch, META, NEWEST_VECTOR_SET, &id)?;
         self.put(&mut batch, VECTORS, &set_key(id), space)?;
         self.commit(batch)?;
         Ok(VectorSet { id, space: space.clone() })

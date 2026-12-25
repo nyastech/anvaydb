@@ -198,7 +198,8 @@ def _pack(found: Mapping[str, Any]) -> Pack:
     return Pack(
         events=tuple(_event(item) for item in layers.get("events", [])),
         up_to_date=found["index"]["up_to_date"],
-        semantic=found["semantic"],
+        # Servers from before search by meaning do not send it.
+        semantic=found.get("semantic", "off"),
         layers=layers,
         facts=tuple(_fact(item) for item in layers.get("facts", [])),
         more_facts=found.get("more_facts", False),

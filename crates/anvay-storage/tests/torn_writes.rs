@@ -95,6 +95,29 @@ fn an_unfinished_first_write_since_a_start_is_dropped_whatever_is_missing() {
 }
 
 #[test]
+fn a_repair_that_a_second_power_loss_cuts_short_is_finished_by_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    store_with_wal(dir.path());
+    // The only write in its log, which FORMAT already names.
+    let (live, bytes) = store_with_more(dir.path(), 1, 100_000);
+    let torn = blank(&bytes, 40_960, 45_056);
+    let events = |store: &Store| store.record_counts(login(store, "t1").tenant()).unwrap().events;
+    let repaired = copy_with(dir.path(), &live, &torn);
+    assert_eq!(events(&open(repaired.path())), 20);
+    // FORMAT changes first. The log may have been emptied since, or not.
+    let format = fs::read(repaired.path().join("FORMAT")).unwrap();
+    for log in [&torn[..], &[]] {
+        let copy = copy_with(dir.path(), &live, log);
+        fs::write(copy.path().join("FORMAT"), &format).unwrap();
+        for _ in 0..2 {
+            assert_eq!(events(&open(copy.path())), 20, "{}", log.len());
+        }
+        store_with_more(copy.path(), 2, 10);
+        assert_eq!(events(&open(copy.path())), 22);
+    }
+}
+
+#[test]
 fn a_final_write_with_a_page_that_never_reached_the_disk_is_dropped() {
     let dir = tempfile::tempdir().unwrap();
     let (live, bytes, starts) = store_with_sizes(dir.path(), &[10, 10, 150_000]);

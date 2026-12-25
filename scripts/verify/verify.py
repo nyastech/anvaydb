@@ -498,6 +498,9 @@ def check_vectors(workload: dict, runs: list, metrics: dict) -> list[str]:
         # An even spread would make the largest group as easy as the others.
         if sizes != sorted(sizes, reverse=True) or sizes[0] < 2 * run["events"] / workload["workspaces"]:
             return [f"the groups of run {run['run']} do not differ in size"]
+        # No workspace is smaller than the smallest, and none holds more than all events.
+        if sizes[-1] * workload["workspaces"] > run["events"] or sizes[0] > run["events"]:
+            return [f"the groups of run {run['run']} do not add up to its events"]
     return unlike(metrics, {
         "vector_runs": len(runs),
         "vector_events": min(run["events"] for run in runs),

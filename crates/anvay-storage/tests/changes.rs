@@ -8,6 +8,9 @@ use anvay_storage::{Change, StoreError};
 use support::{NOW, database, login, open, request, tenant_with_access};
 use tempfile::tempdir;
 
+/// The stored form of change 1, after the version of the encoding.
+const OUTDATED: &[u8] = b"\x011";
+
 fn numbered(key: usize) -> CaptureRequest {
     CaptureRequest { idempotency_key: Some(format!("key-{key}")), ..request("Rejected.") }
 }
@@ -64,7 +67,7 @@ fn stores_from_before_newest_changes_were_kept_by_scope_get_them_when_opened() {
     end.extend(scope.as_str().as_bytes());
     // Missing, as in an old store, then outdated, as if an old build had been used
     // for a while.
-    for outdated in [None, Some(&b"1"[..])] {
+    for outdated in [None, Some(OUTDATED)] {
         let db = database(dir.path());
         let events = db.cf_handle("events").unwrap();
         let keys: Vec<_> = db
@@ -102,4 +105,40 @@ fn a_gap_in_the_log_is_an_error_and_not_an_end() {
     drop(db);
     let log = open(dir.path()).changes_after(tenant, 0, 9);
     assert!(matches!(log, Err(StoreError::Inconsistent(_))), "{log:?}");
+}
+
+#[test]
+fn a_scope_never_looks_older_because_a_location_is_lost() {
+    // Its marker is right, or outdated as in an old store.
+    for (lost, outdated) in [(None, false), (None, true), (Some(b"x"), false), (Some(b"x"), true)] {
+        let dir = tempdir().unwrap();
+        let store = open(dir.path());
+        let tenant = tenant_with_access(&store, "token");
+        for key in 0..2 {
+            store.capture(&login(&store, "token"), &numbered(key), || NOW).unwrap();
+        }
+        let last = store.changes_after(tenant, 1, 1).unwrap()[0].change;
+        let Change::Insert { event_id } = last else { panic!("not an insert") };
+        drop(store);
+        let db = database(dir.path());
+        let events = db.cf_handle("events").unwrap();
+        let key = [&[6], tenant.as_bytes().as_slice(), event_id.as_bytes()].concat();
+        assert!(db.get_cf(events, &key).unwrap().is_some());
+        match lost {
+            None => db.delete_cf(events, &key).unwrap(),
+            Some(bytes) => db.put_cf(events, &key, bytes).unwrap(),
+        }
+        if outdated {
+            let marker = [&[16], tenant.as_bytes().as_slice()].concat();
+            let found = db.prefix_iterator_cf(events, &marker).next().unwrap().unwrap().0;
+            assert!(found.starts_with(&marker));
+            db.put_cf(events, found, OUTDATED).unwrap();
+        }
+        drop(db);
+        // The second start must not trust what the first one wrote either.
+        for _ in 0..2 {
+            let changed = open(dir.path()).scope_changed_after(tenant, &request("a").scope, 1);
+            assert!(changed.unwrap(), "{lost:?} {outdated}");
+        }
+    }
 }

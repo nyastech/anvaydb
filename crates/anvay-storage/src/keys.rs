@@ -16,6 +16,7 @@ pub const FAMILIES: [&str; 5] = [META, ACCESS, EVENTS, JOBS, CHANGES];
 
 pub const STORE_ID: &[u8] = b"store_id";
 pub const CONTROL_SEQUENCE: &[u8] = b"control_sequence";
+pub const NEWEST_VECTOR_SET: &[u8] = b"newest_vector_set";
 pub const PIPELINE: &[u8] = b"pipeline";
 
 #[derive(Clone, Copy)]

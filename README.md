@@ -97,7 +97,7 @@ This is off by default. To turn it on, name an endpoint that accepts
 
 ```bash
 export ANVAY_EMBEDDING_KEY=...   # only if the endpoint needs one
-./target/release/anvaydb serve --data-dir ./demo-data \
+./target/release/anvaydb serve --data-dir ./demo-data --profile demo \
   --embedding-url https://embeddings.example/v1/embeddings \
   --embedding-model example-model --embedding-dimension 1536
 ```

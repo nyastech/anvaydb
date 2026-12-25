@@ -93,6 +93,14 @@ impl DataDir {
         self.update(Format { newest_log: log.number, ..self.format })
     }
 
+    /// Records that this log and newer ones hold no acknowledged write. Call it
+    /// before emptying the log, or a start after another crash would take it for
+    /// one that lost its writes.
+    pub fn forget_log(&mut self, number: u64) -> Result<(), StoreError> {
+        let newest_log = self.format.newest_log.min(number.saturating_sub(1));
+        self.update(Format { newest_log, ..self.format })
+    }
+
     fn update(&mut self, format: Format) -> Result<(), StoreError> {
         if format != self.format {
             write(&self.path, format)?;

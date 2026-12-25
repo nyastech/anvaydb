@@ -109,8 +109,17 @@ fn vector_options() -> rocksdb::Options {
     options
 }
 
+/// Finishes what a power loss interrupted, or refuses a damaged log.
+fn repair_log(directory: &mut DataDir) -> Result<(), StoreError> {
+    let repair = wal::check(&directory.database(), directory.format().newest_log)?;
+    let Some(repair) = repair else { return Ok(()) };
+    if repair.empties_log() {
+        directory.forget_log(repair.number)?;
+    }
+    repair.apply()
+}
+
 fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, StoreError> {
-    wal::check(path, format.newest_log)?;
     if !format.initialized {
         // An existing data directory keeps its permissions, but what is stored
         // in it is private.
@@ -159,6 +168,7 @@ impl Store {
     /// or the files are inconsistent.
     pub fn open(data_dir: &Path, options: Options) -> Result<Self, StoreError> {
         let mut directory = DataDir::open(data_dir)?;
+        repair_log(&mut directory)?;
         let format = directory.format();
         let db = open_database(&directory.database(), format, options.vectors)?;
         let mut log = LiveLog::find(&directory.database())?;

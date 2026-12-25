@@ -185,11 +185,11 @@ impl Recall {
         let mut near = Vec::with_capacity(nearest.found.len());
         let mut partial = behind || nearest.skipped;
         for hit in nearest.found {
-            // Its content has changed, so its old meaning says nothing. This is
-            // no sign that the text index is behind.
+            // If its content has changed, its old meaning says nothing, and it has no
+            // new one here. This is no sign that the text index is behind.
             match self.store.event_revision(tenant, hit.event_id) {
                 Ok(now) if now == Some(hit.sequence) => near.push((hit.event_id, hit.sequence)),
-                Ok(_) => {}
+                Ok(now) => partial |= now.is_some(),
                 // One damaged event must not hide the others.
                 Err(error) if error.is_damage() => partial = true,
                 Err(error) => return Err(error),

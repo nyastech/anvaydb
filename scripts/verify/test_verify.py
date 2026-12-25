@@ -386,6 +386,8 @@ class GateTest(unittest.TestCase):
             ({"groups": [group | {"queries": 4}, small]}, "the workload"),
             ({"groups": [group | {"vectors": 19}, small]}, "do not differ"),
             ({"groups": [group, small | {"vectors": 31}]}, "do not differ"),
+            ({"groups": [group, small | {"vectors": 11}]}, "do not add up"),
+            ({"groups": [group | {"vectors": 101}, small]}, "do not add up"),
             ({"groups": [group, small | {"mismatches": 1}]}, "exact_mismatches does not match"),
             ({"groups": [group | {"search": times | {"p95": 9.0}}, small]}, "contradictory"),
         ))

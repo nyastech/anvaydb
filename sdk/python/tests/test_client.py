@@ -183,6 +183,11 @@ class StandIns(unittest.TestCase):
             self.recall(base)
         self.assertEqual((caught.exception.status, caught.exception.code), (503, "INDEX_REBUILDING"))
 
+    def test_a_server_from_before_search_by_meaning_is_understood(self):
+        with stand_in(reply(200, {"layers": {}, "index": {"up_to_date": True}})) as base:
+            pack = self.recall(base)
+        self.assertEqual((pack.semantic, pack.facts, pack.more_facts), ("off", (), False))
+
     def test_answers_that_are_not_ours(self):
         for status, body in ((200, b"<html>"), (500, b"oops"), (302, b"{}"), (200, b"[]")):
             with stand_in(reply(status, body)) as base, self.assertRaises(anvaydb.ApiError) as caught:
