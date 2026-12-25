@@ -30,8 +30,9 @@ pub struct Facts {
 
 /// Most candidates are read. More are taken only if too few of the first hold now.
 const MOST_CANDIDATES: usize = 1_000;
-/// After this many verified values that do not fit the text budget, the search ends.
-/// Unverified ones do not count, or a few large guesses could end it.
+/// After this many claims with a verified value that does not fit the text budget, the
+/// search ends. Only values too large even without the guesses before them count, or
+/// guesses could end it.
 const MOST_UNFIT: usize = 10;
 /// Of one claim, so that guesses cannot crowd out everything else.
 const MOST_UNVERIFIED: usize = 2;
@@ -91,13 +92,14 @@ impl Recall {
         let hits = self.index.search_facts(tenant, scope, question.text, most)?;
         let all = hits.len() < most;
         let hits = hits.into_iter().map(|hit| (hit.event_id, hit.revision));
-        let (mut left_out, mut unfit) = (false, 0);
+        let (mut left_out, mut unfit, mut guessed) = (false, 0, 0);
         let recalled = self.store.recall_facts(identity, scope, hits, clock, |state| {
             let ClaimState { claim_id, claim, revision, versions, .. } = state;
             let (verified, mut others): (Vec<_>, Vec<_>) =
                 versions.into_iter().partition(|version| version.verified);
             left_out |= others.len() > MOST_UNVERIFIED;
             others.reverse();
+            let mut too_large = false;
             for version in verified.into_iter().chain(others.into_iter().take(MOST_UNVERIFIED)) {
                 if facts.found.len() == limit || unfit == MOST_UNFIT {
                     return false;
@@ -105,13 +107,15 @@ impl Recall {
                 let text = describe(&claim, &version);
                 if facts.bytes + text.len() > budget {
                     left_out = true;
-                    unfit += usize::from(version.verified);
+                    too_large |= version.verified && facts.bytes - guessed + text.len() > budget;
                     continue;
                 }
                 facts.bytes += text.len();
+                guessed += if version.verified { 0 } else { text.len() };
                 let claim = claim.clone();
                 facts.found.push(FoundFact { claim_id, claim, revision, version, text });
             }
+            unfit += usize::from(too_large);
             true
         })?;
         facts.up_to_date = recalled.unchanged && !changed;

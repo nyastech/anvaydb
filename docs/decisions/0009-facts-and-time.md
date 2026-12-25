@@ -68,7 +68,9 @@ Status: accepted for phase 5.
   store decides that, not the index. Facts get no vectors in this phase.
 - Facts may use up to half of a recall's text budget, and come before events in
   it. They are never cut, since a part of a value would be another value. One that
-  does not fit is left out.
+  does not fit is left out. After ten claims with a verified value too large for the
+  space that verified values leave, the search ends, to limit its time. A smaller
+  fact further down can then be missing, and `more_facts` is true.
 - Verified values of a claim come first, then at most two unverified ones. Claims
   are in order of relevance, so guesses about other claims can still come before a
   verified fact.

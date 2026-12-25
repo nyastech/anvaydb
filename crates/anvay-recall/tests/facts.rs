@@ -54,11 +54,17 @@ impl Fixture {
     }
 
     fn say(&self, subject: &str, value: Value, valid: Span, verified: bool) {
+        self.say_one_of(Cardinality::One, subject, value, valid, verified);
+    }
+
+    fn say_one_of(
+        &self, cardinality: Cardinality, subject: &str, value: Value, valid: Span, verified: bool,
+    ) {
         let (predicate, qualifiers) = ("colour".into(), [].into());
         let request = FactRequest {
             scope: ScopePath::parse(SCOPE).unwrap(),
             claim: Claim { subject: subject.into(), predicate, qualifiers },
-            change: FactChange::Record { value, valid, verified, cardinality: Cardinality::One },
+            change: FactChange::Record { value, valid, verified, cardinality },
             sources: vec![],
             reason: None,
             idempotency_key: None,
@@ -188,6 +194,43 @@ fn the_search_goes_on_past_a_few_facts_that_do_not_fit_but_not_past_many() {
         let pack = f.recall("old door", 10, 100);
         assert_eq!((pack.facts.len(), pack.more_facts), (found, true), "{count}");
     }
+}
+
+#[test]
+fn many_large_values_of_one_claim_do_not_end_the_search() {
+    let f = Fixture::new();
+    f.say("door", json!("green"), ALWAYS, true);
+    for number in 0..15 {
+        let value = json!(format!("{number} {}", "x".repeat(500)));
+        f.say_one_of(Cardinality::Many, "old door", value, ALWAYS, true);
+    }
+    let pack = f.recall("old door", 10, 100);
+    assert_eq!((texts(&pack), pack.more_facts), (vec!["door, colour: green"], true));
+}
+
+#[test]
+fn v07_10_guesses_do_not_help_to_end_the_search() {
+    // Guesses that do not fit are no reason to stop.
+    let f = Fixture::new();
+    f.say("door", json!("green"), ALWAYS, true);
+    for number in 0..15 {
+        f.say(&format!("old door {number}"), json!("x".repeat(500)), ALWAYS, false);
+    }
+    let pack = f.recall("old door", 10, 100);
+    assert_eq!((texts(&pack), pack.more_facts), (vec!["door, colour: green"], true));
+
+    // Neither are facts that would fit without the guess before them.
+    let f = Fixture::new();
+    f.say("door", json!("green"), ALWAYS, true);
+    let guess = json!("x".repeat(40));
+    f.say("big old door", guess, ALWAYS, false);
+    for number in 0..15 {
+        f.say(&format!("old door {number}"), json!("x".repeat(40)), ALWAYS, true);
+    }
+    let pack = f.recall("big old door", 10, 100);
+    let found = texts(&pack);
+    assert!(found[0].starts_with("Unverified: big old door"), "{found:?}");
+    assert_eq!((&found[1..], pack.more_facts), (&["door, colour: green"][..], true));
 }
 
 #[test]

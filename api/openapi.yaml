@@ -415,8 +415,9 @@ components:
           type: boolean
           description: >
             Facts that match may have been left out: for the limit, for the text
-            budget, because too many candidates do not hold now, because their stored
-            data is damaged, or as unverified values of a claim beyond the newest two.
+            budget or after many that did not fit it, because too many candidates do
+            not hold now, because their stored data is damaged, or as unverified values
+            of a claim beyond the newest two.
         index:
           type: object
           required: [up_to_date]
