@@ -457,7 +457,7 @@ components:
         recorded_at: { type: string, format: date-time }
     FactName: { type: string, minLength: 1, description: "At most 256 bytes in UTF-8, without outer spaces, line breaks or control characters" }
     Qualifiers: { type: object, maxProperties: 8, additionalProperties: { $ref: "#/components/schemas/FactName" }, description: Part of what the claim is about }
-    FactValue: { type: [string, number, boolean], description: "A text of at most 4096 bytes in UTF-8, without control characters but line breaks and tabs, or an exactly storable number. 5 and 5.0 are the same" }
+    FactValue: { type: [string, number, boolean], description: "A text of at most 4096 bytes in UTF-8, without control characters but line breaks and tabs, or an exactly storable number. 5 and 5.0 are the same, since numbers are compared by their digits" }
     Period:
       type: object
       additionalProperties: false

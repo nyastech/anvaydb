@@ -40,7 +40,9 @@ Status: accepted for phase 5.
   many, such as the members of a team. The first verified value decides that.
 - A claim can have at most 200 verified versions that are known at once, since each
   change reads them all. Closed versions have no limit.
-- Whole numbers are one value however they are written, so 5.0 is 5.
+- Whole numbers are one value however they are written, so 5.0 is 5. They are
+  compared by their digits. A client that sends 2^60 once as an integer and once as
+  a rounded float has sent two values.
 - With many values, each has its own intervals. A correction names the value that
   it replaces.
 - **Unverified** statements are kept apart, also in the text of a recalled fact.
@@ -67,7 +69,9 @@ Status: accepted for phase 5.
 - Facts may use up to half of a recall's text budget, and come before events in
   it. They are never cut, since a part of a value would be another value. One that
   does not fit is left out.
-- Verified values of a claim come first, then at most two unverified ones.
+- Verified values of a claim come first, then at most two unverified ones. Claims
+  are in order of relevance, so guesses about other claims can still come before a
+  verified fact.
 - The index also has values that do not hold now. If too few of the first
   candidates do, up to 1,000 are read. A recall says whether facts that match may
   have been left out.

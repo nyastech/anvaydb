@@ -157,8 +157,35 @@ fn v07_10_guesses_neither_stop_the_search_nor_hide_a_fact_until_indexed() {
         assert!(pack.more_facts);
     }
     f.say("door", json!("red"), ALWAYS, false);
-    let pack = f.recall_as_indexed("door", 1, 10_000);
+    let pack = f.recall_as_indexed("door", 10, 10_000);
     assert_eq!((texts(&pack), pack.up_to_date), (vec!["door, colour: green"], false));
+}
+
+#[test]
+fn a_verified_value_that_the_index_has_not_seen_is_not_returned() {
+    let f = Fixture::new();
+    f.say("door", json!("green"), EXPIRED, true);
+    assert!(f.recall("door", 10, 10_000).up_to_date);
+    f.say("door", json!("blue"), Span { from: at(20), to: None }, true);
+    // The guess must not make the claim look as if only guesses had changed.
+    f.say("door", json!("red"), ALWAYS, false);
+    let pack = f.recall_as_indexed("door", 10, 10_000);
+    assert_eq!((pack.facts.len(), pack.up_to_date), (0, false));
+}
+
+#[test]
+fn the_search_goes_on_past_a_few_facts_that_do_not_fit_but_not_past_many() {
+    let f = Fixture::new();
+    f.say("door", json!("green"), ALWAYS, true);
+    let mut large = 0;
+    for (count, found) in [(9, 1), (40, 0)] {
+        while large < count {
+            f.say(&format!("old door {large}"), json!("x".repeat(500)), ALWAYS, true);
+            large += 1;
+        }
+        let pack = f.recall("old door", 10, 100);
+        assert_eq!((pack.facts.len(), pack.more_facts), (found, true), "{count}");
+    }
 }
 
 #[test]
