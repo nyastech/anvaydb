@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use crate::format::{DataDir, Format, create_private};
 use crate::keys::{
-    CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, KNOWLEDGE, Key, Kind, META, SCOPES_MARKED,
-    STORE_ID, VECTORS,
+    CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, KNOWLEDGE, Key, Kind, META, STORE_ID,
+    VECTORS,
 };
 use crate::queue::QueueIndex;
 use crate::records::{decode, encode};
@@ -183,10 +183,7 @@ impl Store {
             }
             None => {
                 let record = encode(&format.store_id)?;
-                let mut batch = WriteBatch::default();
-                batch.put_cf(family(&db, META)?, STORE_ID, record);
-                batch.put_cf(family(&db, META)?, SCOPES_MARKED, encode(&true)?);
-                db.write_opt(batch, &durable())?;
+                db.put_cf_opt(family(&db, META)?, STORE_ID, record, &durable())?;
                 directory.record_write(&mut log)?;
             }
         }

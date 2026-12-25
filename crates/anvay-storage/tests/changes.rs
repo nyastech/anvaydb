@@ -13,11 +13,12 @@ use support::{NOW, SCOPE, database, grant, login, open, request, tenant_with_acc
 use tempfile::tempdir;
 use uuid::Uuid;
 
-/// Makes a closed store look as if nothing knew yet that all newest changes are kept.
-fn forget_that_scopes_are_marked(db: &rocksdb::DB) {
-    let meta = db.cf_handle("meta").unwrap();
-    assert!(db.get_cf(meta, "scopes_marked").unwrap().is_some());
-    db.delete_cf(meta, "scopes_marked").unwrap();
+/// Makes a closed store look as if it is not known yet that the newest changes of a
+/// tenant are kept.
+fn forget_that_scopes_are_marked(db: &rocksdb::DB, tenant: Uuid) {
+    let (meta, key) = (db.cf_handle("meta").unwrap(), [&[24], tenant.as_bytes().as_slice()]);
+    assert!(db.get_cf(meta, key.concat()).unwrap().is_some());
+    db.delete_cf(meta, key.concat()).unwrap();
 }
 
 /// The stored form of change 1, after the version of the encoding.
@@ -88,7 +89,7 @@ fn stores_from_before_newest_changes_were_kept_by_scope_get_them_when_opened() {
             .filter(|key| key.ends_with(&end))
             .collect();
         assert_eq!(keys.len(), 1);
-        forget_that_scopes_are_marked(&db);
+        forget_that_scopes_are_marked(&db, tenant);
         match outdated {
             None => db.delete_cf(events, &keys[0]).unwrap(),
             Some(number) => db.put_cf(events, &keys[0], number).unwrap(),
@@ -150,7 +151,7 @@ fn damage(dir: &Path, tenant: Uuid, event_id: Uuid, value: Option<&[u8]>, marker
         Some(value) => db.put_cf(events, &key, value).unwrap(),
     }
     if markers {
-        forget_that_scopes_are_marked(&db);
+        forget_that_scopes_are_marked(&db, tenant);
         let start = [&[16], tenant.as_bytes().as_slice()].concat();
         db.delete_range_cf(events, &start, &[&start[..], &[255]].concat()).unwrap();
     }
@@ -200,7 +201,7 @@ fn store_that_lost_an_event(lost: u8) {
     drop(store);
     let db = database(dir.path());
     let events = db.cf_handle("events").unwrap();
-    forget_that_scopes_are_marked(&db);
+    forget_that_scopes_are_marked(&db, tenant);
     let markers = [&[16], tenant.as_bytes().as_slice()].concat();
     if lost == 16 {
         db.delete_range_cf(events, &markers, &[&markers[..], &[255]].concat()).unwrap();
@@ -231,32 +232,36 @@ fn a_change_is_remembered_if_a_marker_or_a_location_still_tells_of_it() {
 }
 
 #[test]
-fn an_event_that_only_the_change_log_knows_leaves_its_tenant_behind() {
-    // The removed event is no loss, but the one before it is, if its records are gone.
-    for lost in [false, true] {
-        let dir = tempdir().unwrap();
+fn newest_changes_are_searched_for_once_even_beside_a_tenant_that_is_damaged() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let tenants = ["one", "two"].map(|token| {
+        let tenant = tenant_with_access(&store, token);
+        store.capture(&login(&store, token), &numbered(0), || NOW).unwrap();
+        tenant
+    });
+    drop(store);
+    let remove_markers = |db: &rocksdb::DB, tenant: Uuid| {
+        let (events, start) = (db.cf_handle("events").unwrap(), [&[16], &tenant.as_bytes()[..]]);
+        let start = start.concat();
+        db.delete_range_cf(events, &start, &[&start[..], &[255]].concat()).unwrap();
+    };
+    let db = database(dir.path());
+    forget_that_scopes_are_marked(&db, tenants[0]);
+    forget_that_scopes_are_marked(&db, tenants[1]);
+    let bad = [&[5], tenants[0].as_bytes().as_slice(), &[0, 0, 0, 1, b'?'], &[0; 8]].concat();
+    db.put_cf(db.cf_handle("events").unwrap(), bad, b"x").unwrap();
+    remove_markers(&db, tenants[1]);
+    drop(db);
+    let scope = request("a").scope;
+    let changed = |position| {
         let store = open(dir.path());
-        let tenant = tenant_with_access(&store, "token");
-        let ids = [0, 1, 2].map(|key| {
-            store.capture(&login(&store, "token"), &numbered(key), || NOW).unwrap().event_id
-        });
-        store.remove_event(tenant, ids[2]).unwrap();
-        drop(store);
-        damage(dir.path(), tenant, ids[1], if lost { None } else { Some(b"x") }, true);
-        if lost {
-            let db = database(dir.path());
-            let events = db.cf_handle("events").unwrap();
-            let start = [&[5], tenant.as_bytes().as_slice()].concat();
-            let keys = db.prefix_iterator_cf(events, &start).map(|entry| entry.unwrap().0);
-            let key = keys.take_while(|key| key.starts_with(&start)).last().unwrap();
-            assert!(key.ends_with(&2_u64.to_be_bytes()));
-            db.delete_cf(events, key).unwrap();
-        }
-        let store = open(dir.path());
-        let scope = request("a").scope;
-        assert!(store.scope_changed_after(tenant, &scope, 1).unwrap());
-        assert_eq!(store.scope_changed_after(tenant, &scope, 9).unwrap(), lost);
-    }
+        tenants.map(|tenant| store.scope_changed_after(tenant, &scope, position).unwrap())
+    };
+    assert_eq!((changed(0), changed(1)), ([true, true], [true, false]));
+    // It would come back if the second tenant were searched again.
+    remove_markers(&database(dir.path()), tenants[1]);
+    assert_eq!(changed(0), [true, false]);
 }
 
 #[test]
@@ -270,7 +275,7 @@ fn a_tenant_whose_newest_changes_cannot_be_found_stays_behind_after_later_writes
     }
     drop(store);
     let db = database(dir.path());
-    forget_that_scopes_are_marked(&db);
+    forget_that_scopes_are_marked(&db, tenant);
     let events = db.cf_handle("events").unwrap();
     let markers = [&[16], tenant.as_bytes().as_slice()].concat();
     db.delete_range_cf(events, &markers, &[&markers[..], &[255]].concat()).unwrap();

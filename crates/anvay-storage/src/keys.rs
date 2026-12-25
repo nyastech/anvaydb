@@ -17,9 +17,6 @@ pub const FAMILIES: [&str; 5] = [META, ACCESS, EVENTS, JOBS, CHANGES];
 pub const STORE_ID: &[u8] = b"store_id";
 pub const CONTROL_SEQUENCE: &[u8] = b"control_sequence";
 pub const NEWEST_VECTOR_SET: &[u8] = b"newest_vector_set";
-/// Set once the newest change of every scope is recorded. All builds that can open
-/// the store since then keep these records.
-pub const SCOPES_MARKED: &[u8] = b"scopes_marked";
 pub const PIPELINE: &[u8] = b"pipeline";
 
 #[derive(Clone, Copy)]
@@ -55,6 +52,8 @@ pub enum Kind {
     FactReceipt = 21,
     NewestFactInScope = 22,
     ClosedByStart = 23,
+    /// Set once the newest changes of all scopes of a tenant are recorded.
+    ScopesMarked = 24,
 }
 
 #[derive(Clone)]

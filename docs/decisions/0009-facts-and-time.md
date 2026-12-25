@@ -94,7 +94,8 @@ Status: accepted for phase 5.
   more. A claim that is named completely is read first, so it is always found.
 - A damaged claim is left out of an answer, which says so. In the index it keeps the
   names and values that can still be read. A recall for only what was lost cannot
-  find it, and does not say so.
+  find it, and does not say so. If the record of its scope and names is lost, no
+  recall can find it once the index has been rebuilt; only the server's log tells.
 - A correction, its receipt and its index change are one synced batch.
 
 ## Not in this phase

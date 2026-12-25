@@ -212,6 +212,8 @@ class StandIns(unittest.TestCase):
                 with self.assertRaises(anvaydb.ApiError) as caught:
                     call(Client(base, "token"))
                 self.assertEqual(caught.exception.status, 200)
+        with stand_in(reply(200, {})) as base:
+            self.assertFalse(Client(base, "token").ready())
 
     def test_slow_answers_time_out_as_a_whole(self):
         def silent(_connection):

@@ -1,6 +1,6 @@
 //! Reads that turn search candidates into results.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::PoisonError;
 
 use anvay_core::{Action, ScopePath, Timestamp};
@@ -8,9 +8,8 @@ use rocksdb::{Direction, IteratorMode, WriteBatch};
 use uuid::Uuid;
 
 use crate::capture::{event_key, location_key};
-use crate::changes::LoggedChange;
-use crate::keys::{EVENTS, Key, Kind, META, SCOPES_MARKED};
-use crate::records::{Change, Event, EventLocation, decode};
+use crate::keys::{EVENTS, Key, Kind, META};
+use crate::records::{Event, EventLocation, decode};
 use crate::{Identity, Store, StoreError};
 
 /// One damaged event must not hide the others.
@@ -102,40 +101,43 @@ impl Store {
     pub(crate) fn mark_scope(
         &self, batch: &mut WriteBatch, tenant: Uuid, scope: &ScopePath, sequence: u64,
     ) -> Result<(), StoreError> {
+        if sequence == 1 {
+            // The tenant's first change, so none before it can lack this record.
+            self.mark_tenant(batch, tenant)?;
+        }
         self.put(batch, EVENTS, &newest_key(tenant, scope), &sequence)
     }
 
-    /// Records the newest change of every scope, once. Tenants for which damage makes
-    /// this impossible count as changed everywhere, and are tried again at the next
-    /// start.
+    /// Records the newest change of every scope, once for each tenant. Tenants for
+    /// which damage makes this impossible count as changed everywhere, and are tried
+    /// again at the next start.
     pub(crate) fn mark_old_scopes(&self) -> Result<(), StoreError> {
-        match self.get::<bool>(META, SCOPES_MARKED) {
-            Ok(Some(true)) => return Ok(()),
-            Err(error) if !error.is_damage() => return Err(error),
-            _ => {}
-        }
-        let mut complete = true;
         for tenant in self.tenants()? {
+            match self.get::<bool>(META, &marked_key(tenant)) {
+                Ok(Some(true)) => continue,
+                Err(error) if !error.is_damage() => return Err(error),
+                _ => {}
+            }
             match self.mark_scopes_of(tenant) {
                 Err(error) if error.is_damage() => {
                     tracing::error!(%error, "the newest changes of a tenant cannot be found");
                     self.unmarked.lock().unwrap_or_else(PoisonError::into_inner).insert(tenant);
-                    complete = false;
                 }
                 marked => marked?,
             }
         }
-        if !complete {
-            return Ok(());
-        }
-        let _guard = self.begin()?;
-        let mut batch = WriteBatch::default();
-        self.put(&mut batch, META, SCOPES_MARKED, &true)?;
-        self.commit(batch)
+        Ok(())
     }
 
-    /// Takes them from the keys of the events, the locations and what is recorded.
-    /// Each may know of an event that damage hides from the others.
+    /// Records that the newest changes of a tenant are kept, and will be. All builds
+    /// that can open the store since facts exist keep them.
+    fn mark_tenant(&self, batch: &mut WriteBatch, tenant: Uuid) -> Result<(), StoreError> {
+        self.put(batch, META, &marked_key(tenant), &true)
+    }
+
+    /// Takes them from the keys of the events and from their locations, since each may
+    /// know of an event that damage hides from the other. No search can find an event
+    /// that both have lost, so it does not count. A higher number that is recorded stays.
     fn mark_scopes_of(&self, tenant: Uuid) -> Result<(), StoreError> {
         let _guard = self.begin()?;
         let mut newest = self.newest_locations(tenant)?;
@@ -154,40 +156,19 @@ impl Store {
             *known = u64::from_be_bytes(*sequence).max(*known);
             before = start.to_vec();
         }
-        let (mut batch, mut highest) = (WriteBatch::default(), 0);
+        if newest.is_empty() {
+            return Ok(());
+        }
+        let mut batch = WriteBatch::default();
+        self.mark_tenant(&mut batch, tenant)?;
         for (scope, found) in newest {
             let marked = match self.get(EVENTS, &newest_key(tenant, &scope)) {
                 Err(error) if error.is_damage() => None,
                 marked => marked?,
             };
-            let newest = found.max(marked.unwrap_or(0));
-            highest = newest.max(highest);
-            self.mark_scope(&mut batch, tenant, &scope, newest)?;
-        }
-        if highest < self.last_event_change(tenant)? {
-            return Err(StoreError::Inconsistent("the scope of an event's last change is lost"));
+            self.mark_scope(&mut batch, tenant, &scope, found.max(marked.unwrap_or(0)))?;
         }
         self.commit(batch)
-    }
-
-    /// The number of the last change that added or replaced an event which was not
-    /// removed later.
-    fn last_event_change(&self, tenant: Uuid) -> Result<u64, StoreError> {
-        let mut removed = HashSet::new();
-        for before in (0..self.newest_change(tenant)?).rev() {
-            for LoggedChange { sequence, change } in self.changes_after(tenant, before, 1)? {
-                match change {
-                    Change::Insert { event_id } | Change::Replace { event_id } => {
-                        if !removed.contains(&event_id) {
-                            return Ok(sequence);
-                        }
-                    }
-                    Change::Remove { event_id } => _ = removed.insert(event_id),
-                    Change::Claim { .. } => {}
-                }
-            }
-        }
-        Ok(0)
     }
 
     /// The highest number in each scope among the locations that can be read.
@@ -206,6 +187,10 @@ impl Store {
         }
         Ok(newest)
     }
+}
+
+fn marked_key(tenant: Uuid) -> Vec<u8> {
+    Key::tenant(Kind::ScopesMarked, tenant).into_bytes()
 }
 
 fn newest_key(tenant: Uuid, scope: &ScopePath) -> Vec<u8> {

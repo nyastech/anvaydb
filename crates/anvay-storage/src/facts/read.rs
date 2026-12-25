@@ -82,23 +82,15 @@ pub struct ClaimText {
     pub text: String,
 }
 
-impl ClaimText {
-    /// Of a claim of which nothing else can be read.
-    fn of_place(Place { scope, subject, predicate }: Place) -> Self {
-        let text = [subject, predicate].join("\n");
-        Self { scope, sequence: 0, recorded_at: Timestamp::from_micros(0), text }
-    }
-}
-
 impl Store {
     /// A claim as it is now, for the server's own indexing: its names and every
     /// value known now. It checks no access, so nothing from it may reach a caller.
     ///
     /// What is damaged is left out. The claim can then still be found by the rest,
-    /// and a recall that finds it reports the damage.
+    /// and a recall that finds it reports the damage. Without its place it is lost.
     ///
     /// # Errors
-    /// Fails if a record cannot be read.
+    /// Fails if its place cannot be read.
     pub fn claim_to_index(
         &self, tenant: Uuid, claim_id: Uuid,
     ) -> Result<Option<ClaimText>, StoreError> {
@@ -109,39 +101,49 @@ impl Store {
         let space = Space { tenant, scope: &scope };
         let head = space.head(&subject, &predicate, claim_id);
         let head = match self.get_at::<Head>(&view, KNOWLEDGE, &head) {
-            Ok(Some(head)) => head,
             Err(error) if !error.is_damage() => return Err(error),
-            Ok(None) | Err(_) => {
-                tracing::error!(%claim_id, "a claim is damaged, so only its place is searchable");
-                return Ok(Some(ClaimText::of_place(Place { scope, subject, predicate })));
-            }
+            head => head.ok().flatten(),
         };
-        let Head { claim, sequence, recorded_at, .. } = head;
-        let (mut values, mut damaged) = (BTreeSet::new(), false);
+        let (values, complete) = self.values_now(&view, space, claim_id)?;
+        if values.is_empty() && complete && head.is_some() {
+            return Ok(None);
+        }
+        if head.is_none() || !complete {
+            tracing::error!(%claim_id, "a claim is damaged, so only what is left is searchable");
+        }
+        let (sequence, recorded_at) = head
+            .as_ref()
+            .map_or((0, Timestamp::from_micros(0)), |head| (head.sequence, head.recorded_at));
+        let qualifiers = head.map_or_else(BTreeMap::new, |head| head.claim.qualifiers);
+        let named = qualifiers.into_iter().flat_map(<[String; 2]>::from);
+        let parts: Vec<_> = [subject, predicate].into_iter().chain(named).chain(values).collect();
+        let text = parts.join("\n");
+        Ok(Some(ClaimText { scope, sequence, recorded_at, text }))
+    }
+
+    /// The values known now that can be read, and whether these are all.
+    fn values_now(
+        &self, view: &Snapshot<'_>, space: Space<'_>, claim_id: Uuid,
+    ) -> Result<(BTreeSet<String>, bool), StoreError> {
+        let (mut values, mut complete) = (BTreeSet::new(), true);
         let prefix = space.versions(Kind::Known, claim_id).into_bytes();
         let mode = IteratorMode::From(&prefix, Direction::Forward);
         for entry in view.iterator_cf(self.family(KNOWLEDGE)?, mode) {
-            let (key, value) = entry?;
+            let (key, value) = match entry.map_err(StoreError::from) {
+                // Nothing after this can be read.
+                Err(error) if error.is_damage() => return Ok((values, false)),
+                entry => entry?,
+            };
             if !key.starts_with(&prefix) {
                 break;
             }
             match decode::<Version>(&value) {
                 Ok(Version { value: Value::String(text), .. }) => _ = values.insert(text),
                 Ok(version) => _ = values.insert(version.value.to_string()),
-                Err(error) => {
-                    tracing::error!(%claim_id, %error, "a value cannot be read or searched");
-                    damaged = true;
-                }
+                Err(_) => complete = false,
             }
         }
-        if values.is_empty() && !damaged {
-            return Ok(None);
-        }
-        let Claim { subject, predicate, qualifiers } = claim;
-        let named = qualifiers.into_iter().flat_map(<[String; 2]>::from);
-        let parts: Vec<_> = [subject, predicate].into_iter().chain(named).chain(values).collect();
-        let text = parts.join("\n");
-        Ok(Some(ClaimText { scope, sequence, recorded_at, text }))
+        Ok((values, complete))
     }
 
     /// The versions that held at one moment, as known at another. Access and all

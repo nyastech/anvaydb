@@ -332,7 +332,9 @@ class Client:
     def ready(self, *, timeout: float | None = None) -> bool:
         """Whether the server can store events now."""
         try:
-            return self._send("GET", "/v1/admin/ready", timeout=timeout)["status"] == "ready"
+            found = self._send("GET", "/v1/admin/ready", timeout=timeout)
+            with not_understood():
+                return found["status"] == "ready"
         except AnvayError:
             return False
 

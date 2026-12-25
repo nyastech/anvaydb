@@ -271,7 +271,11 @@ fn a_damaged_fact_is_left_out_and_that_is_reported() {
         let Fixture { _dir: dir, store, index, recall, caller } = f;
         drop((store, index, recall, caller));
         std::fs::remove_dir_all(dir.path().join("index")).unwrap();
-        let pack = Fixture::open(dir).recall("door", 10, 10_000);
+        let f = Fixture::open(dir);
+        let pack = f.recall("door", 10, 10_000);
         assert_eq!((texts(&pack), pack.more_facts), expected, "{kind}");
+        // By its value too, unless that is what was lost.
+        let pack = f.recall("damaged", 10, 10_000);
+        assert_eq!((texts(&pack), pack.more_facts), (vec![], kind == 17));
     }
 }
