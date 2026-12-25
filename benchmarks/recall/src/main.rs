@@ -1,10 +1,16 @@
 //! Measures the text index, how soon events become searchable, and recall under
-//! load. Prints JSON. See `verification/V05a`, `V03b` and `V09a`.
+//! load. Prints JSON. See `verification/V05a`, `V03b`, `V06a`,
+//! `V09a` and `V09b`.
 
 mod data;
+mod frozen;
+mod hybrid;
 mod index;
+mod provider;
+mod quality;
 mod recall;
 mod server;
+mod vectors;
 mod visibility;
 
 use std::error::Error;
@@ -27,6 +33,14 @@ enum Measure {
     Index,
     Visibility,
     Recall,
+    Vectors,
+    Hybrid,
+    /// Prints the address of a synthetic embedding provider, and serves it until
+    /// stopped.
+    Provider,
+    /// Prints the queries of V09b with what text search finds, one per line.
+    /// The committed file must not change once vector search exists.
+    Freeze,
 }
 
 #[derive(Parser)]
@@ -109,9 +123,25 @@ fn copy_to_disk(from: &Path, work_dir: &Path) -> Result<TempDir> {
 fn report(
     args: &Args, name: &str, outcome: &Result<()>, runs: impl Serialize, metrics: &Value,
 ) -> Result<()> {
+    print(args, outcome, metrics, json!({ name: runs }))
+}
+
+fn print(args: &Args, outcome: &Result<()>, metrics: &Value, mut report: Value) -> Result<()> {
     let error = outcome.as_ref().err().map(ToString::to_string);
-    let report = json!({ "full": args.full, "error": error, "metrics": metrics, name: runs });
+    if let Some(report) = report.as_object_mut() {
+        report.insert("full".into(), args.full.into());
+        report.insert("error".into(), error.into());
+        report.insert("metrics".into(), metrics.clone());
+    }
     Ok(writeln!(std::io::stdout(), "{}", serde_json::to_string_pretty(&report)?)?)
+}
+
+async fn measure_hybrid(args: &Args) -> Result<()> {
+    let (mut runs, mut quality) = (Vec::new(), None);
+    let outcome = hybrid::run(args, &mut runs, &mut quality).await;
+    let metrics = hybrid::metrics(&runs, quality.as_ref());
+    print(args, &outcome, &metrics, json!({ "hybrid": runs, "quality": quality }))?;
+    outcome
 }
 
 #[tokio::main]
@@ -130,6 +160,22 @@ async fn main() -> Result<()> {
             let outcome = visibility::run(&args.server, &args.work_dir, args.full, &mut runs).await;
             report(&args, "visibility", &outcome, &runs, &visibility::metrics(&runs))?;
             outcome
+        }
+        Measure::Vectors => {
+            let mut runs = Vec::new();
+            let outcome = vectors::run(&args, &mut runs).await;
+            report(&args, "vectors", &outcome, &runs, &vectors::metrics(&runs))?;
+            outcome
+        }
+        Measure::Hybrid => measure_hybrid(&args).await,
+        Measure::Provider => {
+            let url = provider::start(hybrid::PROVIDER_DELAY).await?;
+            writeln!(std::io::stdout(), "{url}")?;
+            std::future::pending().await
+        }
+        Measure::Freeze => {
+            let dir = tempfile::tempdir_in(&args.fill_dir)?;
+            frozen::write(&frozen::build(dir.path())?, std::io::stdout().lock())
         }
         Measure::Recall => {
             let mut runs = Vec::new();

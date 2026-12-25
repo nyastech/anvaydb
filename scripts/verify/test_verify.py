@@ -318,6 +318,103 @@ class GateTest(unittest.TestCase):
         self.assertTrue(check(runs, starts=[]))
         self.assertTrue(check(runs, starts=[{"ready_ms": 0, "idle_rss_mib": 6.0}]))
 
+    def test_batch_reports_must_support_their_metrics(self):
+        mixed = [[[True, True], [False, False]], 2_000_000]
+        batches = [mixed, [[[True, True]], 1_000_000]]
+        metrics = {"batches": 2, "policy_mismatches": 0, "batch_check_p95_ms": 2.0}
+        check = verify.check_batches
+        self.assertEqual(check(batches, metrics), [])
+        for given in (False, None):
+            wrong = [mixed, [[[True, given]], 1_000_000]]
+            self.assertIn("policy_mismatches", check(wrong, metrics)[0])
+            self.assertEqual(check(wrong, metrics | {"policy_mismatches": 1}), [])
+        for name in metrics:
+            self.assertTrue(check(batches, metrics | {name: metrics[name] + 1}))
+        self.assertIn("too few", check([], metrics)[0])
+        self.assertIn("too few", check(batches[1:] * 9, metrics)[0])
+        for unusable in ([[], 1], [[[True, True]] * 8, 1], [[[True, 1]], 1], [[[None, True]], 1], [[[True, True]], 0]):
+            self.assertIn("unusable", check([mixed, unusable], metrics)[0])
+
+    def test_vector_reports_must_support_their_metrics(self):
+        workload = {"runs": 2, "selectivity": ["largest", "smallest"], "queries_per_group": 5, "workspaces": 10}
+        times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}
+        group = {"name": "largest", "vectors": 30, "queries": 5, "mismatches": 0, "search": times}
+        small = group | {"name": "smallest", "vectors": 1}
+        runs = [
+            {"run": run, "events": 100, "dimension": 8, "peak_rss_kib": 2048, "groups": [group, small]}
+            for run in range(2)
+        ]
+        metrics = {
+            "vector_runs": 2, "vector_events": 100, "vector_dimension": 8, "exact_mismatches": 0,
+            "vector_query_p95_ms": 2.0, "vector_peak_rss_mib": 2.0,
+        }
+        check = lambda runs, metrics=metrics: verify.check_vectors(workload, runs, metrics)
+        self.assertEqual(check(runs), [])
+        self.rejects(check, runs, (
+            ({"events": 99}, "vector_events does not match"),
+            ({"peak_rss_kib": 0}, "the workload"),
+            ({"groups": [group]}, "the workload"),
+            ({"groups": [group | {"queries": 4}, small]}, "the workload"),
+            ({"groups": [group | {"vectors": 19}, small]}, "do not differ"),
+            ({"groups": [group, small | {"vectors": 31}]}, "do not differ"),
+            ({"groups": [group, small | {"mismatches": 1}]}, "exact_mismatches does not match"),
+            ({"groups": [group | {"search": times | {"p95": 9.0}}, small]}, "contradictory"),
+        ))
+        for name in metrics:
+            self.assertTrue(check(runs, metrics | {name: metrics[name] + 1}))
+
+    def test_hybrid_reports_must_support_their_metrics(self):
+        workload = {
+            "runs": 2, "events": 9, "recalls_per_second": 4, "batches_per_second": 1, "writes_per_second": 1,
+            "provider_delay_ms": 100,
+        }
+        times = {"p50": 102.0, "p95": 104.0, "p99": 104.0}
+        runs = [
+            {"run": run, "events": 9, "recalls": 4, "batches": 1, "captures": 1, "errors": 0, "unauthorized": 0,
+             "results": 5, "recall": times, "recall_ms": [104.0, 101.0, 103.0, 102.0],
+             "batch": {"p50": 110.0, "p95": 110.0, "p99": 110.0}, "batch_ms": [110.0],
+             "capture": {"p50": 1.0, "p95": 2.0, "p99": 3.0}}
+            for run in range(2)
+        ]
+        same = {"text": 0.5, "hybrid": 0.5, "meaningless": 0.0}
+        frozen = verify.text_recalls("\n".join(
+            json.dumps({"kind": kind, "relevant": [1, 2], "found": [3, 2]})
+            for kind in ("reference", "same_word", "other_word")
+        ))
+        quality = {
+            "lexical_changes": 0,
+            "queries": [same | {"kind": kind} for kind in ("reference", "same_word", "other_word")],
+        }
+        metrics = {
+            "hybrid_runs": 2, "hybrid_requests": 8, "hybrid_p95_ms": 104.0, "hybrid_p99_ms": 110.0,
+            "batch_p95_ms": 110.0, "hybrid_errors": 0, "unauthorized_results": 0, "capture_p95_ms": 2.0,
+            "frozen_queries": 3, "lexical_changes": 0, "recall_at_10_difference_lower": 0.0,
+        }
+        check = lambda runs, metrics=metrics, quality=quality: verify.check_hybrid(workload, runs, quality, frozen, metrics)
+        self.assertEqual(check(runs), [])
+        self.rejects(check, runs, (
+            ({"events": 8}, "the workload"),
+            ({"captures": 2}, "the workload"),
+            ({"batches": 2}, "the workload"),
+            ({"recall_ms": [104.0]}, "do not support"),
+            ({"batch_ms": [111.0]}, "do not support"),
+            ({"recall_ms": [104.0, 99.0, 103.0, 102.0]}, "waited for the provider"),
+            ({"results": 4}, "almost nothing"),
+            ({"errors": 1}, "hybrid_errors does not match"),
+            ({"unauthorized": 1}, "unauthorized_results does not match"),
+        ))
+        for name in metrics:
+            self.assertTrue(check(runs, metrics | {name: metrics[name] + 1}))
+        queries = quality["queries"]
+        for changed, reason in (
+            ({"lexical_changes": 1}, "lexical_changes does not match"),
+            ({"queries": queries[:2]}, "every kind"),
+            ({"queries": [*queries[:2], queries[2] | {"hybrid": 1.5}]}, "unusable"),
+            ({"queries": [*queries[:2], queries[2] | {"text": 0.0}]}, "the frozen results"),
+            ({"queries": [*queries[:2], queries[2] | {"hybrid": 0.0}]}, "difference_lower does not match"),
+        ):
+            self.assertIn(reason, " ".join(check(runs, quality=quality | changed)))
+
     def test_a_report_of_a_failed_run_cannot_pass(self):
         for error, accepted in ((None, True), ("server hung at startup", False)):
             self.git("reset", "-q", "--hard", self.base)

@@ -30,8 +30,10 @@ pub struct Unavailable;
 pub enum Progress {
     /// Every change is searchable.
     Idle,
-    /// Some changes were applied, and there may be more.
+    /// The changes found were applied. Newer ones may have come since.
     Applied,
+    /// Some changes were applied, and others are known to wait.
+    Behind,
     /// A new generation replaced a missing or unusable one.
     Rebuilt,
 }
@@ -207,8 +209,7 @@ impl TextIndex {
             return Ok(Progress::Rebuilt);
         };
         match follow(&self.store, live) {
-            Ok(true) => Ok(Progress::Applied),
-            Ok(false) => Ok(Progress::Idle),
+            Ok(progress) => Ok(progress),
             Err(error) => {
                 // A rebuild reads the events instead of the damaged log, and
                 // replaces lost files. It would not help against a full disk.
@@ -266,7 +267,7 @@ impl TextIndex {
         let goal = newest(&self.store)?;
         while goal.iter().any(|(tenant, end)| live.position(*tenant) < *end) {
             self.check_running()?;
-            if !follow(&self.store, &live)? {
+            if follow(&self.store, &live)? == Progress::Idle {
                 return Err(IndexError::Damaged("the change log ended too early"));
             }
         }
@@ -347,13 +348,14 @@ fn open_live(store: &Store, folder: &Folder) -> Result<Option<Live>, IndexError>
 
 /// Applies some of the changes that `live` does not cover yet, from every tenant
 /// that has any. Returns whether there were some.
-fn follow(store: &Store, live: &Live) -> Result<bool, IndexError> {
+fn follow(store: &Store, live: &Live) -> Result<Progress, IndexError> {
     let mut positions = live.positions();
     let mut events = Vec::new();
-    let (mut bytes, mut applied) = (0, false);
+    let (mut bytes, mut progress) = (0, Progress::Idle);
     for tenant in store.tenants()? {
         let position = positions.get(&tenant).copied().unwrap_or(0);
-        if store.newest_change(tenant)? == position {
+        let newest = store.newest_change(tenant)?;
+        if newest == position {
             continue;
         }
         let mut share = 0;
@@ -364,12 +366,16 @@ fn follow(store: &Store, live: &Live) -> Result<bool, IndexError> {
             share += event.bytes();
             events.push(event);
             positions.insert(tenant, sequence);
-            applied = true;
             if share >= BYTES_PER_TENANT {
                 break;
             }
         }
         bytes += share;
+        if positions.get(&tenant).is_none_or(|position| *position < newest) {
+            progress = Progress::Behind;
+        } else if progress == Progress::Idle {
+            progress = Progress::Applied;
+        }
         if bytes >= COMMIT_BYTES {
             live.apply(&std::mem::take(&mut events), positions.clone())?;
             bytes = 0;
@@ -378,5 +384,5 @@ fn follow(store: &Store, live: &Live) -> Result<bool, IndexError> {
     if !events.is_empty() {
         live.apply(&events, positions)?;
     }
-    Ok(applied)
+    Ok(progress)
 }

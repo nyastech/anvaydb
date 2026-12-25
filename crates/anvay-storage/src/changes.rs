@@ -170,6 +170,7 @@ impl Store {
             let mut event = Event { sequence, ..event };
             event.request.content = content;
             self.put(&mut batch, EVENTS, &event_key(tenant, &scope, sequence), &event)?;
+            self.mark_scope(&mut batch, tenant, &scope, sequence)?;
             let location = EventLocation { scope, sequence };
             self.put(&mut batch, EVENTS, &location_key(tenant, event_id), &location)?;
             Change::Replace { event_id }

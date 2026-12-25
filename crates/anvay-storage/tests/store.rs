@@ -114,7 +114,9 @@ fn crash_child() {
     tenant_with_access(&setup, "t1");
     drop(setup);
     let hook = move |point| if point == wanted { std::process::abort() } else { Ok(()) };
-    let store = Store::open(Path::new(&dir), Options { fault: Some(Box::new(hook)) }).unwrap();
+    let store =
+        Store::open(Path::new(&dir), Options { fault: Some(Box::new(hook)), ..Options::default() })
+            .unwrap();
     let _ = store.capture(&login(&store, "t1"), &request("a"), || NOW);
     unreachable!("the capture must abort the process");
 }
@@ -166,7 +168,9 @@ fn an_injected_write_failure_is_not_acknowledged_and_stops_writes() {
         FaultPoint::BeforeCommit => Err(StoreError::Inconsistent("injected")),
         FaultPoint::AfterCommit => Ok(()),
     };
-    let store = Store::open(dir.path(), Options { fault: Some(Box::new(hook)) }).unwrap();
+    let store =
+        Store::open(dir.path(), Options { fault: Some(Box::new(hook)), ..Options::default() })
+            .unwrap();
     let identity = login(&store, "t1");
     assert!(store.capture(&identity, &request("a"), || NOW).is_err());
     assert!(matches!(store.check_ready(), Err(StoreError::WritesDisabled)));

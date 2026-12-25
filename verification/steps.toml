@@ -1,6 +1,6 @@
 # Steps for this phase need PASS evidence bound to the current inputs. Earlier
 # steps keep their recorded PASS and are re-run as regression tests.
-current_phase = 3
+current_phase = 4
 
 # Substeps and the phase whose pull request must close them.
 [[step]]
@@ -44,3 +44,21 @@ id = "V09a"
 parent = "V09"
 phase = 3
 title = "Single-scope recall, SDK and container"
+
+[[step]]
+id = "V02b"
+parent = "V02"
+phase = 4
+title = "Scopes in a batch"
+
+[[step]]
+id = "V06a"
+parent = "V06"
+phase = 4
+title = "Embeddings and exact vector search"
+
+[[step]]
+id = "V09b"
+parent = "V09"
+phase = 4
+title = "Hybrid and batch recall"

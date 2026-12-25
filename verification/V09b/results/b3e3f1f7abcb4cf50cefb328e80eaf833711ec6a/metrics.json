@@ -1,0 +1,15 @@
+{
+  "metrics": {
+    "batch_p95_ms": 181.614684,
+    "capture_p95_ms": 9.210013,
+    "frozen_queries": 2000,
+    "hybrid_errors": 0,
+    "hybrid_p95_ms": 149.582127,
+    "hybrid_p99_ms": 190.33213700000002,
+    "hybrid_requests": 10000,
+    "hybrid_runs": 5,
+    "lexical_changes": 0,
+    "recall_at_10_difference_lower": 0.22512097050067859,
+    "unauthorized_results": 0
+  }
+}

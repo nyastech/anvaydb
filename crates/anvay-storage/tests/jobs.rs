@@ -216,7 +216,8 @@ fn killed(
     let fault = move |reached| {
         if reached == point { Err(StoreError::Inconsistent("killed")) } else { Ok(()) }
     };
-    let store = Store::open(dir, Options { fault: Some(Box::new(fault)) }).unwrap();
+    let store =
+        Store::open(dir, Options { fault: Some(Box::new(fault)), ..Options::default() }).unwrap();
     assert!(!change(&store), "the change was acknowledged");
     assert!(!store.is_writable());
     drop(store);

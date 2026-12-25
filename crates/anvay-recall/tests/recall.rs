@@ -6,7 +6,7 @@ use anvay_core::{
     Action, CaptureRequest, Content, Grant, Modality, Principal, ScopePath, Timestamp,
 };
 use anvay_index::{Progress, TextIndex};
-use anvay_recall::{Pack, Recall, RecallError};
+use anvay_recall::{Meaning, Pack, Question, Recall, RecallError};
 use anvay_storage::{Identity, Options, Store, StoreError};
 use tempfile::{TempDir, tempdir};
 use uuid::Uuid;
@@ -66,7 +66,8 @@ impl Fixture {
     fn recall_between(
         &self, query: &str, limit: usize, budget: usize, change: impl FnOnce(),
     ) -> Result<Pack, RecallError> {
-        let found = self.recall.search(&self.caller, &scope(SCOPE), query, limit, || NOW)?;
+        let question = Question { text: query, meaning: Meaning::Off, limit };
+        let found = self.recall.search(&self.caller, &scope(SCOPE), &question, || NOW)?;
         change();
         self.recall.deliver(&self.caller, found, budget, || LATER)
     }
@@ -215,6 +216,76 @@ fn v09a_09_texts_are_cut_to_the_budget_and_marked() {
         }
     }
     assert!(!f.recall("naïve", 10, 100_000).unwrap().events.iter().any(|found| found.truncated));
+}
+
+#[test]
+fn changes_waiting_in_another_scope_do_not_show() {
+    let f = Fixture::new();
+    let hidden = "org:demo/ws:hidden";
+    f.store.put_grant(f.caller.tenant(), &grant(hidden, Action::Capture)).unwrap();
+    f.capture("alpha");
+    let before = f.recall("alpha", 10, TEXT_BUDGET).unwrap();
+    assert!(before.up_to_date);
+    for _ in 0..300 {
+        capture(&f.store, &f.caller, hidden, "alpha", NOW);
+    }
+    // The index has seen none of them.
+    assert_eq!(f.recall_between("alpha", 10, TEXT_BUDGET, || ()).unwrap(), before);
+    f.capture("alpha");
+    assert!(!f.recall_between("alpha", 10, TEXT_BUDGET, || ()).unwrap().up_to_date);
+}
+
+const BATCH: [&str; 3] = [SCOPE, "org:demo/ws:b", "org:demo/ws:c"];
+
+/// The events found in each scope of a batch, or nothing where it was denied, if
+/// the grant of scope `ended` is revoked or expires between search and delivery.
+fn batch_with_ending(f: &Fixture, ended: usize, revoked: bool) -> Vec<Option<usize>> {
+    let change = |change: fn(&mut Grant)| {
+        let mut grant = grant(BATCH[ended], Action::Recall);
+        change(&mut grant);
+        f.store.put_grant(f.caller.tenant(), &grant).unwrap();
+    };
+    if !revoked {
+        change(|grant| grant.expires_at = Some(LATER));
+    }
+    let calls = std::cell::Cell::new(0);
+    // Each scope reads the time twice: once its search has seen the grant, and at
+    // its delivery.
+    let clock = || {
+        let call = calls.replace(calls.get() + 1);
+        if revoked && call == 2 * ended {
+            change(|grant| grant.revoked = true);
+        }
+        if call > 2 * ended { LATER } else { NOW }
+    };
+    let question = Question { text: "alpha", meaning: Meaning::Off, limit: 10 };
+    let asked = BATCH.map(|raw| (scope(raw), true)).to_vec();
+    let packs = f.recall.each(&f.caller, asked, &question, 1_000, clock).unwrap();
+    packs.iter().map(|(_, pack)| pack.as_ref().map(|pack| pack.events.len())).collect()
+}
+
+#[test]
+fn v02b_04_access_that_ends_during_a_batch_denies_only_its_own_scope() {
+    let f = Fixture::new();
+    let restore = || {
+        for scope in BATCH {
+            for action in [Action::Capture, Action::Recall] {
+                f.store.put_grant(f.caller.tenant(), &grant(scope, action)).unwrap();
+            }
+        }
+    };
+    restore();
+    for scope in BATCH {
+        capture(&f.store, &f.caller, scope, "alpha", NOW);
+    }
+    f.catch_up();
+    for ended in 0..BATCH.len() {
+        for revoked in [true, false] {
+            restore();
+            let expected: Vec<_> = (0..BATCH.len()).map(|n| (n != ended).then_some(1)).collect();
+            assert_eq!(batch_with_ending(&f, ended, revoked), expected, "{ended} {revoked}");
+        }
+    }
 }
 
 #[test]

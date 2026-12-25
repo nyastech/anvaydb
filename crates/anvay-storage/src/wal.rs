@@ -4,7 +4,8 @@
 //! torn final write and drops it with everything after it. Damage to a length
 //! field looks the same, so acknowledged events could disappear silently. Each
 //! write is synced before the next begins, so nothing valid can follow a write
-//! that was really torn. If something does, the log is damaged.
+//! that was really torn, except pieces of that same write. If something else does,
+//! the log is damaged.
 
 use std::fs::{self, File};
 use std::io::Read;
@@ -15,8 +16,11 @@ use crate::StoreError;
 
 const BLOCK: usize = 32 * 1024;
 const HEADER: usize = 7;
+/// What disks and file systems write at once, or a part of it.
+const PAGE: usize = 4 * 1024;
 const MISSING: StoreError = StoreError::Inconsistent("the write-ahead log is missing");
 const DAMAGED: StoreError = StoreError::Inconsistent("the write-ahead log is damaged");
+const FULL: u8 = 1;
 const FIRST: u8 = 2;
 const MIDDLE: u8 = 3;
 const LAST: u8 = 4;
@@ -38,36 +42,163 @@ fn record(block: &[u8], at: usize) -> Option<(u8, usize)> {
     (masked == u32::from_le_bytes([c0, c1, c2, c3])).then_some((kind, end))
 }
 
-/// Reads one log a block at a time, so its size does not matter. Returns whether
-/// it ends with a whole write, and the number of valid records. Fails if a valid
-/// record follows an invalid or missing one.
-fn scan(mut log: impl Read) -> Result<(bool, usize), StoreError> {
-    let (mut records, mut unfinished, mut ended) = (0, false, false);
+/// What an invalid piece says about the write it belongs to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Broken {
+    /// Nothing shows that this is the final write. `RocksDB` decides.
+    Unclear,
+    /// A whole page is empty. `RocksDB` would take that for the end of the log, but
+    /// it is not if anything follows.
+    End,
+    /// It is part of a large final write, if later pieces of that follow.
+    TornIfContinued,
+    /// It is part of a large final write of which a page never arrived.
+    Torn,
+}
+
+/// Judges the invalid piece at `at`. Files grow with zeros, so a page that never
+/// arrived is empty. That alone proves nothing: a disk that loses pages may have
+/// lost confirmed writes in them, and then startup must stop.
+fn judge(block: &[u8], at: usize, unfinished: bool) -> Broken {
+    let is_empty = |from, to| {
+        let part = block.get(from..to).unwrap_or_default();
+        !part.is_empty() && part.iter().all(|byte| *byte == 0)
+    };
+    let pages = (0..block.len()).step_by(PAGE);
+    let lost = pages.map(|page| (page.max(at), (page + PAGE).min(block.len())));
+    if !lost.filter(|(from, to)| from + HEADER <= *to).any(|(from, to)| is_empty(from, to)) {
+        return Broken::Unclear;
+    }
+    let header = block.get(at..at + HEADER).and_then(<[u8]>::first_chunk::<HEADER>);
+    match header {
+        // The page still has its content from before this write, so it did arrive
+        // earlier, and only what this write added is missing. An empty page at the
+        // start of a block shows less: a write may have ended in it, and others
+        // may have followed.
+        Some([0, 0, 0, 0, 0, 0, 0]) if !unfinished && !at.is_multiple_of(PAGE) => {
+            Broken::TornIfContinued
+        }
+        Some([0, 0, 0, 0, 0, 0, 0]) => Broken::End,
+        // The header arrived, and nothing comes after what it announces.
+        Some([_, _, _, _, low, high, kind]) => {
+            let end = at + HEADER + usize::from(u16::from_le_bytes([*low, *high]));
+            let torn = match *kind {
+                FULL => !unfinished && end == block.len() && end < BLOCK,
+                FIRST => !unfinished && end >= block.len(),
+                MIDDLE | LAST => unfinished && end >= block.len(),
+                _ => false,
+            };
+            if torn { Broken::Torn } else { Broken::Unclear }
+        }
+        None => Broken::Unclear,
+    }
+}
+
+/// What is known about one log.
+struct Scan {
+    /// It ends with a whole write.
+    whole: bool,
+    /// The number of valid records.
+    records: usize,
+    /// Where the final write starts, if one of its pages never arrived. `RocksDB`
+    /// would call that damage.
+    torn: Option<u64>,
+}
+
+/// The state while reading one log.
+#[derive(Default)]
+struct Reader {
+    records: usize,
+    /// In the middle of a write.
+    unfinished: bool,
+    /// Where the present write starts.
+    start: u64,
+    /// The first invalid piece.
+    ended: Option<Broken>,
+    /// Pieces of the last write that follow the invalid one.
+    later: Option<u8>,
+}
+
+impl Reader {
+    /// Reads valid pieces from the start of a block. Returns where they end.
+    fn valid(&mut self, block: &[u8], offset: u64) -> Result<usize, StoreError> {
+        let mut at = 0;
+        // A block's last few bytes are padding when no header fits in them.
+        while at < block.len() && BLOCK - at >= HEADER {
+            if !self.unfinished {
+                self.start = offset + at as u64;
+            }
+            let Some((kind, end)) = record(block, at) else {
+                self.ended = Some(judge(block, at, self.unfinished));
+                break;
+            };
+            // A large write is split into a first, any middle and a last piece.
+            let continues = matches!(kind, MIDDLE | LAST);
+            if continues != self.unfinished {
+                return Err(DAMAGED);
+            }
+            self.unfinished = matches!(kind, FIRST | MIDDLE);
+            (at, self.records) = (end, self.records + 1);
+        }
+        Ok(at)
+    }
+
+    /// Looks for valid pieces after an invalid one. The disk may write the pages
+    /// of one write in any order, so a power loss can leave its later pieces
+    /// without an earlier one. Each of those starts a block. Anything else means
+    /// that a finished write was damaged.
+    fn invalid(&mut self, block: &[u8], from: usize) -> Result<(), StoreError> {
+        let mut at = from;
+        let rest = block.get(from..).unwrap_or_default();
+        if self.ended == Some(Broken::End) && rest.iter().any(|byte| *byte != 0) {
+            return Err(DAMAGED);
+        }
+        // Nothing at all may follow the last piece of the final write.
+        if self.later == Some(LAST) {
+            return Err(DAMAGED);
+        }
+        while at < block.len() {
+            let Some((kind, end)) = record(block, at) else {
+                at += 1;
+                continue;
+            };
+            let same_write = at == 0 && matches!(kind, MIDDLE | LAST) && self.later != Some(LAST);
+            if matches!(self.ended, Some(Broken::Unclear | Broken::End)) || !same_write {
+                return Err(DAMAGED);
+            }
+            self.later = Some(kind);
+            if kind == LAST && end < block.len() {
+                return Err(DAMAGED);
+            }
+            at = end;
+        }
+        Ok(())
+    }
+}
+
+/// Reads one log a block at a time, so its size does not matter. Fails if it was
+/// damaged before its final write.
+fn scan(mut log: impl Read) -> Result<Scan, StoreError> {
+    let (mut reader, mut offset) = (Reader::default(), 0);
     let mut block = Vec::with_capacity(BLOCK);
     loop {
         block.clear();
         log.by_ref().take(BLOCK as u64).read_to_end(&mut block)?;
         if block.is_empty() {
-            return Ok((!unfinished && !ended, records));
-        }
-        let mut at = 0;
-        // A block's last few bytes are padding when no header fits in them.
-        while !ended && at < block.len() && BLOCK - at >= HEADER {
-            let Some((kind, end)) = record(&block, at) else {
-                ended = true;
-                break;
+            let Reader { records, unfinished, start, ended, later } = reader;
+            let whole = !unfinished && ended.is_none();
+            let torn = match ended {
+                Some(Broken::Torn) => true,
+                Some(Broken::TornIfContinued) => later.is_some(),
+                Some(Broken::Unclear | Broken::End) | None => false,
             };
-            // A large write is split into a first, any middle and a last piece.
-            let continues = matches!(kind, MIDDLE | LAST);
-            if continues != unfinished {
-                return Err(DAMAGED);
-            }
-            unfinished = matches!(kind, FIRST | MIDDLE);
-            (at, records) = (end, records + 1);
+            return Ok(Scan { whole, records, torn: torn.then_some(start) });
         }
-        if ended && (at..block.len()).any(|later| record(&block, later).is_some()) {
-            return Err(DAMAGED);
+        let at = if reader.ended.is_none() { reader.valid(&block, offset)? } else { 0 };
+        if reader.ended.is_some() {
+            reader.invalid(&block, at)?;
         }
+        offset += block.len() as u64;
     }
 }
 
@@ -139,6 +270,7 @@ impl LiveLog {
 /// Refuses a database whose log was damaged anywhere before its final write,
 /// which may be in an earlier file than the newest one. `acknowledged` is the
 /// newest log known to hold an acknowledged write. Only a newer one replaces it.
+/// A final write in pieces is cut off, since `RocksDB` would refuse it.
 pub fn check(database: &Path, acknowledged: u64) -> Result<(), StoreError> {
     if !database.try_exists()? {
         return Ok(());
@@ -147,13 +279,30 @@ pub fn check(database: &Path, acknowledged: u64) -> Result<(), StoreError> {
     if logs.last().map_or(0, |(number, _)| *number) < acknowledged {
         return Err(MISSING);
     }
-    let mut ended = false;
-    for (_, path) in logs {
-        let (complete, records) = scan(File::open(path)?)?;
-        if ended && records > 0 {
+    let (mut ended, mut last) = (false, None);
+    for (number, path) in logs {
+        // `acknowledged` moves on before a write is confirmed, so all that a newer log
+        // can hold is the unfinished first write since the last start.
+        let unconfirmed = number > acknowledged && !ended;
+        let Scan { whole, records, torn } = match scan(File::open(&path)?) {
+            Ok(scan) if scan.whole || !unconfirmed => scan,
+            Err(error) if !error.is_damage() || !unconfirmed => return Err(error),
+            _ => Scan { whole: false, records: 0, torn: Some(0) },
+        };
+        if number == acknowledged && records == 0 {
             return Err(DAMAGED);
         }
-        ended |= !complete;
+        if ended && (records > 0 || torn.is_some()) {
+            return Err(DAMAGED);
+        }
+        ended |= !whole;
+        last = last.or_else(|| torn.map(|start| (path, start)));
+    }
+    if let Some((path, start)) = last {
+        tracing::warn!("dropped a final write that a power loss had cut into pieces");
+        let log = File::options().write(true).open(path)?;
+        log.set_len(start)?;
+        log.sync_all()?;
     }
     Ok(())
 }

@@ -11,6 +11,9 @@ can be deleted at any time without losing anything.
   its event. Phase 3 adds replace and remove entries next to insert.
 - One indexer applies each tenant's changes in order. It replaces documents by
   event ID, so applying a change twice leaves one document.
+- New changes are committed to the index at most every half second, unless more
+  than one page of them is waiting. Each commit competes with captures for the
+  disk: committing every 20 ms cost them up to 15% of their throughput.
 - The applied position of every tenant is stored **inside the index commit**.
   Text and position therefore become durable together, and a crash at any moment
   only repeats work.
@@ -70,8 +73,8 @@ can be deleted at any time without losing anything.
   of what the results before it left over. A cut text is marked, and a lookup
   returns all of it.
 - A reply says whether its scope has events that the search could not see yet. It
-  looks at the scope's own changes, so other scopes do not show. Only a backlog
-  of 200 changes or more in the tenant is reported as behind without looking.
+  looks at the scope's own newest change, so other scopes do not show. If damage
+  hides that, the scope is reported as behind.
 - An event whose text changed after it was indexed is left out until the index
   has the new text, since it may no longer match.
 

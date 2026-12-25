@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use anvay_embedding::Embeddings;
 use anvay_index::TextIndex;
 use anvay_storage::{Store, StoreError};
 use anvay_worker::{Options, Processor, Worker};
@@ -8,9 +9,9 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::time::sleep;
 
-use crate::Limits;
 use crate::indexer::Indexer;
 use crate::limits::LimitedListener;
+use crate::{Limits, embedder, metrics};
 
 /// How long open requests may take to finish once the server is told to stop.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -20,6 +21,8 @@ pub struct Config<P> {
     pub processor: P,
     pub jobs: Options,
     pub limits: Limits,
+    /// Without it, events and queries are never sent anywhere.
+    pub embeddings: Option<Arc<Embeddings>>,
 }
 
 /// Why the server ended early.
@@ -45,21 +48,40 @@ async fn signal(mut stopped: watch::Receiver<bool>) {
     let _ = stopped.wait_for(|stop| *stop).await;
 }
 
-/// Serves requests, runs background jobs and keeps `index` up to date until `stop` ends. `metrics` is a
+/// Ends with the server, or soon after a stop. Dropping the runtime closes
+/// connections that are still open, but waits for storage calls that have started.
+async fn drain(
+    server: impl Future<Output = std::io::Result<()>>, stopped: watch::Receiver<bool>,
+) -> Result<(), ServeError> {
+    let late = async {
+        signal(stopped).await;
+        sleep(DRAIN_TIMEOUT).await;
+    };
+    tokio::select! {
+        result = server => result.map_err(ServeError::Network),
+        () = late => {
+            tracing::warn!("closed connections that did not finish in time");
+            Ok(())
+        }
+    }
+}
+
+/// Serves requests, runs background jobs and keeps `index` up to date until `stop` ends. `metrics_listener` is a
 /// separate listener because metrics need no login.
 ///
 /// # Errors
 /// Fails if the worker cannot start or the listener breaks.
 pub async fn serve<P: Processor>(
     store: Arc<Store>, index: Arc<TextIndex>, config: Config<P>, listener: TcpListener,
-    metrics: Option<TcpListener>, stop: impl Future<Output = ()> + Send + 'static,
+    metrics_listener: Option<TcpListener>, stop: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), ServeError> {
     let worker = Worker::start(Arc::clone(&store), config.processor, config.jobs);
     let worker = worker.await.map_err(ServeError::Store)?;
     let indexer = Indexer::start(Arc::clone(&index)).map_err(ServeError::Network)?;
     let (stopping, stopped) = watch::channel(false);
-    let metrics = metrics.map(|listener| {
-        let app = crate::metrics::router(Arc::clone(&store), Arc::clone(&index), worker.counters());
+    let metrics_server = metrics_listener.map(|listener| {
+        let (store, index) = (Arc::clone(&store), Arc::clone(&index));
+        let app = metrics::router(store, index, config.embeddings.clone(), worker.counters());
         let server = axum::serve(listener, app).with_graceful_shutdown(signal(stopped.clone()));
         tokio::spawn(server.into_future())
     });
@@ -67,23 +89,21 @@ pub async fn serve<P: Processor>(
         stop.await;
         let _ = stopping.send(true);
     });
-    let app = crate::router(store, index, config.limits);
+    let embedding = config
+        .embeddings
+        .clone()
+        .map(|embeddings| tokio::spawn(embedder::run(embeddings, stopped.clone())));
+    let app = crate::router(store, index, config.embeddings, config.limits);
     let server = axum::serve(LimitedListener::new(listener, config.limits), app)
         .with_graceful_shutdown(signal(stopped.clone()));
-    let requests = async {
-        // Dropping the runtime closes connections that are still open, but waits
-        // for storage calls that have started.
-        tokio::select! {
-            result = server => result.map_err(ServeError::Network),
-            () = async { signal(stopped.clone()).await; sleep(DRAIN_TIMEOUT).await } => {
-                tracing::warn!("closed connections that did not finish in time");
-                Ok(())
-            }
-        }
-    };
+    let requests = drain(server.into_future(), stopped.clone());
     let jobs = async {
         signal(stopped.clone()).await;
-        tokio::join!(worker.stop(), indexer.stop());
+        tokio::join!(worker.stop(), indexer.stop(), async {
+            if let Some(embedding) = embedding {
+                let _ = embedding.await;
+            }
+        });
     };
     // Both stop together, so jobs do not wait for slow clients. A broken
     // listener ends the server at once; its jobs' leases then expire.
@@ -91,8 +111,8 @@ pub async fn serve<P: Processor>(
         jobs.await;
         Ok(())
     })?;
-    if let Some(metrics) = metrics {
-        metrics.abort();
+    if let Some(server) = metrics_server {
+        server.abort();
     }
     Ok(())
 }

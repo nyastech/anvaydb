@@ -95,6 +95,7 @@ impl Store {
             let receipt = Receipt { event_id, actor: event.actor.clone(), fingerprint };
             self.put(batch, EVENTS, &receipt_key(tenant, scope, key), &receipt)?;
         }
+        self.mark_scope(batch, tenant, scope, sequence)?;
         self.log_change(batch, tenant, sequence, Change::Insert { event_id })?;
         self.put_job(batch, tenant, event_id, scope, None, &Job::new(event.recorded_at))
     }

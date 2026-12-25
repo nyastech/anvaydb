@@ -1,0 +1,12 @@
+seed = 20261225
+# Each batch mixes 1 to 7 permitted, forbidden, unknown and similar scopes.
+batches = 10000
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "batches"
+min = 10000
+
+[[gate]]
+metric = "policy_mismatches"
+max = 0

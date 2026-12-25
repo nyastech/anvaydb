@@ -13,6 +13,7 @@ anvay-core.workspace = true
 anvay-index.workspace = true
 anvay-storage.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]

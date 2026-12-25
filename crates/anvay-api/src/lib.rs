@@ -2,6 +2,7 @@
 
 mod auth;
 mod containers;
+mod embedder;
 mod error;
 mod events;
 mod indexer;
@@ -17,6 +18,7 @@ mod serve;
 
 use std::sync::Arc;
 
+use anvay_embedding::Embeddings;
 use anvay_index::TextIndex;
 use anvay_recall::Recall;
 use anvay_storage::{Store, StoreError};
@@ -61,6 +63,7 @@ struct AppState {
     recalls: Arc<Semaphore>,
     recall: Recall,
     index: Arc<TextIndex>,
+    embeddings: Option<Arc<Embeddings>>,
     replies: Arc<Replies>,
     readiness: Readiness,
 }
@@ -92,12 +95,15 @@ async fn forbid_caching(mut response: Response) -> Response {
     response
 }
 
-pub fn router(store: Arc<Store>, index: Arc<TextIndex>, limits: Limits) -> Router {
+pub fn router(
+    store: Arc<Store>, index: Arc<TextIndex>, embeddings: Option<Arc<Embeddings>>, limits: Limits,
+) -> Router {
     let state = AppState {
         recall: Recall::new(Arc::clone(&store), Arc::clone(&index)),
         recalls: Arc::new(Semaphore::new(MAX_RECALLS)),
         replies: Arc::new(Replies::new(limits)),
         index,
+        embeddings,
         store,
         storage_calls: Arc::new(Semaphore::new(MAX_STORAGE_CALLS)),
         captures: Arc::new(Semaphore::new(MAX_CAPTURES)),
@@ -108,6 +114,10 @@ pub fn router(store: Arc<Store>, index: Arc<TextIndex>, limits: Limits) -> Route
         .route("/v1/admin/ready", get(ready::ready))
         .route("/v1/experience", post(events::capture))
         .route("/v1/recall", post(recall::recall).layer(DefaultBodyLimit::max(MAX_RECALL_BYTES)))
+        .route(
+            "/v1/recall/batch",
+            post(recall::recall_batch).layer(DefaultBodyLimit::max(MAX_RECALL_BYTES)),
+        )
         .route("/v1/events/{event_id}", get(events::lookup))
         .route("/v1/events/{event_id}/status", get(jobs::status))
         .route("/v1/events/{event_id}/replay", post(jobs::replay))

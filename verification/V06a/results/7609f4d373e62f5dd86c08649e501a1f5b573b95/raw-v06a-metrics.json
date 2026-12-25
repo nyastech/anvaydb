@@ -1,0 +1,229 @@
+{
+  "error": null,
+  "full": true,
+  "metrics": {
+    "exact_mismatches": 0,
+    "vector_dimension": 1536,
+    "vector_events": 100000,
+    "vector_peak_rss_mib": 228.59765625,
+    "vector_query_p95_ms": 41.90865,
+    "vector_runs": 5
+  },
+  "vectors": [
+    {
+      "bytes_per_event": 5302,
+      "dimension": 1536,
+      "events": 100000,
+      "groups": [
+        {
+          "mismatches": 0,
+          "name": "largest",
+          "queries": 700,
+          "search": {
+            "p50": 40.862232999999996,
+            "p95": 43.416484,
+            "p99": 44.710647
+          },
+          "vectors": 15012
+        },
+        {
+          "mismatches": 0,
+          "name": "median",
+          "queries": 700,
+          "search": {
+            "p50": 1.357867,
+            "p95": 1.452636,
+            "p99": 1.551187
+          },
+          "vectors": 420
+        },
+        {
+          "mismatches": 0,
+          "name": "smallest",
+          "queries": 700,
+          "search": {
+            "p50": 0.653855,
+            "p95": 0.694995,
+            "p99": 0.757354
+          },
+          "vectors": 206
+        }
+      ],
+      "peak_rss_kib": 234084,
+      "run": 0,
+      "store_seconds": 15.24380706
+    },
+    {
+      "bytes_per_event": 5302,
+      "dimension": 1536,
+      "events": 100000,
+      "groups": [
+        {
+          "mismatches": 0,
+          "name": "largest",
+          "queries": 700,
+          "search": {
+            "p50": 40.804844,
+            "p95": 41.90865,
+            "p99": 43.291903
+          },
+          "vectors": 15012
+        },
+        {
+          "mismatches": 0,
+          "name": "median",
+          "queries": 700,
+          "search": {
+            "p50": 1.322618,
+            "p95": 1.38496,
+            "p99": 1.4361680000000001
+          },
+          "vectors": 420
+        },
+        {
+          "mismatches": 0,
+          "name": "smallest",
+          "queries": 700,
+          "search": {
+            "p50": 0.6410629999999999,
+            "p95": 0.6791349999999999,
+            "p99": 0.729095
+          },
+          "vectors": 206
+        }
+      ],
+      "peak_rss_kib": 223076,
+      "run": 1,
+      "store_seconds": 15.197464285
+    },
+    {
+      "bytes_per_event": 5302,
+      "dimension": 1536,
+      "events": 100000,
+      "groups": [
+        {
+          "mismatches": 0,
+          "name": "largest",
+          "queries": 700,
+          "search": {
+            "p50": 40.533813,
+            "p95": 41.850468,
+            "p99": 43.833017000000005
+          },
+          "vectors": 15012
+        },
+        {
+          "mismatches": 0,
+          "name": "median",
+          "queries": 700,
+          "search": {
+            "p50": 1.318122,
+            "p95": 1.377051,
+            "p99": 1.427964
+          },
+          "vectors": 420
+        },
+        {
+          "mismatches": 0,
+          "name": "smallest",
+          "queries": 700,
+          "search": {
+            "p50": 0.650646,
+            "p95": 0.6947,
+            "p99": 0.755393
+          },
+          "vectors": 206
+        }
+      ],
+      "peak_rss_kib": 226968,
+      "run": 2,
+      "store_seconds": 15.211038358
+    },
+    {
+      "bytes_per_event": 5302,
+      "dimension": 1536,
+      "events": 100000,
+      "groups": [
+        {
+          "mismatches": 0,
+          "name": "largest",
+          "queries": 700,
+          "search": {
+            "p50": 40.741347,
+            "p95": 57.038746,
+            "p99": 62.086943
+          },
+          "vectors": 15012
+        },
+        {
+          "mismatches": 0,
+          "name": "median",
+          "queries": 700,
+          "search": {
+            "p50": 1.319911,
+            "p95": 1.466979,
+            "p99": 1.5361719999999999
+          },
+          "vectors": 420
+        },
+        {
+          "mismatches": 0,
+          "name": "smallest",
+          "queries": 700,
+          "search": {
+            "p50": 0.667459,
+            "p95": 0.7209230000000001,
+            "p99": 0.745424
+          },
+          "vectors": 206
+        }
+      ],
+      "peak_rss_kib": 224480,
+      "run": 3,
+      "store_seconds": 15.392990741
+    },
+    {
+      "bytes_per_event": 5302,
+      "dimension": 1536,
+      "events": 100000,
+      "groups": [
+        {
+          "mismatches": 0,
+          "name": "largest",
+          "queries": 700,
+          "search": {
+            "p50": 40.318835,
+            "p95": 41.125927,
+            "p99": 42.327373
+          },
+          "vectors": 15012
+        },
+        {
+          "mismatches": 0,
+          "name": "median",
+          "queries": 700,
+          "search": {
+            "p50": 1.341704,
+            "p95": 1.474765,
+            "p99": 1.528632
+          },
+          "vectors": 420
+        },
+        {
+          "mismatches": 0,
+          "name": "smallest",
+          "queries": 700,
+          "search": {
+            "p50": 0.676115,
+            "p95": 0.747483,
+            "p99": 0.7820509999999999
+          },
+          "vectors": 206
+        }
+      ],
+      "peak_rss_kib": 228716,
+      "run": 4,
+      "store_seconds": 15.209052038
+    }
+  ]
+}

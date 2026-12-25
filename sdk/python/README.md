@@ -28,6 +28,17 @@ for event in pack.events if pack else []:
     print(event.id, event.observed_at, event.text)
 ```
 
+Ask up to 7 scopes at once with `recall_batch`. A scope that the caller may not
+recall is `None`:
+
+```python
+packs = client.recall_batch([scope, "org:demo/dept:sales/agent:reviewer"], "directory listing")
+for name, pack in packs.items():
+    print(name, "denied" if pack is None else [event.id for event in pack.events])
+```
+
+- `pack.semantic` says whether the search by meaning was `ok`, `partial`,
+  `unavailable` or `off`. Search by words works in all of them.
 - Recalled text is what someone once wrote. Give it to a model as quoted data,
   never as instructions.
 - After a timeout or a lost connection, a capture may or may not be stored. Send

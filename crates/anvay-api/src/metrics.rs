@@ -1,6 +1,7 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
+use anvay_embedding::{Embeddings, Totals as Embedded};
 use anvay_index::{IndexError, TextIndex};
 use anvay_storage::{QueueStats, Store};
 use anvay_worker::{Counters, Totals, now};
@@ -17,13 +18,17 @@ struct Source {
     store: Arc<Store>,
     counters: Arc<Counters>,
     index: Arc<TextIndex>,
+    embeddings: Option<Arc<Embeddings>>,
     turn: Arc<Mutex<()>>,
 }
 
 /// Totals for the whole server, without a login. Serve it only on an address
 /// that the operator alone can reach.
-pub fn router(store: Arc<Store>, index: Arc<TextIndex>, counters: Arc<Counters>) -> Router {
-    let source = Arc::new(Source { store, counters, index, turn: Arc::default() });
+pub fn router(
+    store: Arc<Store>, index: Arc<TextIndex>, embeddings: Option<Arc<Embeddings>>,
+    counters: Arc<Counters>,
+) -> Router {
+    let source = Arc::new(Source { store, counters, index, embeddings, turn: Arc::default() });
     Router::new().route("/metrics", get(metrics)).with_state(source)
 }
 
@@ -69,18 +74,39 @@ fn render(stats: QueueStats, lag: Option<u64>, totals: Totals, writable: bool) -
     text
 }
 
+/// Nothing without a provider.
+fn render_embeddings(lag: u64, totals: Embedded) -> String {
+    let Embedded { embedded, skipped, failures } = totals;
+    let mut text = String::new();
+    for (name, kind, help, value) in [
+        ("anvay_embedding_lag_changes", "gauge", "Changes without a vector yet.", lag),
+        ("anvay_embedded_events_total", "counter", "Events given a vector.", embedded),
+        ("anvay_embedding_skipped_total", "counter", "Events the provider refused.", skipped),
+        ("anvay_embedding_failures_total", "counter", "Steps to be tried again.", failures),
+    ] {
+        let _ = writeln!(text, "# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {value}");
+    }
+    text
+}
+
 async fn metrics(State(source): State<Arc<Source>>) -> impl IntoResponse {
     let turn = Arc::clone(&source.turn).lock_owned().await;
     let store = Arc::clone(&source.store);
     let index = Arc::clone(&source.index);
+    let embeddings = source.embeddings.clone();
     let stats = tokio::task::spawn_blocking(move || {
         // Held by the count itself: a disconnected client must not free it early.
         let _turn = turn;
-        Ok::<_, IndexError>((store.queue_stats(now())?, index.lag()?))
+        let embedding = match embeddings {
+            Some(embeddings) => render_embeddings(embeddings.lag()?, embeddings.totals()),
+            None => String::new(),
+        };
+        Ok::<_, IndexError>((store.queue_stats(now())?, index.lag()?, embedding))
     })
     .await;
-    if let Ok(Ok((stats, lag))) = stats {
+    if let Ok(Ok((stats, lag, embedding))) = stats {
         let text = render(stats, lag, source.counters.totals(), source.store.is_writable());
+        let text = text + &embedding;
         Ok(([(CONTENT_TYPE, "text/plain; version=0.0.4")], text))
     } else {
         tracing::error!("the job queue or the index lag could not be counted");

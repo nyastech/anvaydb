@@ -1,6 +1,6 @@
 [package]
 name = "recall-bench"
-description = "V03b, V05a and V09a search measurements"
+description = "Search measurements"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,9 @@ publish.workspace = true
 [dependencies]
 anvay-core.workspace = true
 anvay-index.workspace = true
+anvay-recall.workspace = true
 anvay-storage.workspace = true
+axum.workspace = true
 clap.workspace = true
 reqwest.workspace = true
 serde.workspace = true

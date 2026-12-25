@@ -1,0 +1,10 @@
+{
+  "metrics": {
+    "exact_mismatches": 0,
+    "vector_dimension": 1536,
+    "vector_events": 100000,
+    "vector_peak_rss_mib": 228.59765625,
+    "vector_query_p95_ms": 41.90865,
+    "vector_runs": 5
+  }
+}

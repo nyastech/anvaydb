@@ -14,6 +14,7 @@ mod recall;
 mod records;
 mod share;
 mod store;
+mod vectors;
 mod wal;
 
 pub use access::Identity;
@@ -27,3 +28,4 @@ pub use queue::QueueStats;
 pub use records::{Change, Event, EventText, Job, JobState};
 pub use share::ExchangeRequest;
 pub use store::{FaultPoint, Options, RecordCounts, Store};
+pub use vectors::{Embedded, Near, Nearest, UnitVector, VectorSet, VectorSpace, VectorUpdate};

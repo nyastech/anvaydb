@@ -1,18 +1,18 @@
 //! Finds the events of one scope that match a query, for callers who may see
 //! them. See `docs/decisions/0007-text-search.md`.
 
+mod merge;
+
 use std::sync::Arc;
 
 use anvay_core::{Action, Modality, Principal, ScopePath, Timestamp};
-use anvay_index::{Hit, TextIndex, Unavailable};
-use anvay_storage::{Event, Identity, Store, StoreError};
+use anvay_index::{TextIndex, Unavailable};
+use anvay_storage::{Event, Identity, Store, StoreError, UnitVector, VectorSet};
 use thiserror::Error;
 use uuid::Uuid;
 
 /// Candidates fetched beyond the limit, in case some have changed since.
 const SPARE: usize = 20;
-/// Changes looked at to tell whether a scope's index is behind.
-const MAX_PENDING: usize = 200;
 
 #[derive(Debug, Error)]
 pub enum RecallError {
@@ -22,13 +22,47 @@ pub enum RecallError {
     Unavailable(#[from] Unavailable),
 }
 
+/// What is known about the meaning of a query.
+#[derive(Clone, Copy)]
+pub enum Meaning<'a> {
+    /// No embedding provider is configured.
+    Off,
+    /// The provider did not answer, so only the words count.
+    Unavailable,
+    Vector {
+        set: &'a VectorSet,
+        query: &'a UnitVector,
+        minimum: f32,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub struct Question<'a> {
+    pub text: &'a str,
+    pub meaning: Meaning<'a>,
+    /// The most events to return.
+    pub limit: usize,
+}
+
+/// How far the search by meaning went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Semantic {
+    Off,
+    Complete,
+    /// Some events of the scope have no vector yet, or never will.
+    Partial,
+    Unavailable,
+}
+
 /// Possible results, not yet read from the store. Nothing here may reach a
 /// caller except through [`Recall::deliver`].
 pub struct Candidates {
     scope: ScopePath,
-    hits: Vec<Hit>,
+    /// Event IDs with the change that the searches last saw.
+    hits: Vec<(Uuid, u64)>,
     limit: usize,
     up_to_date: bool,
+    semantic: Semantic,
 }
 
 /// One event, with its content as readable text.
@@ -52,6 +86,17 @@ pub struct Pack {
     pub events: Vec<Found>,
     /// False if the scope has events that the search could not see yet.
     pub up_to_date: bool,
+    pub semantic: Semantic,
+}
+
+/// What each scope returned, or nothing if the caller may not recall it.
+pub type Packs = Vec<(ScopePath, Option<Pack>)>;
+
+fn permitted<T>(result: Result<T, RecallError>) -> Result<Option<T>, RecallError> {
+    match result {
+        Err(RecallError::Store(StoreError::Denied)) => Ok(None),
+        other => other.map(Some),
+    }
 }
 
 /// Answers recalls from one store and its index.
@@ -67,29 +112,104 @@ impl Recall {
         Self { store, index }
     }
 
-    /// Finds up to `limit` events of exactly this scope that match any word of
-    /// `query`.
+    /// Finds events of exactly this scope that have any word of the question, or
+    /// are close to its meaning.
     ///
     /// # Errors
     /// Returns [`StoreError::Denied`] unless the caller may recall the scope,
     /// and [`Unavailable`] while no complete index exists.
     pub fn search(
-        &self, identity: &Identity, scope: &ScopePath, query: &str, limit: usize,
+        &self, identity: &Identity, scope: &ScopePath, question: &Question<'_>,
         clock: impl FnOnce() -> Timestamp,
     ) -> Result<Candidates, RecallError> {
         self.store.check_access(identity, scope, Action::Recall, clock)?;
-        let mut candidates =
-            Candidates { scope: scope.clone(), hits: Vec::new(), limit, up_to_date: true };
+        let Question { text, meaning, limit } = *question;
+        let semantic = match meaning {
+            Meaning::Off => Semantic::Off,
+            Meaning::Unavailable => Semantic::Unavailable,
+            Meaning::Vector { .. } => Semantic::Complete,
+        };
+        let mut candidates = Candidates {
+            scope: scope.clone(),
+            hits: Vec::new(),
+            limit,
+            up_to_date: true,
+            semantic,
+        };
         if limit == 0 {
+            // Nothing is missing from what was asked for.
+            if semantic == Semantic::Unavailable {
+                candidates.semantic = Semantic::Complete;
+            }
             return Ok(candidates);
         }
         let tenant = identity.tenant();
         // Read before the search, which may already see more than this.
         let position = self.index.position(tenant).ok_or(Unavailable)?;
-        candidates.up_to_date =
-            !self.store.scope_changed_after(tenant, scope, position, MAX_PENDING)?;
-        candidates.hits = self.index.search(tenant, scope, query, limit + SPARE)?;
+        candidates.up_to_date = !self.store.scope_changed_after(tenant, scope, position)?;
+        let hits = self.index.search(tenant, scope, text, limit + SPARE)?;
+        let hits = hits.into_iter().map(|hit| (hit.event_id, hit.revision)).collect();
+        let mut near = Vec::new();
+        if let Meaning::Vector { set, query, minimum } = meaning {
+            let found = self.near(tenant, scope, set, query, limit + SPARE, minimum);
+            (near, candidates.semantic) = match found {
+                Err(error) if error.is_damage() => {
+                    tracing::error!(%error, "the vectors cannot be read, so only words count");
+                    (Vec::new(), Semantic::Unavailable)
+                }
+                found => found?,
+            };
+        }
+        candidates.hits = merge::merge([hits, near]);
         Ok(candidates)
+    }
+
+    fn near(
+        &self, tenant: Uuid, scope: &ScopePath, set: &VectorSet, query: &UnitVector, limit: usize,
+        minimum: f32,
+    ) -> Result<(Vec<(Uuid, u64)>, Semantic), StoreError> {
+        // Read before the search, which may already see more than this.
+        let position = self.store.vector_position(set, tenant)?;
+        let behind = self.store.scope_changed_after(tenant, scope, position)?;
+        let nearest = self.store.nearest(set, tenant, scope, query, limit, minimum)?;
+        let mut near = Vec::with_capacity(nearest.found.len());
+        let mut partial = behind || nearest.skipped;
+        for hit in nearest.found {
+            // Its content has changed, so its old meaning says nothing. This is
+            // no sign that the text index is behind.
+            match self.store.event_revision(tenant, hit.event_id) {
+                Ok(now) if now == Some(hit.sequence) => near.push((hit.event_id, hit.sequence)),
+                Ok(_) => {}
+                // One damaged event must not hide the others.
+                Err(error) if error.is_damage() => partial = true,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok((near, if partial { Semantic::Partial } else { Semantic::Complete }))
+    }
+
+    /// Asks several scopes the same question. Each comes with whether it was
+    /// permitted so far, and is denied if that ends before its delivery. Every
+    /// scope gets an equal share of the text budget, whether it uses it or not.
+    ///
+    /// # Errors
+    /// Fails if any scope cannot be searched, but not if it is denied.
+    pub fn each(
+        &self, identity: &Identity, scopes: Vec<(ScopePath, bool)>, question: &Question<'_>,
+        text_budget: usize, clock: impl Fn() -> Timestamp,
+    ) -> Result<Packs, RecallError> {
+        let share = text_budget / scopes.len().max(1);
+        let mut packs = Vec::with_capacity(scopes.len());
+        for (scope, allowed) in scopes {
+            let pack = if allowed {
+                let found = self.search(identity, &scope, question, &clock);
+                permitted(found.and_then(|found| self.deliver(identity, found, share, &clock)))?
+            } else {
+                None
+            };
+            packs.push((scope, pack));
+        }
+        Ok(packs)
     }
 
     /// Reads the candidates from the store and checks access again. Their texts
@@ -103,9 +223,8 @@ impl Recall {
         &self, identity: &Identity, candidates: Candidates, text_budget: usize,
         clock: impl FnOnce() -> Timestamp,
     ) -> Result<Pack, RecallError> {
-        let Candidates { scope, hits, limit, mut up_to_date } = candidates;
+        let Candidates { scope, hits, limit, mut up_to_date, semantic } = candidates;
         let expected = hits.len().min(limit);
-        let hits = hits.into_iter().map(|hit| (hit.event_id, hit.revision));
         let mut left = text_budget;
         let mut events = Vec::new();
         if limit > 0 {
@@ -118,7 +237,7 @@ impl Recall {
             })?;
             up_to_date &= unchanged;
         }
-        Ok(Pack { events, up_to_date })
+        Ok(Pack { events, up_to_date, semantic })
     }
 }
 

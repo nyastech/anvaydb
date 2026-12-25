@@ -6,13 +6,16 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anvay_api::Limits;
+use anvay_api::{Config, Limits};
 use anvay_core::Timestamp;
 use anvay_index::TextIndex;
 use anvay_storage::{Options, Store};
+use anvay_worker::Processor;
 use reqwest::{Client, RequestBuilder, Response};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
+use tokio::task::JoinHandle;
 
 pub const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 pub const ACTOR: &str = "agent:prospector";
@@ -137,12 +140,38 @@ pub fn index(store: &Arc<Store>) -> TextIndex {
     TextIndex::open(Arc::clone(store), store.data_dir())
 }
 
+/// The product's own serving code inside the test. A test must stop it before it
+/// ends: a thread that still uses the store while the process exits crashes.
+pub struct Running {
+    stop: oneshot::Sender<()>,
+    task: JoinHandle<()>,
+}
+
+impl Running {
+    pub fn start<P: Processor>(
+        store: Arc<Store>, config: Config<P>, listener: TcpListener, metrics: Option<TcpListener>,
+    ) -> Self {
+        let index = Arc::new(index(&store));
+        let (stop, stopped) = oneshot::channel::<()>();
+        let task = tokio::spawn(async move {
+            let stopped = async { drop(stopped.await) };
+            anvay_api::serve(store, index, config, listener, metrics, stopped).await.unwrap();
+        });
+        Self { stop, task }
+    }
+
+    pub async fn stop(self) {
+        self.stop.send(()).unwrap();
+        self.task.await.unwrap();
+    }
+}
+
 pub async fn serve(store: impl Into<Arc<Store>>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let store = store.into();
     let index = Arc::new(index(&store));
-    let app = anvay_api::router(store, index, Limits::default());
+    let app = anvay_api::router(store, index, None, Limits::default());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     base
 }

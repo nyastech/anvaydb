@@ -159,7 +159,7 @@ fn a_damaged_change_log_is_noticed_and_leads_to_a_rebuild() {
         let store = open(dir.path());
         let index = TextIndex::open(Arc::clone(&store), dir.path());
         let scope = ScopePath::parse(SCOPE).unwrap();
-        assert!(store.scope_changed_after(caller.tenant(), &scope, 1, 10).unwrap());
+        assert!(store.scope_changed_after(caller.tenant(), &scope, 1).unwrap());
         index.step().unwrap_err();
         assert_eq!(find(&index, &caller, "alpha").len(), 1);
         assert_eq!(index.step().unwrap(), Progress::Rebuilt);

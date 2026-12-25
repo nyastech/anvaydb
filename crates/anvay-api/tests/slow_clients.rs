@@ -15,14 +15,16 @@ use anvay_storage::{Options, Store};
 use anvay_worker::Fingerprinter;
 use reqwest::Client;
 use serde_json::{Value, json};
-use support::{ACTOR, SCOPE, Server, TOKEN, assert_error, body, capture, event_id, lookup};
+use support::{
+    ACTOR, Running, SCOPE, Server, TOKEN, assert_error, body, capture, event_id, lookup,
+};
 use tokio::net::TcpListener;
 use uuid::Uuid;
 
 const OTHER_TOKEN: &str = "other-token";
 
 /// A server inside the test, with two callers in tenants of their own.
-async fn serve(dir: &std::path::Path, limits: Limits) -> String {
+async fn serve(dir: &std::path::Path, limits: Limits) -> (String, Running) {
     let store = Arc::new(Store::open(dir, Options::default()).unwrap());
     let actor = Principal::parse(ACTOR).unwrap();
     let grants = [Action::Capture, Action::Lookup, Action::Recall].map(|action| Grant {
@@ -37,11 +39,9 @@ async fn serve(dir: &std::path::Path, limits: Limits) -> String {
     }
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let index = Arc::new(support::index(&store));
     let jobs = anvay_worker::Options::default();
-    let config = Config { processor: Fingerprinter, jobs, limits };
-    tokio::spawn(anvay_api::serve(store, index, config, listener, None, std::future::pending()));
-    base
+    let config = Config { processor: Fingerprinter, jobs, limits, embeddings: None };
+    (base, Running::start(store, config, listener, None))
 }
 
 /// Asks for an event `times` times over one connection and reads nothing.
@@ -80,7 +80,7 @@ async fn v09a_11_unread_replies_hold_limited_memory_and_leave_room_for_others() 
         caller_reply_bytes: 11 << 19,
         ..Limits::default()
     };
-    let base = serve(dir.path(), limits).await;
+    let (base, running) = serve(dir.path(), limits).await;
     let large = body("k", &"a".repeat(1_000_000));
     let id = event_id(capture(&base, TOKEN, &large).await).await;
     let other = event_id(capture(&base, OTHER_TOKEN, &large).await).await;
@@ -100,13 +100,14 @@ async fn v09a_11_unread_replies_hold_limited_memory_and_leave_room_for_others() 
     for stream in stalled {
         assert!(read_to_end(stream) < 20_000_000);
     }
+    running.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn v09a_11_a_client_that_reads_a_little_at_a_time_gains_no_time() {
     let dir = tempfile::tempdir().unwrap();
     let limits = Limits { reply: Duration::from_secs(1), ..Limits::default() };
-    let base = serve(dir.path(), limits).await;
+    let (base, running) = serve(dir.path(), limits).await;
     let id = event_id(capture(&base, TOKEN, &body("k", &"a".repeat(1_000_000))).await).await;
     // More than the operating system buffers, so the server has to wait.
     let mut stream = ask_and_stop_reading(&base, &id, 20);
@@ -118,6 +119,7 @@ async fn v09a_11_a_client_that_reads_a_little_at_a_time_gains_no_time() {
     }
     total += read_to_end(stream);
     assert!((1_000_000..19_000_000).contains(&total), "{total} bytes");
+    running.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -129,7 +131,7 @@ async fn v09a_11_idle_and_unfinished_connections_give_up_their_places() {
         request: Duration::from_secs(2),
         ..Limits::default()
     };
-    let base = serve(dir.path(), limits).await;
+    let (base, running) = serve(dir.path(), limits).await;
     let address = base.trim_start_matches("http://");
     let connect = |sent: &[u8]| {
         let mut stream = TcpStream::connect(address).unwrap();
@@ -149,6 +151,7 @@ async fn v09a_11_idle_and_unfinished_connections_give_up_their_places() {
         assert_eq!(read_to_end(stream), 0);
     }
     assert!(started.elapsed() < Duration::from_secs(5));
+    running.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -170,7 +173,7 @@ async fn v09a_11_many_slow_readers_do_not_exhaust_memory() {
 #[tokio::test(flavor = "multi_thread")]
 async fn v09a_10_an_abandoned_recall_frees_its_place_and_captures_go_on() {
     let dir = tempfile::tempdir().unwrap();
-    let base = serve(dir.path(), Limits::default()).await;
+    let (base, running) = serve(dir.path(), Limits::default()).await;
     // Large enough that reading them takes longer than the callers wait.
     let data: Vec<Value> = (0..9_000).map(|n| json!({ "alpha": n })).collect();
     for n in 0..20 {
@@ -202,4 +205,5 @@ async fn v09a_10_an_abandoned_recall_frees_its_place_and_captures_go_on() {
     let captured = captured.timeout(Duration::from_secs(2)).json(&body("after", "beta")).send();
     assert_eq!(captured.await.unwrap().status(), 202);
     assert_eq!(ask().timeout(Duration::from_secs(5)).send().await.unwrap().status(), 200);
+    running.stop().await;
 }

@@ -1,18 +1,21 @@
+use std::collections::HashSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use rocksdb::{
-    ColumnFamily, ColumnFamilyDescriptor, DB, DBCompressionType, DBRecoveryMode, Direction,
-    IteratorMode, Snapshot, WriteBatch, WriteOptions,
+    BlockBasedOptions, ColumnFamily, ColumnFamilyDescriptor, DB, DBCompressionType, DBRecoveryMode,
+    Direction, IteratorMode, Snapshot, WriteBatch, WriteOptions,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
 use crate::format::{DataDir, Format, create_private};
-use crate::keys::{CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, Key, Kind, META, STORE_ID};
+use crate::keys::{
+    CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, Key, Kind, META, STORE_ID, VECTORS,
+};
 use crate::queue::QueueIndex;
 use crate::records::{decode, encode};
 use crate::share::Passenger;
@@ -34,6 +37,8 @@ type FaultHook = Box<dyn Fn(FaultPoint) -> Result<(), StoreError> + Send + Sync>
 pub struct Options {
     /// Called around every commit. Only tests set this.
     pub fault: Option<FaultHook>,
+    /// Prepares the store for vectors. Servers without them cannot open it then.
+    pub vectors: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +74,8 @@ pub struct Store {
     coordinator: Mutex<()>,
     pub(crate) queue: Mutex<QueueIndex>,
     pub(crate) passenger: Mutex<Option<Passenger>>,
+    /// Tenants whose newest change by scope is unknown because of damage.
+    pub(crate) unmarked: Mutex<HashSet<Uuid>>,
     writable: AtomicBool,
     fault: Option<FaultHook>,
 }
@@ -85,7 +92,17 @@ fn family<'a>(db: &'a DB, name: &str) -> Result<&'a ColumnFamily, StoreError> {
     db.cf_handle(name).ok_or(StoreError::Inconsistent("column family is missing"))
 }
 
-fn open_database(path: &Path, format: Format) -> Result<DB, StoreError> {
+/// Large values that are read in order, and do not compress.
+fn vector_options() -> rocksdb::Options {
+    let mut blocks = BlockBasedOptions::default();
+    blocks.set_block_size(64 * 1024);
+    let mut options = rocksdb::Options::default();
+    options.set_block_based_table_factory(&blocks);
+    options.set_compression_type(DBCompressionType::None);
+    options
+}
+
+fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, StoreError> {
     wal::check(path, format.newest_log)?;
     if !format.initialized {
         // An existing data directory keeps its permissions, but what is stored
@@ -101,12 +118,23 @@ fn open_database(path: &Path, format: Format) -> Result<DB, StoreError> {
     options.set_wal_recovery_mode(DBRecoveryMode::TolerateCorruptedTailRecords);
     options.set_track_and_verify_wals_in_manifest(true);
     // Families do not inherit these options, so each gets its own.
-    let families = FAMILIES.map(|name| {
-        let mut options = rocksdb::Options::default();
-        options.set_compression_type(DBCompressionType::Lz4);
-        ColumnFamilyDescriptor::new(name, options)
-    });
-    let db = DB::open_cf_descriptors(&options, path, families)?;
+    let mut families: Vec<_> = FAMILIES
+        .map(|name| {
+            let mut options = rocksdb::Options::default();
+            options.set_compression_type(DBCompressionType::Lz4);
+            ColumnFamilyDescriptor::new(name, options)
+        })
+        .into();
+    // Every family that exists must be opened.
+    let created = path.join("CURRENT").exists();
+    let has_vectors = created && DB::list_cf(&options, path)?.iter().any(|name| name == VECTORS);
+    if has_vectors {
+        families.push(ColumnFamilyDescriptor::new(VECTORS, vector_options()));
+    }
+    let mut db = DB::open_cf_descriptors(&options, path, families)?;
+    if vectors && !has_vectors {
+        db.create_cf(VECTORS, &vector_options())?;
+    }
     // Opening replaces a torn log. Its removal must be durable before new writes,
     // or a later start would see records after a torn one and refuse to run.
     File::open(path)?.sync_all()?;
@@ -122,7 +150,7 @@ impl Store {
     pub fn open(data_dir: &Path, options: Options) -> Result<Self, StoreError> {
         let mut directory = DataDir::open(data_dir)?;
         let format = directory.format();
-        let db = open_database(&directory.database(), format)?;
+        let db = open_database(&directory.database(), format, options.vectors)?;
         let mut log = LiveLog::find(&directory.database())?;
         let identity = db.get_cf(family(&db, META)?, STORE_ID)?;
         match identity.map(|bytes| decode::<Uuid>(&bytes)).transpose()? {
@@ -148,10 +176,12 @@ impl Store {
             coordinator: Mutex::new(()),
             queue: Mutex::default(),
             passenger: Mutex::default(),
+            unmarked: Mutex::default(),
             writable: AtomicBool::new(true),
             fault: options.fault,
         };
         store.load_queue()?;
+        store.mark_old_scopes()?;
         Ok(store)
     }
 
