@@ -14,6 +14,7 @@ use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
+use tokio::sync::OwnedSemaphorePermit;
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 use uuid::Uuid;
@@ -112,6 +113,14 @@ pub async fn read_body(request: Request) -> Result<Bytes, ApiError> {
     })
 }
 
+/// Writes wait for each other, so only some may take up storage calls.
+pub async fn write_slot(state: &AppState) -> Result<OwnedSemaphorePermit, ApiError> {
+    timeout(SLOT_TIMEOUT, Arc::clone(&state.captures).acquire_owned())
+        .await
+        .map_err(|_| ApiError::busy())?
+        .map_err(|_| ApiError::unavailable())
+}
+
 pub async fn capture(
     State(state): State<AppState>, Caller(identity): Caller,
     query: Result<Query<CaptureQuery>, QueryRejection>, request: Request,
@@ -120,10 +129,7 @@ pub async fn capture(
     if !is_json(request.headers()) {
         return Err(ApiError::not_json());
     }
-    let slot = timeout(SLOT_TIMEOUT, Arc::clone(&state.captures).acquire_owned())
-        .await
-        .map_err(|_| ApiError::busy())?
-        .map_err(|_| ApiError::unavailable())?;
+    let slot = write_slot(&state).await?;
     let bytes = read_body(request).await?;
     // Parsing a large body takes long enough to hold up other requests. The slot
     // goes along, so a disconnected client cannot free it early.

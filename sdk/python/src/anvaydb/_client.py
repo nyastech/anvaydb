@@ -41,6 +41,15 @@ class Event:
 
 
 @dataclass(frozen=True)
+class Basis:
+    """Who made a change, and on what grounds."""
+
+    actor: str
+    sources: tuple[str, ...]
+    reason: str | None
+
+
+@dataclass(frozen=True)
 class Version:
     """One value of a claim: when it held, and when that was known. An end that is
     ``None`` is open."""
@@ -55,6 +64,8 @@ class Version:
     #: Events that support it.
     sources: tuple[str, ...]
     reason: str | None
+    #: Who corrected or withdrew it, if it is no longer known.
+    closed_by: Basis | None = None
 
 
 @dataclass(frozen=True)
@@ -65,10 +76,10 @@ class ClaimState:
     subject: str
     predicate: str
     qualifiers: Mapping[str, str]
-    #: "one" or "many" verified values at a time.
-    cardinality: str
+    #: "one" or "many" verified values at a time, or ``None`` if it had none yet.
+    cardinality: str | None
     #: Give this to ``correct_fact``. It is the present one, also when asking
-    #: about the past.
+    #: about the past. Unverified values do not change it.
     revision: int
     versions: tuple[Version, ...]
 
@@ -76,14 +87,17 @@ class ClaimState:
 @dataclass(frozen=True)
 class Answer:
     claims: tuple[ClaimState, ...]
-    #: Further claims were left out.
+    #: There may be further claims. Name more of the claim to find it.
     more: bool
+    #: A claim was left out because its stored data is damaged.
+    unreadable: bool = False
 
 
 @dataclass(frozen=True)
 class Recorded:
     claim_id: str
-    revision: int
+    #: Of the verified values. ``None`` after an unverified one.
+    revision: int | None
     recorded_at: str
     #: The same request was carried out before, and this is its result.
     replayed: bool
@@ -115,6 +129,8 @@ class Pack:
     #: Every requested layer as the server sent it.
     layers: Mapping[str, list[Any]] = field(repr=False)
     facts: tuple[Fact, ...] = ()
+    #: Facts that match may have been left out.
+    more_facts: bool = False
 
 
 def _event(item: Mapping[str, Any]) -> Event:
@@ -132,8 +148,12 @@ def _event(item: Mapping[str, Any]) -> Event:
     )
 
 
+def _basis(item: Mapping[str, Any]) -> Basis:
+    return Basis(actor=item["actor"], sources=tuple(item["sources"]), reason=item["reason"])
+
+
 def _version(item: Mapping[str, Any]) -> Version:
-    valid, recorded = item["valid"], item["recorded"]
+    valid, recorded, closed_by = item["valid"], item["recorded"], item["closed_by"]
     return Version(
         value=item["value"],
         verified=item["verified"],
@@ -144,6 +164,7 @@ def _version(item: Mapping[str, Any]) -> Version:
         actor=item["actor"],
         sources=tuple(item["sources"]),
         reason=item["reason"],
+        closed_by=None if closed_by is None else _basis(closed_by),
     )
 
 
@@ -179,6 +200,7 @@ def _pack(found: Mapping[str, Any]) -> Pack:
         semantic=found["semantic"],
         layers=layers,
         facts=tuple(_fact(item) for item in layers.get("facts", [])),
+        more_facts=found.get("more_facts", False),
     )
 
 
@@ -445,12 +467,13 @@ class Client:
         valid_to: str | datetime | None = None,
         qualifiers: Mapping[str, str] | None = None,
         replaces: str | int | float | bool | None = None,
+        sources: Iterable[str] = (),
         reason: str | None = None,
         idempotency_key: str | None = None,
         timeout: float | None = None,
     ) -> Recorded:
         """Like ``correct_fact``, but leaves no value for this time."""
-        body = _change(scope, subject, predicate, None, valid_from, valid_to, qualifiers, ())
+        body = _change(scope, subject, predicate, None, valid_from, valid_to, qualifiers, sources)
         body["based_on"] = based_on
         if replaces is not None:
             body["replaces"] = replaces
@@ -502,7 +525,8 @@ class Client:
         if limit is not None:
             body["limit"] = limit
         found = self._send("POST", "/v1/facts/ask", body, timeout=timeout)
-        return Answer(claims=tuple(_claim(item) for item in found["claims"]), more=found["more"])
+        claims = tuple(_claim(item) for item in found["claims"])
+        return Answer(claims=claims, more=found["more"], unreadable=found["unreadable"])
 
     def event(self, event_id: str, *, timeout: float | None = None) -> dict[str, Any]:
         """The complete event, with its content as it was captured."""

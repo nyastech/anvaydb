@@ -105,8 +105,17 @@ class RealServer(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.client.correct_fact(SCOPE, "sdk campaign", "budget", None, **change)
         change["based_on"] = 2
-        self.client.withdraw_fact(SCOPE, "sdk campaign", "budget", **change)
-        self.assertEqual(ask(valid_at="2026-02-05T00:00:00Z"), [])
+        guess = self.client.record_fact(SCOPE, "sdk campaign", "budget", 7, valid_from="2026-01-01T00:00:00Z")
+        self.assertIsNone(guess.revision)
+        self.client.withdraw_fact(
+            SCOPE, "sdk campaign", "budget", sources=[source], reason="cancelled", **change
+        )
+        self.assertEqual(ask(valid_at="2026-02-05T00:00:00Z"), [7])
+        known = {"valid_at": "2026-02-05T00:00:00Z", "known_at": second.recorded_at}
+        withdrawn = self.client.ask(SCOPE, "sdk campaign", "budget", **known)
+        closed_by = withdrawn.claims[0].versions[0].closed_by
+        self.assertEqual((closed_by.sources, closed_by.reason), ((source,), "cancelled"))
+        self.assertEqual((withdrawn.more, withdrawn.unreadable), (False, False))
 
     def test_missing_vectors_can_be_told_apart(self):
         for semantic in ("ok", "partial", "unavailable"):

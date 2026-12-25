@@ -15,6 +15,7 @@ pub use capture::{CaptureRequest, Content, Fingerprint, Modality, not_null};
 pub use error::InvalidInput;
 pub use fact::{
     Basis, Cardinality, Claim, Correction, Outcome, Span, Version, check_value, conflicts, correct,
+    normalize,
 };
 pub use job::{JobError, JobPolicy};
 pub use scope::{Principal, ScopePath};

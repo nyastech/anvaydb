@@ -12,7 +12,10 @@ use std::time::Duration;
 
 use anvay_core::{Action, Cardinality, Claim, Correction, Grant, Principal, ScopePath, Span};
 use anvay_index::{Progress, TextIndex};
-use anvay_storage::{FactChange, FactRequest, Identity, Store};
+use anvay_storage::{
+    Embedded, FactChange, FactRequest, Identity, Options, Store, UnitVector, VectorSpace,
+    VectorUpdate,
+};
 use serde_json::json;
 use support::*;
 use tempfile::tempdir;
@@ -101,6 +104,15 @@ fn v07_19_facts_do_not_change_what_events_are_found_or_their_order() {
     assert_eq!(find_facts(&index, &caller, "green").len(), 40);
 }
 
+fn built_meanwhile(store: &Arc<Store>, caller: &Identity) -> (tempfile::TempDir, TextIndex) {
+    // Without the folder, opening starts from nothing.
+    let fresh = tempdir().unwrap();
+    let index = TextIndex::open(Arc::clone(store), fresh.path());
+    assert_eq!(index.step().unwrap(), Progress::Rebuilt);
+    assert_matches_known(&index, caller);
+    (fresh, index)
+}
+
 #[test]
 fn v07_18_corrections_during_a_rebuild_are_all_in_the_new_index() {
     let dir = tempdir().unwrap();
@@ -120,21 +132,23 @@ fn v07_18_corrections_during_a_rebuild_are_all_in_the_new_index() {
                     // Some are withdrawn now and then.
                     let value = ((number + round) % 5 != 0).then_some(value.as_str());
                     set(&store, &caller, &format!("door {number}"), value, round);
+                    // Changed only this once, so that no later change can hide a loss.
+                    set(&store, &caller, &format!("gate {round} {number}"), Some("once"), 0);
                     std::thread::sleep(Duration::from_micros(200));
                 }
                 round += 1;
             }
             round - 1
         });
-        for _ in 0..3 {
-            // Without the folder, opening starts from nothing.
-            let fresh = tempdir().unwrap();
-            let index = TextIndex::open(Arc::clone(&store), fresh.path());
-            assert_eq!(index.step().unwrap(), Progress::Rebuilt);
-            assert_matches_known(&index, &caller);
-        }
+        let made: Vec<_> = (0..6).map(|_| built_meanwhile(&store, &caller)).collect();
         stop.store(true, Ordering::Relaxed);
-        changing.join().unwrap()
+        let rounds = changing.join().unwrap();
+        let expected = rebuilt(&store);
+        for (_folder, index) in made {
+            catch_up(&index);
+            assert_eq!(index.entries().unwrap(), expected);
+        }
+        rounds
     });
     let index = TextIndex::open(Arc::clone(&store), dir.path());
     assert_matches_rebuild(&store, &index);
@@ -142,6 +156,48 @@ fn v07_18_corrections_during_a_rebuild_are_all_in_the_new_index() {
     assert_eq!(find_facts(&index, &caller, &format!("new{rounds}")).len(), left);
     assert_eq!(find_facts(&index, &caller, "old"), Vec::<Uuid>::new());
     assert_eq!(find(&index, &caller, "old").len(), 30);
+}
+
+#[test]
+fn v07_21_a_store_without_facts_gets_them_and_keeps_the_rest() {
+    let dir = tempdir().unwrap();
+    let vectors = || Options { vectors: true, ..Options::default() };
+    let store = Arc::new(Store::open(dir.path(), vectors()).unwrap());
+    let caller = decider(&store, "token");
+    let space = VectorSpace { model: "m".into(), version: "1".into(), dimension: 2 };
+    let vectors_of = store.vector_set(&space).unwrap();
+    let unit = || UnitVector::new(vec![0.6, 0.8]).unwrap();
+    let event_id = capture(&store, &caller, "kept");
+    let revision = store.event_revision(caller.tenant(), event_id).unwrap().unwrap();
+    let update = VectorUpdate { event_id, embedded: Some((revision, Embedded::Vector(unit()))) };
+    store.store_vectors(&vectors_of, caller.tenant(), revision, &[update]).unwrap();
+    let index = TextIndex::open(Arc::clone(&store), dir.path());
+    catch_up(&index);
+    // One change that the index has not seen.
+    let late = capture(&store, &caller, "late");
+    drop((index, store));
+
+    // As phase 4 left it.
+    let options = rocksdb::Options::default();
+    let families = rocksdb::DB::list_cf(&options, dir.path().join("db")).unwrap();
+    let mut old = rocksdb::DB::open_cf(&options, dir.path().join("db"), families).unwrap();
+    old.drop_cf("knowledge").unwrap();
+    drop(old);
+    for round in 1..3 {
+        let store = Arc::new(Store::open(dir.path(), vectors()).unwrap());
+        let caller = store.authenticate("token", NOW).unwrap();
+        let index = TextIndex::open(Arc::clone(&store), dir.path());
+        assert_ne!(index.step().unwrap(), Progress::Rebuilt);
+        catch_up(&index);
+        assert_eq!(find(&index, &caller, "kept"), [event_id]);
+        assert_eq!(find(&index, &caller, "late"), [late]);
+        let scope = ScopePath::parse(SCOPE).unwrap();
+        let near = store.nearest(&vectors_of, caller.tenant(), &scope, &unit(), 9, 0.5).unwrap();
+        assert_eq!(near.found[0].event_id, event_id);
+        set(&store, &caller, &format!("door {round}"), Some("green"), 0);
+        assert_matches_rebuild(&store, &index);
+        assert_eq!(find_facts(&index, &caller, "door").len(), round);
+    }
 }
 
 /// Not a test of its own: the process that the next test kills.

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use anvay_core::{
-    Cardinality, Claim, Correction, Principal, ScopePath, Span, Timestamp, Version, not_null,
+    Basis, Cardinality, Claim, Correction, Principal, ScopePath, Span, Timestamp, Version, not_null,
 };
 use anvay_storage::{Answer, ClaimState, FactChange, FactRequest, Question, Recorded};
 use anvay_worker::now;
@@ -19,14 +19,15 @@ use uuid::Uuid;
 
 use crate::auth::Caller;
 use crate::error::ApiError;
-use crate::events::{is_json, read_body};
+use crate::events::{is_json, read_body, write_slot};
 use crate::jobs::time;
 use crate::object::Object;
 use crate::unique::UniqueMap;
 use crate::{AppState, numbers};
 
 const MAX_CLAIMS: usize = 100;
-/// More than any answer takes: 1 MiB, and one claim with 200 versions.
+/// More than any answer takes: 1 MiB, and one claim with 250 versions of 15 KiB.
+/// Quotes and line breaks are as large in the store, so only names can double.
 const ANSWER_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -138,7 +139,14 @@ fn span(Object(period): &Object<Period>) -> Result<Span, ApiError> {
 async fn change(
     state: AppState, Caller(identity): Caller, request: FactRequest,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let recorded = state.storage(move |store| store.change_fact(&identity, &request, now)).await?;
+    let slot = write_slot(&state).await?;
+    let recorded = state
+        .storage(move |store| {
+            // Held by the call itself, even if the client disconnects.
+            let _slot = slot;
+            store.change_fact(&identity, &request, now)
+        })
+        .await?;
     let Recorded { claim_id, revision, recorded_at, replayed } = recorded;
     let body = json!({
         "claim_id": claim_id,
@@ -197,9 +205,20 @@ pub struct VersionBody<'a> {
     verified: bool,
     valid: SpanBody,
     recorded: SpanBody,
+    #[serde(flatten)]
+    basis: BasisBody<'a>,
+    closed_by: Option<BasisBody<'a>>,
+}
+
+#[derive(Serialize)]
+struct BasisBody<'a> {
     actor: &'a Principal,
     sources: &'a [Uuid],
     reason: Option<&'a str>,
+}
+
+fn basis(Basis { actor, sources, reason }: &Basis) -> BasisBody<'_> {
+    BasisBody { actor, sources, reason: reason.as_deref() }
 }
 
 fn period(span: Span) -> Result<SpanBody, ApiError> {
@@ -212,9 +231,8 @@ pub fn version(version: &Version) -> Result<VersionBody<'_>, ApiError> {
         verified: version.verified,
         valid: period(version.valid)?,
         recorded: period(version.recorded)?,
-        actor: &version.basis.actor,
-        sources: &version.basis.sources,
-        reason: version.basis.reason.as_deref(),
+        basis: basis(&version.basis),
+        closed_by: version.closed_by.as_ref().map(basis),
     })
 }
 
@@ -224,7 +242,7 @@ struct ClaimBody<'a> {
     subject: &'a str,
     predicate: &'a str,
     qualifiers: &'a BTreeMap<String, String>,
-    cardinality: Cardinality,
+    cardinality: Option<Cardinality>,
     revision: u64,
     versions: Vec<VersionBody<'a>>,
 }
@@ -245,11 +263,12 @@ fn claim(state: &ClaimState) -> Result<ClaimBody<'_>, ApiError> {
 struct AnswerBody<'a> {
     claims: Vec<ClaimBody<'a>>,
     more: bool,
+    unreadable: bool,
 }
 
 fn render(answer: &Answer) -> Result<Vec<u8>, ApiError> {
     let claims = answer.claims.iter().map(claim).collect::<Result<_, _>>()?;
-    let body = AnswerBody { claims, more: answer.more };
+    let body = AnswerBody { claims, more: answer.more, unreadable: answer.unreadable };
     serde_json::to_vec(&body).map_err(|_| ApiError::unavailable())
 }
 

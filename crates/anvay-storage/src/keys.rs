@@ -40,18 +40,20 @@ pub enum Kind {
     VectorPosition = 15,
     /// The newest change that added or replaced an event of a scope.
     NewestInScope = 16,
-    /// A claim, ordered by scope and subject.
+    /// A claim, ordered by scope, subject and predicate.
     Claim = 17,
-    /// The scope and subject that a claim is under.
+    /// The scope, subject and predicate that a claim is under.
     ClaimPlace = 18,
-    /// Versions that are known now.
+    /// Versions that are known now, in no particular order.
     Known = 19,
-    /// Versions that a correction closed, ordered by when that was.
-    Closed = 20,
+    /// Versions that are no longer known. See `facts/history.rs`.
+    ClosedByEnd = 20,
     FactReceipt = 21,
     NewestFactInScope = 22,
+    ClosedByStart = 23,
 }
 
+#[derive(Clone)]
 pub struct Key(Vec<u8>);
 
 impl Key {

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use anvay_core::{
     Basis, Cardinality, Claim, Correction, Principal, ScopePath, Span, Timestamp, Version,
-    check_value, conflicts, correct,
+    check_value, conflicts, correct, normalize,
 };
 use serde_json::{Value, json};
 
@@ -154,16 +154,33 @@ fn a_claim_has_one_id_and_different_claims_have_different_ones() {
 }
 
 #[test]
+fn only_whole_numbers_are_written_differently() {
+    for (given, expected) in [
+        (json!(5.0), json!(5)),
+        (json!(-0.0), json!(0)),
+        (json!(-7.0), json!(-7)),
+        (json!(1e19), json!(10_000_000_000_000_000_000_u64)),
+    ] {
+        assert_eq!(normalize(given), expected);
+    }
+    for value in [json!(5.5), json!(1e30), json!(u64::MAX), json!(i64::MIN), json!("5.0")] {
+        assert_eq!(normalize(value.clone()), value);
+    }
+}
+
+#[test]
 fn invalid_claims_spans_and_values_are_refused() {
     let day = at("01-01");
     assert!(between(day, day).validate().is_err());
     assert!(between(day, beside(day, -1)).validate().is_err());
     assert!(from(Timestamp::from_micros(i64::MAX)).validate().is_err());
     assert!(between(day, beside(day, 1)).validate().is_ok());
-    for value in [json!(null), json!([]), json!({}), json!(" "), json!("x".repeat(4_097))] {
+    for value in
+        [json!(null), json!([]), json!({}), json!(" "), json!("x".repeat(4_097)), json!("a\0")]
+    {
         assert!(check_value(&value).is_err());
     }
-    for value in [json!(0), json!(false), json!("x".repeat(4_096))] {
+    for value in [json!(0), json!(false), json!("x".repeat(4_096)), json!("a\n\tb")] {
         assert!(check_value(&value).is_ok());
     }
     for subject in ["", " a", "a\n", &"x".repeat(257)] {

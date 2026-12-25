@@ -91,6 +91,9 @@ pub struct Pack {
     pub events: Vec<Found>,
     /// One for each value that is valid and known now.
     pub facts: Vec<FoundFact>,
+    /// Facts that match may have been left out: for the limit, the text budget, or
+    /// because too much would have to be read.
+    pub more_facts: bool,
     /// False if the scope has events that the search could not see yet.
     pub up_to_date: bool,
     pub semantic: Semantic,
@@ -212,10 +215,12 @@ impl Recall {
                 let found = self.search(identity, &scope, question, &clock);
                 permitted(found.and_then(|found| {
                     // First, as they are short and never cut.
-                    let facts = self.facts(identity, &scope, question, share / 2, &clock)?;
+                    let most = if question.limit == 0 { share } else { share / 2 };
+                    let facts = self.facts(identity, &scope, question, most, &clock)?;
                     let left = share - facts.bytes;
                     let mut pack = self.deliver(identity, found, left, &clock)?;
                     pack.up_to_date &= facts.up_to_date;
+                    pack.more_facts = facts.more;
                     pack.facts = facts.found;
                     Ok(pack)
                 }))?
@@ -252,7 +257,7 @@ impl Recall {
             })?;
             up_to_date &= unchanged;
         }
-        Ok(Pack { events, facts: Vec::new(), up_to_date, semantic })
+        Ok(Pack { events, facts: Vec::new(), more_facts: false, up_to_date, semantic })
     }
 }
 

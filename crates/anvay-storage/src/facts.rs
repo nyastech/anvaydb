@@ -1,31 +1,36 @@
 //! Facts, their corrections, and questions about them. See
 //! `docs/decisions/0009-facts-and-time.md`.
 
+mod history;
 mod read;
 
 use anvay_core::{
     Action, Basis, Cardinality, Claim, Correction, Fingerprint, InvalidInput, Outcome, Principal,
-    ScopePath, Span, Timestamp, Version, check_value, conflicts, correct,
+    ScopePath, Span, Timestamp, Version, check_value, conflicts, correct, normalize,
 };
 use rocksdb::WriteBatch;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
 
-pub use self::read::{Answer, ClaimState, ClaimText, Question};
+pub use self::read::{Answer, ClaimState, ClaimText, Question, Recalled};
 use crate::changes::sequence_key;
 use crate::keys::{KNOWLEDGE, Key, Kind};
 use crate::records::Change as LogEntry;
 use crate::{Identity, Store, StoreError};
 
-/// Versions of one claim that can be known at once. Every change reads them all.
-const MAX_KNOWN: usize = 200;
+/// Verified versions of one claim that can be known at once. Every change reads
+/// them all.
+const MAX_VERIFIED: usize = 200;
+/// Of unverified ones, the newest are kept as known.
+const MAX_UNVERIFIED: usize = 50;
 const MAX_KEY_BYTES: usize = 256;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Change {
-    /// Adds a value where the claim has none that it would contradict.
+    /// Adds a value where the claim has none that it would contradict. The first
+    /// verified one decides the cardinality. For an unverified one it is ignored.
     Record { value: Value, valid: Span, verified: bool, cardinality: Cardinality },
     /// Replaces what is known for a span of valid time.
     Correct {
@@ -50,8 +55,9 @@ pub struct FactRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Recorded {
     pub claim_id: Uuid,
-    /// Rises by one with every change of the claim.
-    pub revision: u64,
+    /// Rises by one with every change of the verified values. Nothing for an
+    /// unverified value, which leaves them as they are.
+    pub revision: Option<u64>,
     /// From when on the change is known.
     pub recorded_at: Timestamp,
     /// True when an earlier identical request already made the change.
@@ -63,17 +69,37 @@ pub struct Recorded {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Head {
     claim: Claim,
-    cardinality: Cardinality,
+    /// Nothing until there is a verified value.
+    cardinality: Option<Cardinality>,
+    /// Of the verified values.
     revision: u64,
     /// The number of its latest entry in the change log.
     sequence: u64,
+    /// When it first and last changed.
+    created_at: Timestamp,
     recorded_at: Timestamp,
+}
+
+impl Head {
+    fn after(
+        old: Option<Self>, claim: &Claim, change: &Change, sequence: u64, now: Timestamp,
+    ) -> Self {
+        let (cardinality, revision, created_at) =
+            old.map_or((None, 0, now), |old| (old.cardinality, old.revision, old.created_at));
+        let cardinality = match change {
+            Change::Record { verified: true, cardinality, .. } => Some(*cardinality),
+            _ => cardinality,
+        };
+        let revision = revision + u64::from(change.is_verified());
+        Self { claim: claim.clone(), cardinality, revision, sequence, created_at, recorded_at: now }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
 struct Place {
     scope: ScopePath,
     subject: String,
+    predicate: String,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -90,11 +116,6 @@ struct Space<'a> {
     scope: &'a ScopePath,
 }
 
-/// Keeps times before 1970 in order too.
-const fn ordered(moment: Timestamp) -> u64 {
-    moment.as_micros().cast_unsigned() ^ (1 << 63)
-}
-
 impl Space<'_> {
     fn key(self, kind: Kind) -> Key {
         Key::tenant(kind, self.tenant).text(self.scope.as_str())
@@ -104,8 +125,8 @@ impl Space<'_> {
         self.key(Kind::Claim).text(subject)
     }
 
-    fn head(self, subject: &str, claim_id: Uuid) -> Vec<u8> {
-        self.claims(subject).fixed(claim_id.as_bytes()).into_bytes()
+    fn head(self, subject: &str, predicate: &str, claim_id: Uuid) -> Vec<u8> {
+        self.claims(subject).text(predicate).fixed(claim_id.as_bytes()).into_bytes()
     }
 
     fn versions(self, kind: Kind, claim_id: Uuid) -> Key {
@@ -126,6 +147,10 @@ impl FactRequest {
         self.claim.validate()?;
         let (valid, values) = match &self.change {
             Change::Record { value, valid, .. } => (valid, [Some(value), None]),
+            Change::Correct { based_on: 0, .. } => {
+                let reason = "must be a revision that the claim has had";
+                return Err(InvalidInput::new("based_on", reason));
+            }
             Change::Correct { correction, .. } => {
                 let Correction { value, valid, replaces } = correction;
                 (valid, [value.as_ref(), replaces.as_ref()])
@@ -139,15 +164,44 @@ impl FactRequest {
         Ok(())
     }
 
-    const fn action(&self) -> Action {
-        match self.change {
-            Change::Record { verified: false, .. } => Action::Assert,
-            Change::Record { .. } | Change::Correct { .. } => Action::Decide,
+    fn normalized(&self) -> Self {
+        let mut request = self.clone();
+        match &mut request.change {
+            Change::Record { value, .. } => *value = normalize(value.take()),
+            Change::Correct { correction, .. } => {
+                let values = [&mut correction.value, &mut correction.replaces];
+                for value in values.into_iter().flatten() {
+                    *value = normalize(value.take());
+                }
+            }
         }
+        request
+    }
+
+    const fn action(&self) -> Action {
+        if self.change.is_verified() { Action::Decide } else { Action::Assert }
     }
 }
 
+/// What an unverified value takes the place of: the same said before by the same
+/// author, or else the oldest one if there are too many.
+fn superseded(known: &[Version], new: &Version) -> Option<usize> {
+    let same = |old: &Version| {
+        !old.verified
+            && (&old.value, &old.valid, &old.basis.actor)
+                == (&new.value, &new.valid, &new.basis.actor)
+    };
+    let full = known.iter().filter(|version| !version.verified).count() >= MAX_UNVERIFIED;
+    let oldest = || known.iter().position(|version| !version.verified).filter(|_| full);
+    known.iter().position(same).or_else(oldest)
+}
+
 impl Change {
+    /// Whether it changes verified values.
+    const fn is_verified(&self) -> bool {
+        !matches!(self, Self::Record { verified: false, .. })
+    }
+
     /// What becomes of the versions known until `now`.
     fn apply(
         &self, head: Option<&Head>, known: &[Version], basis: &Basis, now: Timestamp,
@@ -155,8 +209,9 @@ impl Change {
         let revision = head.map_or(0, |head| head.revision);
         match self {
             Self::Record { value, valid, verified, cardinality } => {
-                if head.is_some_and(|head| head.cardinality != *cardinality) {
-                    let reason = "differs from what the claim was created with";
+                let present = head.and_then(|head| head.cardinality);
+                if *verified && present.is_some_and(|present| present != *cardinality) {
+                    let reason = "differs from that of the claim";
                     return Err(InvalidInput::new("cardinality", reason).into());
                 }
                 if *verified && conflicts(known, *cardinality, value, valid) {
@@ -164,14 +219,16 @@ impl Change {
                 }
                 let recorded = Span { from: now, to: None };
                 let (value, valid, basis) = (value.clone(), *valid, basis.clone());
-                let version = Version { value, valid, recorded, verified: *verified, basis };
-                Ok(Outcome { closed: Vec::new(), added: vec![version] })
+                let verified = *verified;
+                let version = Version { value, valid, recorded, verified, basis, closed_by: None };
+                let closed = if verified { None } else { superseded(known, &version) };
+                Ok(Outcome { closed: closed.into_iter().collect(), added: vec![version] })
             }
             Self::Correct { correction, based_on } => {
                 let Some(head) = head.filter(|head| head.revision == *based_on) else {
                     return Err(StoreError::FactChanged { revision });
                 };
-                if (head.cardinality == Cardinality::Many) != correction.replaces.is_some() {
+                if (head.cardinality == Some(Cardinality::Many)) != correction.replaces.is_some() {
                     let reason = "is needed exactly when the claim has many values";
                     return Err(InvalidInput::new("replaces", reason).into());
                 }
@@ -197,6 +254,7 @@ impl Store {
         &self, identity: &Identity, request: &FactRequest, clock: impl FnOnce() -> Timestamp,
     ) -> Result<Recorded, StoreError> {
         request.validate()?;
+        let request = &request.normalized();
         let actor = identity.principal().clone();
         let basis =
             Basis { actor, sources: request.sources.clone(), reason: request.reason.clone() };
@@ -249,46 +307,73 @@ impl Store {
         Ok(())
     }
 
+    /// The versions known now with their places, oldest first.
+    fn known(&self, space: Space<'_>, claim_id: Uuid) -> Result<Vec<(u64, Version)>, StoreError> {
+        let prefix = space.versions(Kind::Known, claim_id).into_bytes();
+        let stored: Vec<(Box<[u8]>, Version)> = self.scan(KNOWLEDGE, &prefix)?;
+        let mut known = Vec::with_capacity(stored.len());
+        for (key, version) in stored {
+            let place = key.last_chunk().ok_or(StoreError::Corrupt)?;
+            known.push((u64::from_be_bytes(*place), version));
+        }
+        known.sort_by_key(|(_, version)| version.recorded.from);
+        Ok(known)
+    }
+
+    /// Takes the places of closed versions first, then the lowest free ones. New
+    /// keys each time would leave a trail of deleted ones, which reading a claim
+    /// that changes often would have to skip.
+    fn put_known(
+        &self, batch: &mut WriteBatch, known: &Key, places: &[u64], freed: Vec<u64>,
+        added: &[Version],
+    ) -> Result<(), StoreError> {
+        let mut freed = freed.into_iter();
+        let mut unused = (0..).filter(|place| !places.contains(place));
+        for version in added {
+            let place = freed.next().or_else(|| unused.next()).ok_or(StoreError::Corrupt)?;
+            self.put(batch, KNOWLEDGE, &known.clone().number(place).into_bytes(), version)?;
+        }
+        freed.try_for_each(|place| {
+            self.delete(batch, KNOWLEDGE, &known.clone().number(place).into_bytes())
+        })
+    }
+
     fn write_claim(
         &self, batch: &mut WriteBatch, space: Space<'_>, request: &FactRequest, basis: &Basis,
         now: Timestamp,
     ) -> Result<Recorded, StoreError> {
         let FactRequest { claim, change, .. } = request;
         let claim_id = claim.id(space.scope);
-        let head: Option<Head> = self.get(KNOWLEDGE, &space.head(&claim.subject, claim_id))?;
-        let known: Vec<(Box<[u8]>, Version)> =
-            self.scan(KNOWLEDGE, &space.versions(Kind::Known, claim_id).into_bytes())?;
-        let (keys, mut versions): (Vec<_>, Vec<_>) = known.into_iter().unzip();
+        let key = space.head(&claim.subject, &claim.predicate, claim_id);
+        let head: Option<Head> = self.get(KNOWLEDGE, &key)?;
+        let known = self.known(space, claim_id)?;
+        let (places, versions): (Vec<_>, Vec<_>) = known.into_iter().unzip();
         // The clock may have been set back.
         let earliest = head.as_ref().map(|head| head.recorded_at.as_micros() + 1);
         let now = now.max(earliest.map_or(now, Timestamp::from_micros));
-        let outcome = change.apply(head.as_ref(), &versions, basis, now)?;
-        if versions.len() - outcome.closed.len() + outcome.added.len() > MAX_KNOWN {
-            return Err(InvalidInput::new("valid", "the claim has too many spans").into());
-        }
-        let revision = head.as_ref().map_or(0, |head| head.revision) + 1;
-        for (ordinal, position) in (0..).zip(outcome.closed) {
-            let (Some(key), Some(version)) = (keys.get(position), versions.get_mut(position))
+        let Outcome { closed, added } = change.apply(head.as_ref(), &versions, basis, now)?;
+        let sequence = self.advance(batch, &sequence_key(space.tenant), 1)?;
+        let mut verified = versions.iter().filter(|version| version.verified).count();
+        verified += added.iter().filter(|version| version.verified).count();
+        let mut freed = Vec::new();
+        for (ordinal, position) in (0..).zip(closed) {
+            let (Some(place), Some(version)) = (places.get(position), versions.get(position))
             else {
                 return Err(StoreError::Corrupt);
             };
-            version.recorded.to = Some(now);
-            let closed = space.versions(Kind::Closed, claim_id).number(ordered(now));
-            self.delete(batch, KNOWLEDGE, key)?;
-            self.put(batch, KNOWLEDGE, &closed.number(ordinal).into_bytes(), version)?;
+            verified -= usize::from(version.verified);
+            freed.push(*place);
+            let recorded = Span { to: Some(now), ..version.recorded };
+            let closed = Version { recorded, closed_by: Some(basis.clone()), ..version.clone() };
+            self.put_closed(batch, space, claim_id, (sequence, ordinal), &closed)?;
         }
-        for (ordinal, version) in (0..).zip(&outcome.added) {
-            let key = space.versions(Kind::Known, claim_id).number(revision).number(ordinal);
-            self.put(batch, KNOWLEDGE, &key.into_bytes(), version)?;
+        if verified > MAX_VERIFIED {
+            return Err(InvalidInput::new("valid", "the claim has too many spans").into());
         }
-        let cardinality = match (head, change) {
-            (Some(head), _) => head.cardinality,
-            (None, Change::Record { cardinality, .. }) => *cardinality,
-            (None, Change::Correct { .. }) => return Err(StoreError::Corrupt),
-        };
-        let sequence = self.advance(batch, &sequence_key(space.tenant), 1)?;
-        let head = Head { claim: claim.clone(), cardinality, revision, sequence, recorded_at: now };
+        self.put_known(batch, &space.versions(Kind::Known, claim_id), &places, freed, &added)?;
+        let head = Head::after(head, claim, change, sequence, now);
         self.put_head(batch, space, claim_id, &head)?;
+        let revision = change.is_verified().then_some(head.revision);
         Ok(Recorded { claim_id, revision, recorded_at: now, replayed: false })
     }
 
@@ -296,9 +381,10 @@ impl Store {
     fn put_head(
         &self, batch: &mut WriteBatch, space: Space<'_>, claim_id: Uuid, head: &Head,
     ) -> Result<(), StoreError> {
-        let Head { claim, sequence, .. } = head;
-        self.put(batch, KNOWLEDGE, &space.head(&claim.subject, claim_id), head)?;
-        let place = Place { scope: space.scope.clone(), subject: claim.subject.clone() };
+        let Head { claim: Claim { subject, predicate, .. }, sequence, .. } = head;
+        self.put(batch, KNOWLEDGE, &space.head(subject, predicate, claim_id), head)?;
+        let (scope, subject, predicate) = (space.scope.clone(), subject.clone(), predicate.clone());
+        let place = Place { scope, subject, predicate };
         self.put(batch, KNOWLEDGE, &place_key(space.tenant, claim_id), &place)?;
         self.put(batch, KNOWLEDGE, &space.key(Kind::NewestFactInScope).into_bytes(), sequence)?;
         self.log_change(batch, space.tenant, *sequence, LogEntry::Claim { claim_id })

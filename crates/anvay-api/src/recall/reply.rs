@@ -84,6 +84,7 @@ struct Index {
 #[derive(Serialize)]
 struct Answer<'a> {
     layers: Layers<'a>,
+    more_facts: bool,
     index: Index,
     semantic: &'static str,
 }
@@ -133,7 +134,8 @@ fn answer<'a>(pack: &'a Pack, include: &[Layer]) -> Result<Answer<'a>, ApiError>
         Semantic::Partial => "partial",
         Semantic::Unavailable => "unavailable",
     };
-    Ok(Answer { layers, index: Index { up_to_date: pack.up_to_date }, semantic })
+    let index = Index { up_to_date: pack.up_to_date };
+    Ok(Answer { layers, more_facts: pack.more_facts, index, semantic })
 }
 
 pub fn render(pack: &Pack, include: &[Layer]) -> Result<Vec<u8>, ApiError> {

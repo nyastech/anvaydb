@@ -569,6 +569,7 @@ def check_facts(workload: dict, runs: list, changes: list, metrics: dict) -> lis
     """Each change holds whether the oracle and the store accepted it, and how
     many questions were asked after it and answered wrongly."""
     counts = ("run", "claims", "most_versions", "questions", "corrections", "errors", "unauthorized", "peak_rss_kib")
+    counts += ("scopes", "clients", "read_back")
     if problem := problem_in_runs(runs, counts, ("question", "correction")):
         return [problem]
     if sorted(run["run"] for run in runs) != list(range(workload["runs"])):
@@ -577,7 +578,9 @@ def check_facts(workload: dict, runs: list, changes: list, metrics: dict) -> lis
         rate = workload["corrections_per_second"] / workload["questions_per_second"]
         if any(run[name] < workload[name] for name in ("claims", "most_versions")) or not run["peak_rss_kib"]:
             return [f"run {run['run']} did not measure the workload"]
-        if run["corrections"] < rate * run["questions"]:
+        if any(run[name] != workload[name] for name in ("scopes", "clients")):
+            return [f"run {run['run']} did not measure the workload"]
+        if run["corrections"] < rate * run["questions"] or run["read_back"] != run["corrections"]:
             return [f"run {run['run']} did not measure the workload"]
     for wanted, given, asked, wrong in changes:
         if type(wanted) is not bool or type(given) is not bool or not is_count(asked) or not is_count(wrong + 1):

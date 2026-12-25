@@ -33,6 +33,18 @@ impl Random {
     }
 }
 
+/// An unverified value that no verified answer may show.
+fn guess(random: &mut Random, index: usize) -> FactRequest {
+    let start = Timestamp::from_micros(random.below(60) - 10);
+    let change = FactChange::Record {
+        value: json!(100 + random.below(80)),
+        valid: Span { from: start, to: None },
+        verified: false,
+        cardinality: Cardinality::One,
+    };
+    FactRequest { change, ..request(index, false, &Step::NONE, 1) }
+}
+
 /// What a change asked for, in the oracle's own terms.
 #[derive(Clone)]
 struct Step {
@@ -45,6 +57,8 @@ struct Step {
 }
 
 impl Step {
+    const NONE: Self = Self { value: None, start: 0, end: None, correction: true, replaces: None };
+
     fn covers(&self, moment: i64) -> bool {
         moment >= self.start && self.end.is_none_or(|end| moment < end)
     }
@@ -54,6 +68,17 @@ impl Step {
 struct Oracle {
     /// Successful changes, with when each became known.
     steps: Vec<(i64, Step)>,
+    /// When the claim last changed in any way.
+    changed: Option<i64>,
+}
+
+impl Oracle {
+    /// When a change becomes known that arrives at `clock`.
+    fn known_from(&mut self, clock: i64) -> i64 {
+        let next = self.changed.map_or(clock, |changed| clock.max(changed + 1));
+        self.changed = Some(next);
+        next
+    }
 }
 
 impl Oracle {
@@ -148,7 +173,8 @@ fn answers(store: &Store, caller: &Identity, index: usize, valid: i64, known: i6
     };
     let scope = ScopePath::parse(SCOPE).unwrap();
     let answer = store.ask(caller, &scope, &question, || support::NOW).unwrap();
-    let versions = answer.claims.into_iter().flat_map(|claim| claim.versions);
+    let versions =
+        answer.claims.into_iter().flat_map(|claim| claim.versions).filter(|v| v.verified);
     let mut values: Vec<_> = versions.map(|v| Value::as_i64(&v.value).unwrap()).collect();
     values.sort_unstable();
     values
@@ -183,7 +209,7 @@ fn run(share: u64) -> Vec<Change> {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let tenant = tenant_with_access(&store, "t");
-    for action in [Action::Recall, Action::Decide] {
+    for action in [Action::Recall, Action::Assert, Action::Decide] {
         store.put_grant(tenant, &grant("agent:one", SCOPE, action)).unwrap();
     }
     let caller = login(&store, "t");
@@ -197,6 +223,11 @@ fn run(share: u64) -> Vec<Change> {
         // Sometimes set back.
         clock += random.below(12) - 3;
         let oracle = &mut oracles[index];
+        if random.below(3) == 0 {
+            let guess = guess(&mut random, index);
+            let recorded = store.change_fact(&caller, &guess, || Timestamp::from_micros(clock));
+            assert_eq!(recorded.unwrap().recorded_at.as_micros(), oracle.known_from(clock));
+        }
         let based_on = u64::try_from(oracle.steps.len()).unwrap();
         let sent = request(index, many, &step, based_on);
         let result = store.change_fact(&caller, &sent, || Timestamp::from_micros(clock));
@@ -204,16 +235,13 @@ fn run(share: u64) -> Vec<Change> {
         let mut mistimed = 0;
         match result {
             Ok(recorded) => {
-                let last = oracle.steps.last().map_or(i64::MIN, |(known, _)| *known);
-                let expected = clock.max(last.saturating_add(1));
+                let expected = oracle.known_from(clock);
                 mistimed = usize::from(recorded.recorded_at.as_micros() != expected);
                 oracle.steps.push((expected, step.clone()));
             }
-            Err(
-                StoreError::FactConflict { .. }
-                | StoreError::FactChanged { .. }
-                | StoreError::Invalid(_),
-            ) => {}
+            // A value that is in the way, or nothing that could be replaced.
+            Err(StoreError::FactConflict { .. }) if !step.correction => {}
+            Err(StoreError::Invalid(_)) if step.correction => {}
             Err(error) => panic!("{error}"),
         }
         let (asked, wrong) = check(&store, &caller, index, &oracles[index], &step);

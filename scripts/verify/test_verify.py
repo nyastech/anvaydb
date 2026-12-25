@@ -337,10 +337,12 @@ class GateTest(unittest.TestCase):
 
     def test_fact_reports_must_support_their_metrics(self):
         workload = {"runs": 2, "claims": 10, "most_versions": 3, "corrections_per_second": 1, "questions_per_second": 4}
+        workload |= {"scopes": 2, "clients": 3}
         times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}
         run = {
             "claims": 10, "most_versions": 3, "questions": 8, "question": times, "corrections": 2,
             "correction": times, "errors": 0, "unauthorized": 0, "peak_rss_kib": 9,
+            "scopes": 2, "clients": 3, "read_back": 2,
         }
         runs = [run | {"run": number} for number in range(2)]
         changes = [[True, True, 5, 0]] * 3 + [[False, False, 5, 0]]
@@ -354,7 +356,7 @@ class GateTest(unittest.TestCase):
             self.assertTrue(check(runs, changes, metrics | {name: metrics[name] + 1}))
         for wrong in ([True, False, 5, 0], [True, True, 5, 1]):
             self.assertIn("oracle_mismatches", check(runs, changes[1:] + [wrong])[0])
-        for changed in ({"claims": 9}, {"most_versions": 2}, {"corrections": 1}, {"peak_rss_kib": 0}):
+        for changed in ({"claims": 9}, {"most_versions": 2}, {"corrections": 1}, {"peak_rss_kib": 0}, {"scopes": 1}, {"clients": 4}, {"read_back": 1}):
             self.assertIn("did not measure", check([runs[0], runs[1] | changed], changes)[0])
         self.assertIn("exactly once", check(runs[:1] * 2, changes)[0])
         self.assertIn("too few", check(runs, changes[:3])[0])

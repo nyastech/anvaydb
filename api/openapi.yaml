@@ -116,9 +116,11 @@ paths:
       summary: Record a value of a claim
       description: >
         Needs an assert grant for exactly this scope, or a decide grant if the
-        value is verified. Unverified values contradict nothing. A verified one
-        that overlaps another in valid time is refused, unless the claim has many
-        values.
+        value is verified. A verified value that overlaps another in valid time is
+        refused, unless the claim has many values. A claim can have 200 verified
+        values with their spans at a time. Unverified values contradict nothing and
+        leave the revision as it is. Only the newest 50 of a claim are known, and one
+        that repeats an earlier one of the same author replaces it.
       parameters:
         - { $ref: "#/components/parameters/Actor" }
       requestBody:
@@ -392,7 +394,7 @@ components:
             max_text_bytes: { type: integer, minimum: 0, maximum: 262144, default: 65536, description: For all texts together, in UTF-8 }
     Pack:
       type: object
-      required: [layers, index, semantic]
+      required: [layers, index, semantic, more_facts]
       properties:
         semantic:
           enum: ["off", ok, partial, unavailable]
@@ -409,6 +411,12 @@ components:
             facts: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/FoundFact" } }
             beliefs: { type: array, maxItems: 0 }
             understanding: { type: array, maxItems: 0 }
+        more_facts:
+          type: boolean
+          description: >
+            Facts that match may have been left out: for the limit, for the text
+            budget, because too many candidates do not hold now, or as unverified
+            values of a claim beyond the newest two.
         index:
           type: object
           required: [up_to_date]
@@ -449,7 +457,7 @@ components:
         recorded_at: { type: string, format: date-time }
     FactName: { type: string, minLength: 1, description: "At most 256 bytes in UTF-8, without outer spaces or control characters" }
     Qualifiers: { type: object, maxProperties: 8, additionalProperties: { $ref: "#/components/schemas/FactName" }, description: Part of what the claim is about }
-    FactValue: { type: [string, number, boolean], description: A text of at most 4096 bytes in UTF-8, or an exactly storable number }
+    FactValue: { type: [string, number, boolean], description: "A text of at most 4096 bytes in UTF-8, without control characters but line breaks and tabs, or an exactly storable number. 5 and 5.0 are the same" }
     Period:
       type: object
       additionalProperties: false
@@ -469,7 +477,7 @@ components:
         value: { $ref: "#/components/schemas/FactValue" }
         valid: { $ref: "#/components/schemas/Period" }
         verified: { type: boolean, default: false }
-        cardinality: { enum: [one, many], default: one, description: How many verified values the claim can have at a time. Fixed once it exists }
+        cardinality: { enum: [one, many], default: one, description: "How many verified values the claim can have at a time. The first verified value decides it, and an unverified one ignores it" }
         sources: { type: array, maxItems: 16, items: { type: string, format: uuid }, description: Events of this scope that the caller may look up }
         reason: { type: string, minLength: 1, description: At most 1024 bytes in UTF-8 }
         idempotency_key: { type: string, minLength: 1, description: At most 256 bytes in UTF-8 }
@@ -484,7 +492,7 @@ components:
         qualifiers: { $ref: "#/components/schemas/Qualifiers" }
         value: { oneOf: [{ $ref: "#/components/schemas/FactValue" }, { type: "null" }], description: Null withdraws the claim for this time }
         valid: { $ref: "#/components/schemas/Period" }
-        based_on: { type: integer, minimum: 0, description: The revision that the caller saw }
+        based_on: { type: integer, minimum: 1, description: The revision that the caller saw }
         replaces: { $ref: "#/components/schemas/FactValue" }
         sources: { type: array, maxItems: 16, items: { type: string, format: uuid } }
         reason: { type: string, minLength: 1 }
@@ -494,7 +502,7 @@ components:
       required: [claim_id, revision, recorded_at, replayed]
       properties:
         claim_id: { type: string, format: uuid }
-        revision: { type: integer, minimum: 1 }
+        revision: { type: [integer, "null"], minimum: 1, description: Of the verified values. Null after an unverified one }
         recorded_at: { type: string, format: date-time, description: From when on the change is known }
         replayed: { type: boolean }
     Ask:
@@ -517,7 +525,7 @@ components:
         to: { type: [string, "null"], format: date-time }
     Version:
       type: object
-      required: [value, verified, valid, recorded, actor, sources, reason]
+      required: [value, verified, valid, recorded, actor, sources, reason, closed_by]
       properties:
         value: { $ref: "#/components/schemas/FactValue" }
         verified: { type: boolean }
@@ -526,11 +534,22 @@ components:
         actor: { type: string }
         sources: { type: array, items: { type: string, format: uuid } }
         reason: { type: [string, "null"] }
+        closed_by:
+          description: Who corrected or withdrew it, for a version that is no longer known
+          oneOf:
+            - { type: "null" }
+            - type: object
+              required: [actor, sources, reason]
+              properties:
+                actor: { type: string }
+                sources: { type: array, items: { type: string, format: uuid } }
+                reason: { type: [string, "null"] }
     Answer:
       type: object
-      required: [claims, more]
+      required: [claims, more, unreadable]
       properties:
-        more: { type: boolean, description: Further claims were left out }
+        more: { type: boolean, description: "There may be further claims. Name more of the claim to find it. One that is named completely, with its predicate and all qualifiers, is always answered" }
+        unreadable: { type: boolean, description: A claim was left out because its stored data is damaged }
         claims:
           type: array
           items:
@@ -541,8 +560,8 @@ components:
               subject: { type: string }
               predicate: { type: string }
               qualifiers: { $ref: "#/components/schemas/Qualifiers" }
-              cardinality: { enum: [one, many] }
-              revision: { type: integer, description: "The present one, also when asking about the past" }
+              cardinality: { enum: [one, many, null], description: Null if it never had a verified value }
+              revision: { type: integer, description: "The present one, also when asking about the past. It counts changes of verified values" }
               versions: { type: array, items: { $ref: "#/components/schemas/Version" } }
     FoundFact:
       allOf:
@@ -551,7 +570,7 @@ components:
           required: [id, text, subject, predicate, qualifiers, revision, context]
           properties:
             id: { type: string, format: uuid, description: The claim }
-            text: { type: string, description: "The fact in one line. It counts towards max_text_bytes and is never cut" }
+            text: { type: string, description: "The fact in one line, starting with Unverified: if it is. It counts towards max_text_bytes and is never cut" }
             subject: { type: string }
             predicate: { type: string }
             qualifiers: { $ref: "#/components/schemas/Qualifiers" }

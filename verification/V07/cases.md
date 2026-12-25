@@ -15,7 +15,7 @@ On February 10 it is corrected to ₹8 lakh from February 1.
 | V07-07 | Record another verified value over an existing one without correcting it | 409; the claim is unchanged |
 | V07-08 | Correct, withdraw and correct again, then ask as known before each step | Every earlier answer is preserved |
 | V07-09 | Overlap values of a claim with many values, and correct one of them | All others stay; the same value never overlaps itself |
-| V07-10 | Record competing unverified values | They are returned apart and marked, and change no verified answer |
+| V07-10 | Record competing unverified values, also hundreds, and recall them | They are returned apart and marked, and change no verified answer, limit, revision or cardinality |
 | V07-11 | Set the clock back between two corrections | Recorded times still rise; both corrections can be asked about |
 | V07-12 | Repeat a request with its key, also after a restart; then change it | One change; the same reply; a changed payload gets 409 |
 | V07-13 | Kill the server around the commit of a correction | After restart, all of it or nothing exists, and a confirmed one always does |

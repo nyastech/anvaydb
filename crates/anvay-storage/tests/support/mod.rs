@@ -1,3 +1,5 @@
+pub mod facts;
+
 use std::path::Path;
 
 use anvay_core::{

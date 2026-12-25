@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::time::Instant;
 
 use crate::data::{self, Random, TENANTS, WORKSPACES};
-use crate::server::{Server, paced};
+use crate::server::{CLIENTS, Server, paced};
 use crate::{Args, Result, SEED, Times, copy_to_disk, median};
 
 /// Of these, one in five is a correction.
@@ -26,11 +26,15 @@ const START: i64 = 1_577_836_800_000_000;
 pub struct Measurement {
     run: usize,
     claims: usize,
+    scopes: usize,
+    clients: usize,
     most_versions: usize,
     questions: usize,
     question: Times,
     corrections: usize,
     correction: Times,
+    /// Corrected claims that were asked about afterwards. Not timed.
+    read_back: usize,
     /// Refused requests, and answers with another value than expected.
     errors: usize,
     /// Values from another workspace or tenant.
@@ -39,7 +43,7 @@ pub struct Measurement {
 }
 
 enum Done {
-    Correction { time: Duration, correct: bool },
+    Correction { time: Duration, number: usize, correct: bool },
     Question { time: Duration, correct: bool, foreign: bool },
 }
 
@@ -130,24 +134,34 @@ async fn correct(server: &Server, number: usize, due: Instant) -> Result<Done> {
         "based_on": last,
     });
     let status = server.post(workspace(number), "/v1/facts/correct", &body).await?.status();
-    Ok(Done::Correction { time: due.elapsed(), correct: status == 201 })
+    Ok(Done::Correction { time: due.elapsed(), number, correct: status == 201 })
 }
 
-async fn ask(server: &Server, random: &mut Random, claims: usize, due: Instant) -> Result<Done> {
+async fn asked(server: &Server, random: &mut Random, claims: usize, due: Instant) -> Result<Done> {
     // Half of the questions are about claims with a history.
     let any = random.below(claims);
     let number = if random.below(2) == 0 { any } else { any / 100 * 100 };
     let last = revisions(number);
     let (valid, known) = (1 + random.below(last), 1 + random.below(last));
-    let body = json!({
-        "scope": data::scope(workspace(number)),
-        "subject": format!("claim {number}"),
+    let times = json!({
         "valid_at": day(valid)?.to_rfc3339()?,
         "known_at": day(known)?.to_rfc3339()?,
     });
+    let (correct, foreign) = ask(server, number, times, valid.min(known)).await?;
+    Ok(Done::Question { time: due.elapsed(), correct, foreign })
+}
+
+/// Whether the answer is this revision's value alone, and whether any is foreign.
+async fn ask(
+    server: &Server, number: usize, times: Value, revision: usize,
+) -> Result<(bool, bool)> {
+    let mut body = times;
+    if let Some(body) = body.as_object_mut() {
+        body.insert("scope".into(), data::scope(workspace(number)).into());
+        body.insert("subject".into(), format!("claim {number}").into());
+    }
     let response = server.post(workspace(number), "/v1/facts/ask", &body).await?;
     let answer: Value = response.json().await?;
-    let time = due.elapsed();
     let mut values = Vec::new();
     for claim in answer.get("claims").and_then(Value::as_array).into_iter().flatten() {
         for version in claim.get("versions").and_then(Value::as_array).into_iter().flatten() {
@@ -156,8 +170,7 @@ async fn ask(server: &Server, random: &mut Random, claims: usize, due: Instant) 
     }
     let marker = data::marker(workspace(number));
     let foreign = values.iter().any(|value| !value.ends_with(&marker));
-    let correct = values == [value(number, valid.min(known)).as_str()];
-    Ok(Done::Question { time, correct, foreign })
+    Ok((values == [value(number, revision).as_str()], foreign))
 }
 
 fn summarize(run: usize, claims: usize, done: Vec<Done>, peak_rss_kib: u64) -> Measurement {
@@ -165,7 +178,7 @@ fn summarize(run: usize, claims: usize, done: Vec<Done>, peak_rss_kib: u64) -> M
     let [mut errors, mut unauthorized] = [0; 2];
     for request in done {
         match request {
-            Done::Correction { time, correct } => {
+            Done::Correction { time, correct, .. } => {
                 corrections.push(time);
                 errors += usize::from(!correct);
             }
@@ -179,11 +192,14 @@ fn summarize(run: usize, claims: usize, done: Vec<Done>, peak_rss_kib: u64) -> M
     Measurement {
         run,
         claims,
+        scopes: WORKSPACES,
+        clients: CLIENTS,
         most_versions: (0..claims).map(revisions).max().unwrap_or(0),
         questions: questions.len(),
         question: Times::of(questions),
         corrections: corrections.len(),
         correction: Times::of(corrections),
+        read_back: 0,
         errors,
         unauthorized,
         peak_rss_kib,
@@ -205,11 +221,29 @@ async fn measure(
                 return correct(&server, index / 5 * 197 % claims, due).await;
             }
             let mut random = Random::new(seed ^ (index as u64) << 20);
-            ask(&server, &mut random, claims, due).await
+            asked(&server, &mut random, claims, due).await
         }
     })
     .await?;
-    Ok(summarize(run, claims, done, server.peak_rss_kib()?))
+    let mut corrected = Vec::new();
+    for request in &done {
+        if let Done::Correction { number, .. } = request {
+            corrected.push(*number);
+        }
+    }
+    let mut measured = summarize(run, claims, done, server.peak_rss_kib()?);
+    for number in corrected {
+        // What is known now, and what was known on the last day before.
+        let last = revisions(number);
+        let (now, before) = (json!({}), json!({ "known_at": day(last)?.to_rfc3339()? }));
+        for (times, revision) in [(now, last + 1), (before, last)] {
+            let (correct, foreign) = ask(&server, number, times, revision).await?;
+            measured.errors += usize::from(!correct);
+            measured.unauthorized += usize::from(foreign);
+        }
+        measured.read_back += 1;
+    }
+    Ok(measured)
 }
 
 pub async fn run(args: &Args, results: &mut Vec<Measurement>) -> Result<()> {

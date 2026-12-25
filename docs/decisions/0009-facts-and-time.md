@@ -26,6 +26,7 @@ Status: accepted for phase 5.
   again as new versions with the same value, sources and author. A question about
   an earlier known time therefore still gets the old answer.
 - A correction without a value withdraws the claim for that span.
+- A version that is closed keeps who closed it, from which events and why.
 - Recording a different value over an existing one is refused with a conflict.
   Replacing it takes a correction, so that it cannot happen by accident.
 - The new value holds for the whole span, also where nothing was known before.
@@ -35,19 +36,25 @@ Status: accepted for phase 5.
 - Requests can carry an idempotency key, as captures do.
 
 ## One value or many
-- By default a claim has at most one verified value at any moment. A claim can be
-  created as having many, such as the members of a team. That is then fixed.
-- A claim can have at most 200 versions that are known at once, since each change
-  reads them all. Closed versions have no limit.
+- By default a claim has at most one verified value at any moment. It can also have
+  many, such as the members of a team. The first verified value decides that.
+- A claim can have at most 200 verified versions that are known at once, since each
+  change reads them all. Closed versions have no limit.
+- Whole numbers are one value however they are written, so 5.0 is 5.
 - With many values, each has its own intervals. A correction names the value that
   it replaces.
-- **Unverified** statements are kept apart. They compete with nothing, close
-  nothing and are always marked. This phase does not promote them.
+- **Unverified** statements are kept apart, also in the text of a recalled fact.
+  They close no verified version, and leave the claim's revision, its number of
+  values and its limit as they are. This phase does not promote them.
+- Only the newest 50 of a claim are known. A further one closes the oldest, and one
+  that repeats an earlier one of the same author closes that. Both can still be
+  asked about as known then.
 
 ## Access
 - `Assert` allows unverified facts, and `Decide` verified facts and corrections.
   Asking takes `Recall`. All are for exactly one scope, as before.
-- A denied caller cannot tell whether a claim exists.
+- A denied caller cannot tell whether a claim exists. One who may decide learns the
+  present revision from a conflict, and nothing else.
 
 ## Search
 - A claim is one document in the text index: subject, predicate, qualifiers and
@@ -58,10 +65,22 @@ Status: accepted for phase 5.
 - Facts may use up to half of a recall's text budget, and come before events in
   it. They are never cut, since a part of a value would be another value. One that
   does not fit is left out.
+- Verified values of a claim come first, then at most two unverified ones.
+- The index also has values that do not hold now. If too few of the first
+  candidates do, up to 1,000 are read. A recall says whether facts that match may
+  have been left out.
 
 ## Storage
 - Facts are in a new column family, `knowledge`. Opening a store with this version
   adds it, and older servers can no longer open the store.
+- Closed versions are in an interval tree over recorded time, so that a question
+  about an early time reads only what was known then. Each is stored twice, once
+  under the start of its time and once under its end.
+- A new version takes the place of a closed one, so that a claim which changes often
+  stays as fast to read as others.
+- One question reads a bounded number of records. It then says that there may be
+  more. A claim that is named completely is read first, so it is always found.
+- A damaged claim is left out of an answer, which says so.
 - A correction, its receipt and its index change are one synced batch.
 
 ## Not in this phase

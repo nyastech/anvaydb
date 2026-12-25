@@ -7,13 +7,20 @@ use rocksdb::{Direction, IteratorMode, Snapshot};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{Head, Place, Space, ordered, place_key};
+use super::{Head, Place, Space, place_key};
 use crate::keys::{KNOWLEDGE, Kind};
 use crate::records::decode;
 use crate::{Identity, Store, StoreError};
 
 /// An answer ends after the claim that goes beyond this.
 const MAX_ANSWER_BYTES: usize = 1024 * 1024;
+/// What a stored version or claim grows by at most in a reply, besides quotes.
+const REPLY_EXTRA: usize = 512;
+/// What one question may read, in records of usual size. It ends after the claim
+/// that goes beyond this.
+const MAX_READS: usize = 20_000;
+/// Larger records count as several.
+const READ_BYTES: usize = 1024;
 
 #[derive(Debug, Clone)]
 pub struct Question {
@@ -34,8 +41,10 @@ pub struct Question {
 pub struct ClaimState {
     pub claim_id: Uuid,
     pub claim: Claim,
-    pub cardinality: Cardinality,
-    /// The present one, also when asking about the past.
+    /// Nothing if it never had a verified value.
+    pub cardinality: Option<Cardinality>,
+    /// The present one, also when asking about the past. It counts the changes of
+    /// the verified values.
     pub revision: u64,
     pub versions: Vec<Version>,
 }
@@ -43,8 +52,20 @@ pub struct ClaimState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Answer {
     pub claims: Vec<ClaimState>,
-    /// Further claims were left out.
+    /// There may be further claims. A question that names all of a claim is
+    /// answered whatever else there is.
     pub more: bool,
+    /// A claim was left out because its records are damaged.
+    pub unreadable: bool,
+}
+
+/// How far a recall of facts went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Recalled {
+    /// No claim was left out because it has changed since the index saw it.
+    pub unchanged: bool,
+    /// All candidates were read, or left out for one of the reasons known.
+    pub finished: bool,
 }
 
 /// A claim as the search index sees it. It checks no access.
@@ -69,9 +90,10 @@ impl Store {
         // One view, so that the text is of the revision it is stored under.
         let view = self.snapshot();
         let place = self.get_at::<Place>(&view, KNOWLEDGE, &place_key(tenant, claim_id))?;
-        let Some(Place { scope, subject }) = place else { return Ok(None) };
+        let Some(Place { scope, subject, predicate }) = place else { return Ok(None) };
         let space = Space { tenant, scope: &scope };
-        let head = self.get_at::<Head>(&view, KNOWLEDGE, &space.head(&subject, claim_id))?;
+        let head = space.head(&subject, &predicate, claim_id);
+        let head = self.get_at::<Head>(&view, KNOWLEDGE, &head)?;
         let Head { claim, sequence, recorded_at, .. } = head.ok_or(StoreError::Corrupt)?;
         let mut values = BTreeSet::new();
         let prefix = space.versions(Kind::Known, claim_id).into_bytes();
@@ -110,65 +132,152 @@ impl Store {
         self.check_access_at(&view, identity, scope, Action::Recall, &clock)?;
         let space = Space { tenant: identity.tenant(), scope };
         let valid_at = question.valid_at.unwrap_or_else(clock);
-        let prefix = space.claims(&question.subject).into_bytes();
+        let answer = Answer { claims: Vec::new(), more: false, unreadable: false };
+        let mut reader = Reader {
+            store: self,
+            view: &view,
+            space,
+            question,
+            valid_at,
+            used: Used::default(),
+            answer,
+        };
+        // First, so that no number of other claims can keep it from being found.
+        let named = question.named();
+        let named_id = named.as_ref().map(|claim| claim.id(scope));
+        if let (Some(claim), Some(id)) = (&named, named_id) {
+            let key = space.head(&claim.subject, &claim.predicate, id);
+            if let Some(head) = self.get_at(&view, KNOWLEDGE, &key).transpose() {
+                reader.take(id, head)?;
+            }
+        }
+        let prefix = question.prefix(space);
         let start = IteratorMode::From(&prefix, Direction::Forward);
-        let mut answer = Answer { claims: Vec::new(), more: false };
-        let mut bytes = 0;
         for entry in view.iterator_cf(self.family(KNOWLEDGE)?, start) {
             let (key, value) = entry?;
-            let Some(claim_id) = key.strip_prefix(prefix.as_slice()) else { break };
-            let claim_id = Uuid::from_slice(claim_id).map_err(|_| StoreError::Corrupt)?;
-            let full = bytes > MAX_ANSWER_BYTES;
-            let head: Head = decode(&value)?;
-            if !question.matches(&head.claim) {
-                continue;
-            }
-            let known_at = question.known_at;
-            let versions =
-                self.versions_at(&view, space, claim_id, valid_at, known_at, &mut bytes)?;
-            if versions.is_empty() {
-                continue;
-            }
-            if answer.claims.len() == question.limit || full {
-                answer.more = true;
+            if !key.starts_with(&prefix) {
                 break;
             }
-            let Head { claim, cardinality, revision, .. } = head;
-            answer.claims.push(ClaimState { claim_id, claim, cardinality, revision, versions });
+            let claim_id = key.last_chunk().map(|id| Uuid::from_bytes(*id));
+            let claim_id = claim_id.ok_or(StoreError::Corrupt)?;
+            reader.used.read(value.len());
+            if named_id != Some(claim_id) && !reader.take(claim_id, decode(&value))? {
+                break;
+            }
         }
-        Ok(answer)
+        Ok(reader.answer)
     }
 
+    /// The versions of a claim that held at `valid_at`, as known at `known_at`, from
+    /// the one that was recorded first.
     fn versions_at(
-        &self, view: &Snapshot<'_>, space: Space<'_>, claim_id: Uuid, valid_at: Timestamp,
-        known_at: Option<Timestamp>, bytes: &mut usize,
+        &self, view: &Snapshot<'_>, space: Space<'_>, (claim_id, head): (Uuid, &Head),
+        valid_at: Timestamp, known_at: Option<Timestamp>, used: &mut Used,
     ) -> Result<Vec<Version>, StoreError> {
         let mut found = Vec::new();
-        let mut collect = |prefix: Vec<u8>, start: &[u8]| {
-            let mode = IteratorMode::From(start, Direction::Forward);
-            for entry in view.iterator_cf(self.family(KNOWLEDGE)?, mode) {
-                let (key, value) = entry?;
-                if !key.starts_with(&prefix) {
-                    break;
-                }
-                let version: Version = decode(&value)?;
-                let known = known_at.is_none_or(|moment| version.recorded.contains(moment));
-                if known && version.valid.contains(valid_at) {
-                    *bytes += value.len();
-                    found.push(version);
-                }
+        let mut collect = |version: Version, size| {
+            used.read(size);
+            let known = known_at.is_none_or(|moment| version.recorded.contains(moment));
+            if known && version.valid.contains(valid_at) {
+                used.reply += size + REPLY_EXTRA;
+                found.push(version);
             }
-            Ok::<_, StoreError>(())
         };
-        let known = space.versions(Kind::Known, claim_id).into_bytes();
-        collect(known.clone(), &known)?;
-        if let Some(moment) = known_at {
-            // Those closed at that moment or before were not known then.
-            let after = ordered(moment).saturating_add(1);
-            let closed = || space.versions(Kind::Closed, claim_id);
-            collect(closed().into_bytes(), &closed().number(after).into_bytes())?;
+        let prefix = space.versions(Kind::Known, claim_id).into_bytes();
+        let mode = IteratorMode::From(&prefix, Direction::Forward);
+        for entry in view.iterator_cf(self.family(KNOWLEDGE)?, mode) {
+            let (key, value) = entry?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            collect(decode(&value)?, value.len());
         }
+        if let Some(moment) = known_at {
+            let changed = (head.created_at, head.recorded_at);
+            self.closed_at(view, space, claim_id, moment, changed, collect)?;
+        }
+        found.sort_by_key(|version| version.recorded.from);
         Ok(found)
+    }
+}
+
+/// What a question has read and found so far.
+#[derive(Default)]
+struct Used {
+    reads: usize,
+    /// Bytes of the reply.
+    reply: usize,
+}
+
+impl Used {
+    const fn read(&mut self, size: usize) {
+        self.reads += 1 + size / READ_BYTES;
+    }
+
+    const fn up(&self) -> bool {
+        self.reads > MAX_READS || self.reply > MAX_ANSWER_BYTES
+    }
+}
+
+/// One question while it is answered.
+struct Reader<'a> {
+    store: &'a Store,
+    view: &'a Snapshot<'a>,
+    space: Space<'a>,
+    question: &'a Question,
+    valid_at: Timestamp,
+    used: Used,
+    answer: Answer,
+}
+
+impl Reader<'_> {
+    /// Adds a claim if it answers the question. Returns `false` if the answer is
+    /// as long as it may be.
+    fn take(&mut self, claim_id: Uuid, head: Result<Head, StoreError>) -> Result<bool, StoreError> {
+        if self.used.up() {
+            self.answer.more = true;
+            return Ok(false);
+        }
+        let found = match head.and_then(|head| self.state(claim_id, head)) {
+            // One damaged claim must not hide the others.
+            Err(error) if error.is_damage() => {
+                tracing::error!(%claim_id, %error, "a claim cannot be read, so an answer lacks it");
+                self.answer.unreadable = true;
+                return Ok(true);
+            }
+            found => found?,
+        };
+        let Some(state) = found else { return Ok(true) };
+        if self.answer.claims.len() == self.question.limit {
+            self.answer.more = true;
+            return Ok(false);
+        }
+        self.answer.claims.push(state);
+        Ok(true)
+    }
+
+    fn state(&mut self, claim_id: Uuid, head: Head) -> Result<Option<ClaimState>, StoreError> {
+        if !self.question.matches(&head.claim) {
+            return Ok(None);
+        }
+        let (valid_at, known_at) = (self.valid_at, self.question.known_at);
+        let claim = (claim_id, &head);
+        let versions = self.store.versions_at(
+            self.view,
+            self.space,
+            claim,
+            valid_at,
+            known_at,
+            &mut self.used,
+        )?;
+        if versions.is_empty() {
+            return Ok(None);
+        }
+        let Head { claim, cardinality, revision, .. } = head;
+        let names = claim.qualifiers.iter().map(|(name, value)| name.len() + value.len());
+        self.used.reply += names.sum::<usize>() + claim.subject.len() + claim.predicate.len();
+        self.used.reply += REPLY_EXTRA;
+        Ok(Some(ClaimState { claim_id, claim, cardinality, revision, versions }))
     }
 }
 
@@ -177,22 +286,26 @@ impl Store {
     /// with the versions that hold and are known now, until it returns `false`. A
     /// candidate is a claim ID with the number of the change that the index saw.
     ///
-    /// Returns `false` if a claim was left out because it has changed since.
-    ///
     /// # Errors
     /// Returns [`StoreError::Denied`] unless the caller may recall the scope.
     pub fn recall_facts(
         &self, identity: &Identity, scope: &ScopePath,
         candidates: impl IntoIterator<Item = (Uuid, u64)>, clock: impl Fn() -> Timestamp,
         mut each: impl FnMut(ClaimState) -> bool,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Recalled, StoreError> {
         let view = self.snapshot();
         self.check_access_at(&view, identity, scope, Action::Recall, &clock)?;
         let space = Space { tenant: identity.tenant(), scope };
         let now = clock();
-        let mut unchanged = true;
+        let mut recalled = Recalled { unchanged: true, finished: true };
+        let mut used = Used::default();
         for (claim_id, sequence) in candidates {
-            let state = match self.claim_now(&view, space, claim_id, sequence, now) {
+            if used.reads > MAX_READS {
+                recalled.finished = false;
+                break;
+            }
+            used.read(0);
+            let state = match self.claim_now(&view, space, (claim_id, sequence), now, &mut used) {
                 // One damaged claim must not hide the others.
                 Err(error) if error.is_damage() => {
                     tracing::error!(%claim_id, %error, "a claim cannot be read, so recall leaves it out");
@@ -201,19 +314,21 @@ impl Store {
                 state => state?,
             };
             let Some(state) = state else {
-                unchanged = false;
+                recalled.unchanged = false;
                 continue;
             };
             if !state.versions.is_empty() && !each(state) {
+                recalled.finished = false;
                 break;
             }
         }
-        Ok(unchanged)
+        Ok(recalled)
     }
 
     /// Nothing if the claim has changed since `sequence`.
     fn claim_now(
-        &self, view: &Snapshot<'_>, space: Space<'_>, claim_id: Uuid, sequence: u64, now: Timestamp,
+        &self, view: &Snapshot<'_>, space: Space<'_>, (claim_id, sequence): (Uuid, u64),
+        now: Timestamp, used: &mut Used,
     ) -> Result<Option<ClaimState>, StoreError> {
         let place: Option<Place> =
             self.get_at(view, KNOWLEDGE, &place_key(space.tenant, claim_id))?;
@@ -221,14 +336,13 @@ impl Store {
         let Some(place) = place.filter(|place| place.scope == *space.scope) else {
             return Ok(None);
         };
-        let head: Option<Head> =
-            self.get_at(view, KNOWLEDGE, &space.head(&place.subject, claim_id))?;
-        let Head { claim, cardinality, revision, sequence: newest, .. } =
-            head.ok_or(StoreError::Corrupt)?;
-        if newest != sequence {
+        let key = space.head(&place.subject, &place.predicate, claim_id);
+        let head = self.get_at::<Head>(view, KNOWLEDGE, &key)?.ok_or(StoreError::Corrupt)?;
+        if head.sequence != sequence {
             return Ok(None);
         }
-        let versions = self.versions_at(view, space, claim_id, now, None, &mut 0)?;
+        let versions = self.versions_at(view, space, (claim_id, &head), now, None, used)?;
+        let Head { claim, cardinality, revision, .. } = head;
         Ok(Some(ClaimState { claim_id, claim, cardinality, revision, versions }))
     }
 
@@ -249,6 +363,20 @@ impl Store {
 }
 
 impl Question {
+    /// Of the keys of all claims that may match.
+    fn prefix(&self, space: Space<'_>) -> Vec<u8> {
+        let claims = space.claims(&self.subject);
+        let predicate = self.predicate.as_ref();
+        predicate.map_or_else(|| claims.clone(), |name| claims.clone().text(name)).into_bytes()
+    }
+
+    /// The claim that has exactly the names given.
+    fn named(&self) -> Option<Claim> {
+        let (subject, qualifiers) = (self.subject.clone(), self.qualifiers.clone());
+        let predicate = self.predicate.clone()?;
+        Some(Claim { subject, predicate, qualifiers })
+    }
+
     fn matches(&self, claim: &Claim) -> bool {
         self.predicate.as_ref().is_none_or(|predicate| *predicate == claim.predicate)
             && self.qualifiers.iter().all(|(name, value)| claim.qualifiers.get(name) == Some(value))

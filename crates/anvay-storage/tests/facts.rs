@@ -7,87 +7,12 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Barrier};
 
-use anvay_core::{Action, Cardinality, Claim, Correction, ScopePath, Span, Timestamp};
-use anvay_storage::{
-    ClaimState, FactChange, FactRequest, FaultPoint, Identity, Options, Question, Store, StoreError,
-};
+use anvay_core::{Action, Cardinality, Correction};
+use anvay_storage::{FactChange, FactRequest, FaultPoint, Options, Question, Store, StoreError};
 use serde_json::{Value, json};
-use support::{NOW, SCOPE, database, grant, login, open, request, tenant_with_access};
+use support::facts::*;
+use support::{NOW, SCOPE, grant, login, open, request};
 use uuid::Uuid;
-
-const OTHER: &str = "org:demo/ws:b";
-
-const fn at(micros: i64) -> Timestamp {
-    Timestamp::from_micros(micros)
-}
-
-const fn span(from: i64, to: i64) -> Span {
-    Span { from: at(from), to: Some(at(to)) }
-}
-
-const ALWAYS: Span = Span { from: at(0), to: None };
-
-fn scope(path: &str) -> ScopePath {
-    ScopePath::parse(path).unwrap()
-}
-
-fn decider(store: &Store, token: &str) -> Identity {
-    let tenant = tenant_with_access(store, token);
-    for action in [Action::Recall, Action::Assert, Action::Decide] {
-        store.put_grant(tenant, &grant("agent:one", SCOPE, action)).unwrap();
-    }
-    login(store, token)
-}
-
-fn fact(change: FactChange) -> FactRequest {
-    FactRequest {
-        scope: scope(SCOPE),
-        claim: Claim {
-            subject: "launch".into(),
-            predicate: "budget".into(),
-            qualifiers: [].into(),
-        },
-        change,
-        sources: vec![],
-        reason: None,
-        idempotency_key: None,
-    }
-}
-
-fn record(value: Value, valid: Span) -> FactRequest {
-    fact(FactChange::Record { value, valid, verified: true, cardinality: Cardinality::One })
-}
-
-fn guess(value: Value) -> FactRequest {
-    let cardinality = Cardinality::One;
-    fact(FactChange::Record { value, valid: ALWAYS, verified: false, cardinality })
-}
-
-fn correct(value: Option<Value>, valid: Span, based_on: u64) -> FactRequest {
-    let correction = Correction { value, valid, replaces: None };
-    fact(FactChange::Correct { correction, based_on })
-}
-
-fn claims(store: &Store, caller: &Identity, valid: i64, known: Option<i64>) -> Vec<ClaimState> {
-    let question = Question {
-        subject: "launch".into(),
-        predicate: None,
-        qualifiers: [].into(),
-        valid_at: Some(at(valid)),
-        known_at: known.map(at),
-        limit: 10,
-    };
-    store.ask(caller, &scope(SCOPE), &question, || NOW).unwrap().claims
-}
-
-fn values(store: &Store, caller: &Identity, valid: i64, known: Option<i64>) -> Vec<Value> {
-    let versions = claims(store, caller, valid, known).into_iter().flat_map(|c| c.versions);
-    versions.filter(|version| version.verified).map(|version| version.value).collect()
-}
-
-fn send(store: &Store, caller: &Identity, fact: &FactRequest, now: i64) -> u64 {
-    store.change_fact(caller, fact, || at(now)).unwrap().revision
-}
 
 #[test]
 fn v07_05_a_late_value_answers_for_its_own_span_only() {
@@ -225,24 +150,6 @@ fn v07_08_every_earlier_answer_is_preserved() {
 }
 
 #[test]
-fn v07_10_unverified_values_stand_apart() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
-    let caller = decider(&store, "t");
-    for value in [1, 2, 2] {
-        send(&store, &caller, &guess(json!(value)), 5);
-    }
-    assert_eq!(values(&store, &caller, 9, None), Vec::<Value>::new());
-    send(&store, &caller, &record(json!(3), ALWAYS), 6);
-    send(&store, &caller, &correct(Some(json!(4)), ALWAYS, 4), 7);
-    send(&store, &caller, &guess(json!(5)), 8);
-    assert_eq!(values(&store, &caller, 9, None), [json!(4)]);
-    let all = claims(&store, &caller, 9, None).remove(0).versions;
-    let unverified = all.iter().filter(|version| !version.verified);
-    assert_eq!(unverified.map(|v| v.value.clone()).collect::<Vec<_>>(), [1, 2, 2, 5]);
-}
-
-#[test]
 fn v07_11_recorded_times_rise_when_the_clock_is_set_back() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
@@ -276,7 +183,7 @@ fn v07_12_a_repeated_request_makes_one_change() {
     assert!(again.replayed);
     assert_eq!(
         (again.claim_id, again.revision, again.recorded_at),
-        (first.claim_id, 2, first.recorded_at)
+        (first.claim_id, Some(2), first.recorded_at)
     );
     let changed = keyed(correct(Some(json!(3)), ALWAYS, 1), "k");
     let result = store.change_fact(&caller, &changed, || at(30));
@@ -316,7 +223,7 @@ fn v07_13_a_correction_is_there_completely_or_not_at_all() {
         assert_eq!(values(&store, &caller, 6, Some(19)), [json!(1)]);
         assert_eq!(store.newest_change(caller.tenant()).unwrap(), expected);
         let again = store.change_fact(&caller, &correction, || at(30)).unwrap();
-        assert_eq!((again.revision, again.replayed), (2, made));
+        assert_eq!((again.revision, again.replayed), (Some(2), made));
     }
 }
 
@@ -389,24 +296,5 @@ fn v07_15_without_permission_nothing_is_told_or_changed() {
         };
         let result = store.ask(&caller, &scope(SCOPE), &question, || NOW);
         assert!(matches!(result, Err(StoreError::Denied)));
-    }
-}
-
-#[test]
-fn v07_21_a_store_without_facts_gets_them_and_keeps_its_events() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
-    let caller = decider(&store, "t");
-    let event = store.capture(&caller, &request("kept"), || NOW).unwrap().event_id;
-    drop(store);
-    // As phase 4 left it.
-    let mut old = database(dir.path());
-    old.drop_cf("knowledge").unwrap();
-    drop(old);
-    for revision in 1..3 {
-        let store = open(dir.path());
-        let caller = login(&store, "t");
-        assert!(store.event(&caller, event, || NOW).unwrap().is_some());
-        assert_eq!(send(&store, &caller, &guess(json!(1)), 10), revision);
     }
 }

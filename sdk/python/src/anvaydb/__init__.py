@@ -3,6 +3,7 @@
 from ._client import (
     LAYERS,
     Answer,
+    Basis,
     Captured,
     ClaimState,
     Client,
@@ -28,6 +29,7 @@ __all__ = [
     "LAYERS",
     "AccessDenied",
     "Answer",
+    "Basis",
     "AnvayError",
     "ApiError",
     "Captured",

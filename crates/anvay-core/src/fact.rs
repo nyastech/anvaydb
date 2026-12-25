@@ -117,6 +117,13 @@ pub enum Cardinality {
     Many,
 }
 
+/// Line breaks and tabs are the only control characters in a text. Others have no
+/// use, and take six times their size in a reply.
+fn is_text(text: &str, most: usize) -> bool {
+    let odd = |c: char| c.is_control() && !matches!(c, '\n' | '\r' | '\t');
+    !text.trim().is_empty() && text.len() <= most && !text.chars().any(odd)
+}
+
 /// Who stands behind a version, on what grounds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Basis {
@@ -134,8 +141,8 @@ impl Basis {
             return Err(InvalidInput::new("sources", "must have at most 16 entries"));
         }
         let reason = self.reason.as_deref();
-        if reason.is_some_and(|text| text.trim().is_empty() || text.len() > MAX_REASON_BYTES) {
-            return Err(InvalidInput::new("reason", "must be 1 to 1024 bytes"));
+        if reason.is_some_and(|text| !is_text(text, MAX_REASON_BYTES)) {
+            return Err(InvalidInput::new("reason", "must be a text of 1 to 1024 bytes"));
         }
         Ok(())
     }
@@ -149,6 +156,8 @@ pub struct Version {
     pub recorded: Span,
     pub verified: bool,
     pub basis: Basis,
+    /// Who ended that it is known, and why.
+    pub closed_by: Option<Basis>,
 }
 
 impl Version {
@@ -162,7 +171,7 @@ impl Version {
 /// Returns an error unless this is a text, number or boolean of moderate size.
 pub fn check_value(value: &Value) -> Result<(), InvalidInput> {
     let fits = match value {
-        Value::String(text) => !text.trim().is_empty() && text.len() <= MAX_VALUE_BYTES,
+        Value::String(text) => is_text(text, MAX_VALUE_BYTES),
         Value::Number(_) | Value::Bool(_) => true,
         Value::Null | Value::Array(_) | Value::Object(_) => false,
     };
@@ -170,6 +179,19 @@ pub fn check_value(value: &Value) -> Result<(), InvalidInput> {
         Ok(())
     } else {
         Err(InvalidInput::new("value", "must be a number, a boolean or a text of 1 to 4096 bytes"))
+    }
+}
+
+/// Writes a whole number in one way, so that 5 and 5.0 are the same value.
+#[must_use]
+pub fn normalize(value: Value) -> Value {
+    let whole = value.as_f64().filter(|number| value.is_f64() && number.fract() == 0.0);
+    // Without an exponent, such a number is its own exact text. Adding zero takes
+    // the sign from a zero.
+    let same = whole.and_then(|number| serde_json::from_str(&format!("{:.0}", number + 0.0)).ok());
+    match same {
+        Some(Value::Number(number)) if number.is_i64() || number.is_u64() => Value::Number(number),
+        _ => value,
     }
 }
 
@@ -224,7 +246,8 @@ pub fn correct(
     }
     if let Some(value) = value {
         let (value, valid, basis) = (value.clone(), *valid, basis.clone());
-        outcome.added.push(Version { value, valid, recorded, verified: true, basis });
+        let version = Version { value, valid, recorded, verified: true, basis, closed_by: None };
+        outcome.added.push(version);
     }
     outcome
 }
