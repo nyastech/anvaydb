@@ -29,6 +29,9 @@ Status: accepted for phase 4.
 - The first write since a start is an exception. It goes to a new log that
   `FORMAT` does not name yet, so it was never confirmed and is always dropped if
   it is not whole.
+- If dropping a write leaves its log empty, `FORMAT` names that log first. A start
+  after another crash then does not take it for a log that lost its writes. All
+  older logs must still be whole.
 - A disk that loses pages it had confirmed is not a power loss, but can look like
   one. Losing one page can cost the last confirmed write. Losing a longer run of
   pages can cost all writes from the first of them on. Only the length of the

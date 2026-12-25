@@ -1,12 +1,15 @@
 //! The change log that search indexes follow.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::panic)]
 
 mod support;
 
-use anvay_core::{CaptureRequest, Content};
-use anvay_storage::{Change, StoreError};
-use support::{NOW, database, login, open, request, tenant_with_access};
+use std::path::Path;
+
+use anvay_core::{Action, CaptureRequest, Content, ScopePath};
+use anvay_storage::{Change, Store, StoreError};
+use support::{NOW, database, grant, login, open, request, tenant_with_access};
 use tempfile::tempdir;
+use uuid::Uuid;
 
 /// The stored form of change 1, after the version of the encoding.
 const OUTDATED: &[u8] = b"\x011";
@@ -107,38 +110,97 @@ fn a_gap_in_the_log_is_an_error_and_not_an_end() {
     assert!(matches!(log, Err(StoreError::Inconsistent(_))), "{log:?}");
 }
 
+/// The answers for positions 0 to 4 in scopes "org:demo/ws:a" to "c".
+fn changed(store: &Store, tenant: Uuid) -> [usize; 3] {
+    ["a", "b", "c"].map(|name| {
+        let scope = ScopePath::parse(&format!("org:demo/ws:{name}")).unwrap();
+        // The number of positions that it changed after, which all come first.
+        let after = |position| store.scope_changed_after(tenant, &scope, position).unwrap();
+        let count = (0..5).take_while(|position| after(*position)).count();
+        assert!((u64::try_from(count).unwrap()..5).all(|position| !after(position)));
+        count
+    })
+}
+
+fn say(store: &Store, name: &str) {
+    let scope = ScopePath::parse(&format!("org:demo/ws:{name}")).unwrap();
+    let request = CaptureRequest { scope, idempotency_key: None, ..request("a") };
+    store.capture(&login(store, "token"), &request, || NOW).unwrap();
+}
+
+/// Damages or removes the location of an event of a closed store, and all markers
+/// too if asked.
+fn damage(dir: &Path, tenant: Uuid, event_id: Uuid, value: Option<&[u8]>, markers: bool) {
+    let db = database(dir);
+    let events = db.cf_handle("events").unwrap();
+    let key = [&[6], tenant.as_bytes().as_slice(), event_id.as_bytes()].concat();
+    assert!(db.get_cf(events, &key).unwrap().is_some());
+    match value {
+        None => db.delete_cf(events, &key).unwrap(),
+        Some(value) => db.put_cf(events, &key, value).unwrap(),
+    }
+    if markers {
+        let start = [&[16], tenant.as_bytes().as_slice()].concat();
+        db.delete_range_cf(events, &start, &[&start[..], &[255]].concat()).unwrap();
+    }
+}
+
 #[test]
-fn a_scope_never_looks_older_because_a_location_is_lost() {
-    // Its marker is right, or outdated as in an old store.
-    for (lost, outdated) in [(None, false), (None, true), (Some(b"x"), false), (Some(b"x"), true)] {
+fn damage_to_one_event_changes_what_is_known_about_no_scope() {
+    // The location of the second or the last event, in a store with or without markers.
+    for (which, value, old) in [
+        (1, Some(&b"x"[..]), true),
+        (1, None, true),
+        (2, Some(b"x"), true),
+        (2, None, true),
+        (2, Some(b"x"), false),
+        (2, None, false),
+    ] {
         let dir = tempdir().unwrap();
         let store = open(dir.path());
         let tenant = tenant_with_access(&store, "token");
-        for key in 0..2 {
-            store.capture(&login(&store, "token"), &numbered(key), || NOW).unwrap();
+        for name in ["b", "c"] {
+            let grant = grant("agent:one", &format!("org:demo/ws:{name}"), Action::Capture);
+            store.put_grant(tenant, &grant).unwrap();
         }
-        let last = store.changes_after(tenant, 1, 1).unwrap()[0].change;
-        let Change::Insert { event_id } = last else { panic!("not an insert") };
+        for name in ["a", "c", "b"] {
+            say(&store, name);
+        }
+        let change = store.changes_after(tenant, which, 1).unwrap()[0].change;
+        let Change::Insert { event_id } = change else { panic!("not an insert") };
         drop(store);
-        let db = database(dir.path());
-        let events = db.cf_handle("events").unwrap();
-        let key = [&[6], tenant.as_bytes().as_slice(), event_id.as_bytes()].concat();
-        assert!(db.get_cf(events, &key).unwrap().is_some());
-        match lost {
-            None => db.delete_cf(events, &key).unwrap(),
-            Some(bytes) => db.put_cf(events, &key, bytes).unwrap(),
-        }
-        if outdated {
-            let marker = [&[16], tenant.as_bytes().as_slice()].concat();
-            let found = db.prefix_iterator_cf(events, &marker).next().unwrap().unwrap().0;
-            assert!(found.starts_with(&marker));
-            db.put_cf(events, found, OUTDATED).unwrap();
-        }
-        drop(db);
-        // The second start must not trust what the first one wrote either.
-        for _ in 0..2 {
-            let changed = open(dir.path()).scope_changed_after(tenant, &request("a").scope, 1);
-            assert!(changed.unwrap(), "{lost:?} {outdated}");
+        damage(dir.path(), tenant, event_id, value, old);
+        let store = open(dir.path());
+        assert_eq!(changed(&store, tenant), [1, 3, 2], "{which} {value:?} {old}");
+        say(&store, "b");
+        drop(store);
+        assert_eq!(changed(&open(dir.path()), tenant), [1, 4, 2], "{which} {value:?} {old}");
+    }
+}
+
+#[test]
+fn a_marker_that_no_event_explains_is_kept() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let tenant = tenant_with_access(&store, "token");
+    for key in 0..2 {
+        store.capture(&login(&store, "token"), &numbered(key), || NOW).unwrap();
+    }
+    drop(store);
+    let db = database(dir.path());
+    let events = db.cf_handle("events").unwrap();
+    // All locations, and the second event itself.
+    for (kind, only) in [(6, None), (5, Some(2_u64.to_be_bytes()))] {
+        let start = [&[kind], tenant.as_bytes().as_slice()].concat();
+        let keys = db.prefix_iterator_cf(events, &start).map(|entry| entry.unwrap().0);
+        let keys: Vec<_> = keys.take_while(|key| key.starts_with(&start)).collect();
+        assert_eq!(keys.len(), 2);
+        for key in keys.iter().filter(|key| only.is_none_or(|end| key.ends_with(&end))) {
+            db.delete_cf(events, key).unwrap();
         }
     }
+    drop(db);
+    let store = open(dir.path());
+    assert!(store.scope_changed_after(tenant, &request("a").scope, 1).unwrap());
+    assert!(!store.scope_changed_after(tenant, &request("a").scope, 2).unwrap());
 }

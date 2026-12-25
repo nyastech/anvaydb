@@ -104,7 +104,12 @@ fn a_repair_that_a_second_power_loss_cuts_short_is_finished_by_the_next_start() 
     let events = |store: &Store| store.record_counts(login(store, "t1").tenant()).unwrap().events;
     let repaired = copy_with(dir.path(), &live, &torn);
     assert_eq!(events(&open(repaired.path())), 20);
-    // FORMAT changes first. The log may have been emptied since, or not.
+    // If FORMAT cannot be changed, the log is not either.
+    let stuck = copy_with(dir.path(), &live, &torn);
+    fs::create_dir(stuck.path().join("FORMAT.tmp")).unwrap();
+    assert!(Store::open(stuck.path(), Options::default()).is_err());
+    assert_eq!(fs::read(newest_log(stuck.path())).unwrap(), torn);
+    // Once it is, the log may have been emptied, or not.
     let format = fs::read(repaired.path().join("FORMAT")).unwrap();
     for log in [&torn[..], &[]] {
         let copy = copy_with(dir.path(), &live, log);

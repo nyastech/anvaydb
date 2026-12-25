@@ -24,6 +24,10 @@ pub struct Format {
     /// The newest write-ahead log that holds an acknowledged write. `RocksDB`
     /// does not notice when the log it was writing to disappears.
     pub newest_log: u64,
+    /// The last log that a repair left empty, so that a start after another crash
+    /// does not take it for one that lost its writes. Older builds do not write it.
+    #[serde(default)]
+    pub emptied_log: u64,
 }
 
 /// A data directory that this process owns until the value is dropped.
@@ -60,6 +64,7 @@ impl DataDir {
                 store_id: Uuid::now_v7(),
                 initialized: false,
                 newest_log: 0,
+                emptied_log: 0,
             };
             write(path, format)?;
             format
@@ -93,12 +98,10 @@ impl DataDir {
         self.update(Format { newest_log: log.number, ..self.format })
     }
 
-    /// Records that this log and newer ones hold no acknowledged write. Call it
-    /// before emptying the log, or a start after another crash would take it for
-    /// one that lost its writes.
-    pub fn forget_log(&mut self, number: u64) -> Result<(), StoreError> {
-        let newest_log = self.format.newest_log.min(number.saturating_sub(1));
-        self.update(Format { newest_log, ..self.format })
+    /// Records that a repair is about to empty this log. `newest_log` stays, since
+    /// no older log may be damaged either.
+    pub fn record_emptied(&mut self, number: u64) -> Result<(), StoreError> {
+        self.update(Format { emptied_log: number, ..self.format })
     }
 
     fn update(&mut self, format: Format) -> Result<(), StoreError> {

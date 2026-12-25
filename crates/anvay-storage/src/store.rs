@@ -111,10 +111,10 @@ fn vector_options() -> rocksdb::Options {
 
 /// Finishes what a power loss interrupted, or refuses a damaged log.
 fn repair_log(directory: &mut DataDir) -> Result<(), StoreError> {
-    let repair = wal::check(&directory.database(), directory.format().newest_log)?;
+    let repair = wal::check(&directory.database(), &directory.format())?;
     let Some(repair) = repair else { return Ok(()) };
     if repair.empties_log() {
-        directory.forget_log(repair.number)?;
+        directory.record_emptied(repair.number)?;
     }
     repair.apply()
 }

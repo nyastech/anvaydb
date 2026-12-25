@@ -276,4 +276,17 @@ fn a_dropped_set_never_becomes_another_one() {
     store.drop_vector_set(&old).unwrap();
     assert_eq!(store.vector_sets().unwrap(), std::slice::from_ref(&new));
     assert_eq!(store.vector_entries(&new, tenant).unwrap(), [(event_id, sequence)]);
+    drop(store);
+    // Nor in a store that has not kept the newest number so far.
+    let (options, path) = (rocksdb::Options::default(), dir.path().join("db"));
+    let families = rocksdb::DB::list_cf(&options, &path).unwrap();
+    let db = rocksdb::DB::open_cf(&options, &path, families).unwrap();
+    db.delete_cf(db.cf_handle("meta").unwrap(), b"newest_vector_set").unwrap();
+    drop(db);
+    let store = with_vectors(dir.path());
+    store.drop_vector_set(&new).unwrap();
+    store.vector_set(&space("3")).unwrap();
+    for gone in [&old, &new] {
+        assert!(store.store_vectors(gone, tenant, sequence, &update()).is_err());
+    }
 }

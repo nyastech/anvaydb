@@ -216,6 +216,9 @@ impl Store {
     pub fn drop_vector_set(&self, set: &VectorSet) -> Result<(), StoreError> {
         let _guard = self.begin()?;
         let mut batch = WriteBatch::default();
+        // Older stores have no such record yet.
+        let newest = self.get::<u32>(META, NEWEST_VECTOR_SET)?.unwrap_or(0).max(set.id);
+        self.put(&mut batch, META, NEWEST_VECTOR_SET, &newest)?;
         self.delete(&mut batch, VECTORS, &set_key(set.id))?;
         for kind in [Kind::Vector, Kind::VectorPlace, Kind::VectorPosition] {
             let start = Key::global(kind).fixed(&set.id.to_be_bytes()).into_bytes();

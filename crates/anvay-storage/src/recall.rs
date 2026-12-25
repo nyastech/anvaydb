@@ -1,6 +1,5 @@
 //! Reads that turn search candidates into results.
 
-use std::collections::HashMap;
 use std::sync::PoisonError;
 
 use anvay_core::{Action, ScopePath, Timestamp};
@@ -10,7 +9,7 @@ use uuid::Uuid;
 use crate::capture::{event_key, location_key};
 use crate::changes::LoggedChange;
 use crate::keys::{EVENTS, Key, Kind};
-use crate::records::{Change, Event, EventLocation, decode};
+use crate::records::{Change, Event, EventLocation};
 use crate::{Identity, Store, StoreError};
 
 /// One damaged event must not hide the others.
@@ -127,51 +126,45 @@ impl Store {
     }
 
     fn is_marked(&self, tenant: Uuid) -> Result<bool, StoreError> {
-        let Some(location) = self.newest_location(tenant)? else { return Ok(true) };
+        let newest = self.newest_change(tenant)?;
+        let last = self.changes_after(tenant, newest.saturating_sub(1), 1)?;
+        // Only builds that keep the newest changes know facts or remove events.
+        let Some(LoggedChange {
+            change: Change::Insert { event_id } | Change::Replace { event_id },
+            ..
+        }) = last.first()
+        else {
+            return Ok(true);
+        };
+        let Some(location) = self.location(tenant, *event_id)? else { return Ok(false) };
         let marked = self.get::<u64>(EVENTS, &newest_key(tenant, &location.scope))?;
         Ok(marked.is_some_and(|marked| marked >= location.sequence))
     }
 
-    /// Where the event of the tenant's last change is, if older builds could have made
-    /// that change. Only builds that keep the newest changes know facts or remove
-    /// events.
-    fn newest_location(&self, tenant: Uuid) -> Result<Option<EventLocation>, StoreError> {
-        let newest = self.newest_change(tenant)?;
-        let last = self.changes_after(tenant, newest.saturating_sub(1), 1)?;
-        let Some(LoggedChange { change, .. }) = last.first() else { return Ok(None) };
-        match change {
-            Change::Insert { event_id } | Change::Replace { event_id } => {
-                self.location(tenant, *event_id)?.ok_or(StoreError::Corrupt).map(Some)
-            }
-            _ => Ok(None),
-        }
-    }
-
+    /// Takes them from the keys of the events, which hold all that is needed even if
+    /// other records are damaged.
     fn mark_scopes_of(&self, tenant: Uuid) -> Result<(), StoreError> {
-        // If it is lost, the scope that changed last is unknown.
-        self.newest_location(tenant)?;
-        let mut newest: HashMap<ScopePath, u64> = HashMap::new();
-        let prefix = Key::tenant(Kind::EventById, tenant).into_bytes();
-        let mode = IteratorMode::From(&prefix, Direction::Forward);
-        for entry in self.db.iterator_cf(self.family(EVENTS)?, mode) {
-            let (key, location) = entry?;
-            if !key.starts_with(&prefix) {
-                break;
-            }
-            // Without this one, its scope would look older than it is.
-            let EventLocation { scope, sequence } = decode(&location)?;
-            let newest = newest.entry(scope).or_default();
-            *newest = sequence.max(*newest);
-        }
         let _guard = self.begin()?;
         let mut batch = WriteBatch::default();
-        for (scope, sequence) in newest {
-            // A later one may stand for an event whose location is lost.
+        let prefix = Key::tenant(Kind::Event, tenant).into_bytes();
+        // The highest key of each scope, from the last scope to the first.
+        let mut before = Key::tenant(Kind::Event, tenant).fixed(&[u8::MAX; 4]).into_bytes();
+        loop {
+            let mode = IteratorMode::From(&before, Direction::Reverse);
+            let next = self.db.iterator_cf(self.family(EVENTS)?, mode).next().transpose()?;
+            let Some((key, _)) = next.filter(|(key, _)| key.starts_with(&prefix)) else { break };
+            let (start, sequence) = key.split_last_chunk().ok_or(StoreError::Corrupt)?;
+            let scope = start.get(prefix.len() + 4..).ok_or(StoreError::Corrupt)?;
+            let scope = std::str::from_utf8(scope).map_err(|_| StoreError::Corrupt)?;
+            let scope = ScopePath::parse(scope).map_err(|_| StoreError::Corrupt)?;
+            // A later one may stand for an event that is lost.
             let marked = match self.get(EVENTS, &newest_key(tenant, &scope)) {
                 Err(error) if error.is_damage() => None,
                 marked => marked?,
             };
-            self.mark_scope(&mut batch, tenant, &scope, sequence.max(marked.unwrap_or(0)))?;
+            let newest = u64::from_be_bytes(*sequence).max(marked.unwrap_or(0));
+            self.mark_scope(&mut batch, tenant, &scope, newest)?;
+            before = start.to_vec();
         }
         self.commit(batch)
     }
