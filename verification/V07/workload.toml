@@ -1,0 +1,44 @@
+seed = 20261226
+# Compared with the oracle.
+changes = 10000
+runs = 5
+claims = 100000
+scopes = 100
+most_versions = 100
+corrections_per_second = 5
+questions_per_second = 20
+clients = 16
+minimum_questions = 10000
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "oracle_changes"
+min = 10000
+
+[[gate]]
+metric = "oracle_mismatches"
+max = 0
+
+[[gate]]
+metric = "fact_runs"
+min = 5
+
+[[gate]]
+metric = "questions"
+min = 10000
+
+[[gate]]
+metric = "correction_p95_ms"
+max = 20
+
+[[gate]]
+metric = "question_p95_ms"
+max = 100
+
+[[gate]]
+metric = "fact_errors"
+max = 0
+
+[[gate]]
+metric = "unauthorized_results"
+max = 0
