@@ -54,10 +54,14 @@ min = 2000
 
 [[gate]]
 metric = "repeated_rejection_change_upper"
+# A change can be negative, and better the lower it is.
+min = -1
 max = 0
 
 [[gate]]
 metric = "wrongly_avoided_change_upper"
+# A change can be negative, and better the lower it is.
+min = -1
 max = 0.01
 
 [[gate]]
