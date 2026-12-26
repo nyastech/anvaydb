@@ -1,6 +1,7 @@
 //! Suggesting how a review in plain words could be captured as a structured one.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use anvay_core::{Decision, Modality};
 use anvay_embedding::{Suggestion, Suggestions};
@@ -11,6 +12,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
+use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -24,6 +26,9 @@ use crate::replies::Replies;
 /// Calls to the model at once, and those of one caller. They can take long and cost money.
 const MAX_CALLS: usize = 8;
 const MAX_CALLS_OF_CALLER: usize = 2;
+/// For all that comes before the model. With the 50 seconds that the model may have at most, it
+/// must end before the request does.
+const PATIENCE: Duration = Duration::from_secs(5);
 /// The most that a reply needs besides the name of the model: 8 times a subject and 8 names
 /// with their values of 256 bytes, which may double when written as JSON, and a quote of
 /// 1,024, which may take six times as much.
@@ -99,14 +104,17 @@ pub async fn suggest(
 ) -> Result<impl IntoResponse, ApiError> {
     let suggester = state.suggester.as_ref().ok_or_else(ApiError::suggestions_off)?;
     let id = event_id(path)?;
-    skip_body(request).await?;
     let most = MAX_REPLY + 6 * suggester.model().len();
+    let until = Instant::now() + PATIENCE;
+    timeout_at(until, skip_body(request)).await.map_err(|_| ApiError::body_timeout())??;
     // Before the event is read, so that waiting requests hold no text, and before the model
-    // is paid. At once, since the two waits and the model must end before the request does.
-    let (_place, reserved) = tokio::try_join!(
-        state.suggestions.reserve(&identity, 1),
-        state.replies.reserve(&identity, most)
-    )?;
+    // is paid. The place comes first, so that they hold no memory for replies either.
+    let (_place, reserved) = timeout_at(until, async {
+        let place = state.suggestions.reserve(&identity, 1).await?;
+        Ok::<_, ApiError>((place, state.replies.reserve(&identity, most).await?))
+    })
+    .await
+    .map_err(|_| ApiError::busy())??;
     let caller = identity.clone();
     let sent = state.storage(move |store| text(store, &caller, id)).await??;
     let answer = suggester.suggest(&sent).await.map_err(|error| {
