@@ -6,7 +6,7 @@ use anvay_core::{ScopePath, Timestamp, Version};
 use rocksdb::{Direction, IteratorMode, Snapshot, WriteBatch};
 use uuid::Uuid;
 
-use super::purge::{dependent_keys, dependents};
+use super::purge::{dependent_keys, dependents, unknown_sources};
 use super::{Head, Place, Receipt, Recorded, Space, place_key};
 use crate::keys::{DEPENDENTS_LISTED, KNOWLEDGE, Key, Kind, META};
 use crate::records::decode;
@@ -72,11 +72,14 @@ impl Store {
             if !key.starts_with(&prefix) {
                 break;
             }
-            let (tenant, _, rest) = parts(&key).ok_or(StoreError::Corrupt)?;
+            let (tenant, scope, rest) = parts(&key).ok_or(StoreError::Corrupt)?;
             let claim_id = Uuid::from_bytes(*rest.first_chunk().ok_or(StoreError::Corrupt)?);
             let Ok(Version { basis, closed_by, .. }) = decode(&value) else {
-                // No answer can show it either.
+                // It may rest on any event of its scope. No answer can show it either.
                 tracing::error!(%claim_id, "a version is damaged, so its sources are unknown");
+                let scope = std::str::from_utf8(scope).map_err(|_| StoreError::Corrupt)?;
+                let key = unknown_sources(tenant, scope).into_bytes();
+                self.put(&mut batch, KNOWLEDGE, &key, &true)?;
                 continue;
             };
             for source in basis.sources.iter().chain(closed_by.iter().flat_map(|by| &by.sources)) {

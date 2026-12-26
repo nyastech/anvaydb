@@ -81,6 +81,10 @@ pub(super) fn dependent_keys(tenant: Uuid, event_id: Uuid) -> Key {
     Key::tenant(Kind::DependentKey, tenant).fixed(event_id.as_bytes())
 }
 
+pub(super) fn unknown_sources(tenant: Uuid, scope: &str) -> Key {
+    Key::tenant(Kind::UnknownSources, tenant).text(scope)
+}
+
 pub(super) fn last_revision_key(tenant: Uuid, claim_id: Uuid) -> Vec<u8> {
     Key::tenant(Kind::LastRevision, tenant).fixed(claim_id.as_bytes()).into_bytes()
 }
@@ -102,9 +106,13 @@ impl Store {
         Ok(())
     }
 
-    /// Fails while it is not known what rests on the events.
-    pub(crate) fn require_dependents(&self) -> Result<(), StoreError> {
-        if self.unlisted.load(Ordering::Relaxed) {
+    /// Fails while it is not known what rests on the events of the scope.
+    pub(crate) fn require_dependents(
+        &self, tenant: Uuid, scope: &ScopePath,
+    ) -> Result<(), StoreError> {
+        let unknown = unknown_sources(tenant, scope.as_str()).into_bytes();
+        if self.get::<bool>(KNOWLEDGE, &unknown)?.is_some() || self.unlisted.load(Ordering::Relaxed)
+        {
             return Err(StoreError::Inconsistent("the facts that rest on events are not listed"));
         }
         Ok(())

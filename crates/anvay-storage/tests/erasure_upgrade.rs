@@ -144,3 +144,22 @@ fn v10a_18_19_a_damaged_claim_does_not_hide_the_sources_of_its_old_keys() {
     let retry = store.change_fact(&caller, &recorded, || at(40));
     assert!(matches!(retry, Err(StoreError::Erased)), "{retry:?}");
 }
+
+#[test]
+fn v10a_18_19_no_erasure_completes_beside_an_old_fact_whose_sources_are_unknown() {
+    const KNOWN: u8 = 19;
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = eraser(&store, "t");
+    let source = capture(&store, &caller, "one");
+    send(&store, &caller, &from(source, record(json!(5), ALWAYS)), 10);
+    drop(store);
+    make_old(dir.path(), Some(KNOWN));
+    // It is remembered, not only noticed at the first start.
+    drop(open(dir.path()));
+    let store = open(dir.path());
+    let id = *erase(&store, &caller, &[source]).erasures.first().unwrap();
+    assert!(store.purge_step(caller.tenant(), id).is_err());
+    let state = store.erasure(&caller, id, || NOW).unwrap().unwrap().state;
+    assert!(matches!(state, ErasureState::Hidden { .. }));
+}

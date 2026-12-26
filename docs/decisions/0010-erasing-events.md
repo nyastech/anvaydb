@@ -72,7 +72,9 @@ names the erasures that already cover its events.
 
 ## Stores of an earlier version
 At the first start, the facts and keys that rest on each event are listed once. Such a
-store may not say which sets of vectors were dropped, so the first erasure rewrites all
+store can have a damaged fact whose sources cannot be read. No erasure in its scope then
+completes, though its events are hidden at once. The log and the metrics show it. Such a
+store may also not say which sets of vectors were dropped, so the first erasure rewrites all
 files with vectors.
 
 ## Limits

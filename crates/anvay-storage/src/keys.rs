@@ -70,6 +70,8 @@ pub enum Kind {
     DependentKey = 30,
     /// The last revision of a claim of which nothing is left.
     LastRevision = 31,
+    /// Set for a scope with a version whose sources could not be read when they were listed.
+    UnknownSources = 32,
 }
 
 #[derive(Clone)]

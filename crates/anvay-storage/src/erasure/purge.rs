@@ -44,7 +44,7 @@ impl Store {
         let missing = StoreError::Inconsistent("an erasure is missing");
         let mut erasure: Erasure = self.get(ERASURES, &erasure_key(tenant, id))?.ok_or(missing)?;
         let ErasureState::Hidden { purged_to } = erasure.state else { return Ok(false) };
-        self.require_dependents()?;
+        self.require_dependents(tenant, &erasure.scope)?;
         let left = usize::try_from(erasure.last_change - purged_to).unwrap_or(usize::MAX);
         let mut hidden = Vec::new();
         // Nothing here can change any more, so it needs no lock.
