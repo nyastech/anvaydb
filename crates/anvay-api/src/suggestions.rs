@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use anvay_core::{Action, Decision, Modality};
+use anvay_core::{Decision, Modality};
 use anvay_embedding::{Suggestion, Suggestions};
 use anvay_storage::{Identity, Store, StoreError};
 use anvay_worker::now;
@@ -66,10 +66,9 @@ struct Words {
 fn text(
     store: &Store, identity: &Identity, event_id: Uuid,
 ) -> Result<Result<String, ApiError>, StoreError> {
-    let Some(event) = store.event_text(identity, event_id, now)? else {
+    let Some(event) = store.event_text_to_capture(identity, event_id, now)? else {
         return Ok(Err(ApiError::not_found()));
     };
-    store.check_access(identity, &event.request.scope, Action::Capture, now)?;
     if event.request.modality != Modality::Feedback {
         return Ok(Err(ApiError::nothing_to_suggest()));
     }
