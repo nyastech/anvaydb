@@ -105,6 +105,7 @@ struct Completion {
 #[derive(Deserialize)]
 struct Choice {
     message: Reply,
+    finish_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -228,7 +229,9 @@ impl Suggester {
         let completion: Completion = serde_json::from_slice(&answer)
             .map_err(|_| ProviderError::Unusable("it does not have the expected form"))?;
         let choice = completion.choices.into_iter().next().ok_or(NOT_A_LIST)?;
-        if choice.message.refusal.is_some_and(|refusal| !refusal.is_empty()) {
+        let filtered = choice.finish_reason.as_deref() == Some("content_filter");
+        // What is there all the same may be only a part.
+        if filtered || choice.message.refusal.is_some_and(|refusal| !refusal.is_empty()) {
             return Err(ProviderError::Unusable("the model refused"));
         }
         choice.message.content.ok_or(NOT_A_LIST)

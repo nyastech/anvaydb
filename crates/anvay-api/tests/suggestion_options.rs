@@ -58,7 +58,9 @@ fn logged(command: &mut Command, dir: &std::path::Path) -> std::path::PathBuf {
     path
 }
 
-fn failures(said: &str, elsewhere: &str) -> [Behaviour; 9] {
+fn failures(said: &str, elsewhere: &str) -> [Behaviour; 10] {
+    let good = json!({ "content": list(&[proposal()]) });
+    let filtered = json!({ "choices": [{ "message": good, "finish_reason": "content_filter" }] });
     let refused = json!({ "content": list(&[proposal()]), "refusal": said });
     [
         Behaviour::Answer(500, said.to_owned()),
@@ -67,6 +69,7 @@ fn failures(said: &str, elsewhere: &str) -> [Behaviour; 9] {
         Behaviour::Answer(200, said.to_owned()),
         Behaviour::Say(said.to_owned()),
         Behaviour::Answer(200, json!({ "choices": [{ "message": refused }] }).to_string()),
+        Behaviour::Answer(200, filtered.to_string()),
         Behaviour::Answer(200, "x".repeat(10_000_000)),
         Behaviour::Redirect(elsewhere.to_owned()),
         Behaviour::Wait(list(&[proposal()])),
