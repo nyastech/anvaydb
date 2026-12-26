@@ -71,6 +71,8 @@ restored store serves nothing until it has all of them.
 - S3 keeps the parts of an unfinished upload, which no list shows. The server gives such an upload up
   when a copy fails, but cannot if it is killed. **A bucket needs a lifecycle rule that aborts
   incomplete multipart uploads,** or what was erased can stay there.
+- One that cannot be used, such as a damaged one, does not count among those that are kept. It is deleted
+  once it is older than all of them.
 - If the keys may not delete, new checkpoints are still made, with an error for each old one that stays.
 - No erasure completes on the server while a checkpoint is being copied, since the
   staged files can still have the data.

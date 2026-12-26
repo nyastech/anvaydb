@@ -30,6 +30,8 @@ pub enum StoreError {
     Locked,
     #[error("the data directory is not completely restored; run the restore again")]
     Isolated,
+    #[error("another checkpoint of this store is still in use")]
+    Staged,
     #[error("data directory is inconsistent: {0}")]
     Inconsistent(&'static str),
     #[error("writes are disabled after a storage failure; restart to recover")]

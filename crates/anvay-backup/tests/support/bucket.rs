@@ -107,7 +107,7 @@ async fn answer(
             objects.stored.remove(&place);
             StatusCode::NO_CONTENT.into_response()
         }
-        _ if place.1.is_empty() => list(&objects, &place.0, query.get("prefix")),
+        _ if place.1.is_empty() => list(&objects, &place.0, &query),
         _ => objects.stored.get(&place).map_or_else(
             || StatusCode::NOT_FOUND.into_response(),
             |bytes| {
@@ -166,10 +166,14 @@ fn part(
     .into_response()
 }
 
-fn list(objects: &Objects, bucket: &str, prefix: Option<&String>) -> Response {
+fn list(objects: &Objects, bucket: &str, query: &HashMap<String, String>) -> Response {
+    let (prefix, after) = (query.get("prefix"), query.get("start-after"));
+    let fits = |key: &String| {
+        prefix.is_none_or(|prefix| key.starts_with(prefix)) && after.is_none_or(|after| key > after)
+    };
     let mut text = "<ListBucketResult><IsTruncated>false</IsTruncated>".to_owned();
     for ((within, key), bytes) in &objects.stored {
-        if within == bucket && prefix.is_none_or(|prefix| key.starts_with(prefix)) {
+        if within == bucket && fits(key) {
             let size = bytes.len();
             write!(
                 text,

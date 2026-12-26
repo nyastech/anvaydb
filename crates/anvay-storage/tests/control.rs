@@ -199,3 +199,14 @@ fn v10b_14_a_second_restore_cannot_touch_the_files_of_the_first() {
     assert!(matches!(begin(), Err(StoreError::Inconsistent(_))));
     Store::open(to.path(), Options::default()).unwrap();
 }
+
+#[test]
+fn v10b_19_a_second_checkpoint_waits_for_the_first() {
+    let from = tempfile::tempdir().unwrap();
+    let shop = Shop::new(from.path());
+    let first = shop.store.checkpoint().unwrap();
+    assert!(matches!(shop.store.checkpoint(), Err(StoreError::Staged)));
+    assert!(first.files().unwrap().iter().all(|(_, file)| file.exists()));
+    drop(first);
+    drop(shop.store.checkpoint().unwrap());
+}

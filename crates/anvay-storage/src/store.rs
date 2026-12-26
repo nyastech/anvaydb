@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -80,6 +80,8 @@ pub struct Store {
     pub(crate) files: Mutex<Files>,
     /// Held while this process may make `RocksDB` start new logs.
     pub(crate) moving: Mutex<()>,
+    /// Whether there is a checkpoint, which uses the only folder for one.
+    pub(crate) staged: Arc<AtomicBool>,
     data_dir: PathBuf,
     id: Uuid,
     coordinator: Mutex<()>,
@@ -232,6 +234,7 @@ impl Store {
             db,
             files: Mutex::new(Files { directory, log }),
             moving: Mutex::new(()),
+            staged: Arc::default(),
             data_dir: data_dir.to_owned(),
             id: format.store_id,
             coordinator: Mutex::new(()),

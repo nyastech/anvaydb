@@ -4,7 +4,8 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::PoisonError;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 
 use crate::format::{create_private, sync, write};
 use crate::{ControlHead, Store, StoreError};
@@ -28,8 +29,28 @@ pub fn clear_staging(data_dir: &Path) -> Result<(), StoreError> {
 #[derive(Debug)]
 pub struct Checkpoint {
     data_dir: PathBuf,
+    _place: Place,
     /// The end of the ledger in it.
     pub head: ControlHead,
+}
+
+/// The folder for the files, for one checkpoint. It is free again once they are removed.
+#[derive(Debug)]
+struct Place(Arc<AtomicBool>);
+
+impl Place {
+    fn take(staged: &Arc<AtomicBool>) -> Result<Self, StoreError> {
+        if staged.swap(true, Ordering::AcqRel) {
+            return Err(StoreError::Staged);
+        }
+        Ok(Self(Arc::clone(staged)))
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 impl Checkpoint {
@@ -60,12 +81,13 @@ impl Drop for Checkpoint {
 }
 
 impl Store {
-    /// Copies the database as it is now. There is only one copy at a time: it replaces one
-    /// that could not be removed.
+    /// Copies the database as it is now. There is only one copy at a time. It replaces what is
+    /// left of one that could not be removed.
     ///
     /// # Errors
-    /// Fails if the files cannot be made, or a write is not durable.
+    /// Fails with [`StoreError::Staged`] while there is another one, and if the files cannot be made, or a write is not durable.
     pub fn checkpoint(&self) -> Result<Checkpoint, StoreError> {
+        let place = Place::take(&self.staged)?;
         self.while_log_moves(|| {
             let data_dir = self.data_dir();
             clear_staging(data_dir)?;
@@ -74,8 +96,11 @@ impl Store {
             let staging = data_dir.join(STAGING);
             create_private(&staging)?;
             // From here on, dropping it removes the files.
-            let mut checkpoint =
-                Checkpoint { data_dir: data_dir.to_owned(), head: self.control_head()? };
+            let mut checkpoint = Checkpoint {
+                data_dir: data_dir.to_owned(),
+                _place: place,
+                head: self.control_head()?,
+            };
             let _guard = self.begin()?;
             // The newest log then has a write in it, as each start expects.
             self.commit(self.probe()?)?;

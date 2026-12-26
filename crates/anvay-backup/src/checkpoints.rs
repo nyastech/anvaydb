@@ -7,6 +7,7 @@ use std::sync::Arc;
 use anvay_core::Timestamp;
 use anvay_storage::{Checkpoint, ControlHead, Store, StoreError};
 use serde::{Deserialize, Serialize};
+use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use crate::place::{Place, Sum, Summing};
@@ -175,7 +176,7 @@ pub async fn back_up(
     // First, so that no copy is made in vain, and not without room that others can give up.
     ledger.cover(store.control_head()?.sequence).await?;
     // The keys may not allow it, which must not end all checkpoints.
-    if let Err(error) = prune(place, store.store_id(), keep, id).await {
+    if let Err(error) = prune(places, store.store_id(), keep, id).await {
         tracing::warn!(%error, "older checkpoints could not be deleted");
     }
     let source = Arc::clone(store);
@@ -185,10 +186,11 @@ pub async fn back_up(
         Ok((checkpoint, files))
     })
     .await?;
+    let (head, staged) = (checkpoint.head, Staged(Some(checkpoint)));
     let copied = async {
-        let head = checkpoint.head;
-        let files = copy(place, &folder(store.store_id(), id), files).await?;
-        remove(checkpoint).await?;
+        let files = copy(place, &folder(store.store_id(), id), files).await;
+        staged.remove().await?;
+        let files = files?;
         ledger.cover(head.sequence).await?;
         complete_with(places, store.store_id(), id, made_at, head, files).await
     };
@@ -202,7 +204,7 @@ pub async fn back_up(
             return Err(error);
         }
     };
-    prune(place, store.store_id(), keep, id).await?;
+    prune(places, store.store_id(), keep, id).await?;
     Ok(kept)
 }
 
@@ -255,27 +257,55 @@ async fn copy(
     Ok(copied)
 }
 
-/// Removes its files here, where that holds up nothing else.
-async fn remove(checkpoint: Checkpoint) -> Result<(), BackupError> {
-    blocking(move || {
-        drop(checkpoint);
-        Ok(())
-    })
-    .await
+/// The files of a checkpoint here. Removing them can take long, so it holds up nothing else.
+struct Staged(Option<Checkpoint>);
+
+impl Staged {
+    async fn remove(mut self) -> Result<(), BackupError> {
+        let checkpoint = self.0.take();
+        blocking(move || {
+            drop(checkpoint);
+            Ok(())
+        })
+        .await
+    }
+}
+
+impl Drop for Staged {
+    /// For a copy that is cut off, as when the server stops.
+    fn drop(&mut self) {
+        if let (Some(checkpoint), Ok(runtime)) = (self.0.take(), Handle::try_current()) {
+            runtime.spawn_blocking(move || drop(checkpoint));
+        }
+    }
 }
 
 /// Deletes all but the newest checkpoints, and what is left of those that were not
-/// completed before `newest`.
+/// completed before `newest`. One that cannot be used takes the place of no other. It goes
+/// once it is older than all that are kept.
 async fn prune(
-    place: &Place, store_id: Uuid, keep: usize, newest: Uuid,
+    places: &Places, store_id: Uuid, keep: usize, newest: Uuid,
 ) -> Result<(), BackupError> {
+    let place = backup(places)?;
     let complete = complete(place, store_id).await?;
-    let kept: BTreeSet<_> = complete.into_iter().rev().take(keep.max(1)).collect();
+    let mut kept = BTreeSet::new();
+    for id in complete.iter().rev() {
+        match Manifest::read(places, store_id, *id).await {
+            Ok(_) => kept.insert(*id),
+            Err(BackupError::Unexpected { .. }) => continue,
+            Err(error) => return Err(error),
+        };
+        if kept.len() == keep.max(1) {
+            break;
+        }
+    }
+    let oldest = kept.first().filter(|_| kept.len() == keep.max(1));
+    let goes = |id: &Uuid| !complete.contains(id) || oldest.is_some_and(|oldest| id < oldest);
     // Also those of which only an interrupted copy is left, which no list has.
     let names = place.names(&store_id.to_string()).await?;
     let ids: BTreeSet<Uuid> = names.iter().filter_map(|name| name.parse().ok()).collect();
     let mut done = Ok(());
-    for id in ids.iter().filter(|id| **id < newest && !kept.contains(id)) {
+    for id in ids.iter().filter(|id| **id < newest && goes(id)) {
         // One that stays must not keep the others, which can have what was erased.
         if let Err(error) = delete(place, store_id, *id).await {
             done = Err(error);

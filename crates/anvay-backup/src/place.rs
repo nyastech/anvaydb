@@ -294,9 +294,14 @@ impl Place {
 
     /// Every key under this one, or all, in order.
     pub async fn list(&self, under: &str) -> Result<Vec<String>, BackupError> {
+        self.list_after(under, under).await
+    }
+
+    /// Every key under this one that comes after another, in order.
+    pub async fn list_after(&self, under: &str, key: &str) -> Result<Vec<String>, BackupError> {
         let (store, prefix) = self.open(None).await?;
-        let under = Self::at(&prefix, under);
-        let found = store.list(Some(&under)).map_ok(|object| {
+        let (under, after) = (Self::at(&prefix, under), Self::at(&prefix, key));
+        let found = store.list_with_offset(Some(&under), &after).map_ok(|object| {
             let parts = object.location.parts().skip(prefix.parts().count());
             parts.collect::<Path>().to_string()
         });

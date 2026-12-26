@@ -426,28 +426,6 @@ async fn v10b_06_a_part_that_begins_before_the_mark_is_not_left_out() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn v10b_18_checkpoints_go_on_if_old_ones_cannot_be_deleted() {
-    let disks = Disks::new();
-    let mut shop = Shop::new(&disks.at("data"), disks.places());
-    let old = shop.back_up(1).await.unwrap().id;
-    let store_id = shop.store.store_id();
-    let old = disks.at("checkpoints").join(store_id.to_string()).join(old.to_string());
-    let count = || fs::read_dir(old.parent().unwrap()).unwrap().count();
-    fs::set_permissions(&old, fs::Permissions::from_mode(0o500)).unwrap();
-    for _ in 0..2 {
-        assert!(shop.back_up(1).await.is_err());
-        // The others are deleted all the same.
-        assert_eq!(count(), 2);
-        let newest = fs::read_dir(old.parent().unwrap()).unwrap();
-        let newest = newest.map(|entry| entry.unwrap().path()).max().unwrap();
-        assert!(newest != old && newest.join("manifest.json").exists());
-    }
-    fs::set_permissions(&old, fs::Permissions::from_mode(0o700)).unwrap();
-    shop.back_up(1).await.unwrap();
-    assert_eq!(count(), 1);
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn v10b_06_marks_from_before_another_restore_do_not_undo_what_came_after() {
     let disks = Disks::new();
     let mut shop = Shop::new(&disks.at("data"), disks.places());

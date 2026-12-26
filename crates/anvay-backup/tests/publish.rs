@@ -319,3 +319,26 @@ async fn v10b_19_work_goes_on_while_checkpoints_are_made() {
         assert_eq!(*found, at % 3 != 0, "{at} of {end}, {done:?}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_08_the_newest_of_many_marks_is_found_also_with_a_gap() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.publisher.publish().await.unwrap();
+    // Each has to be found, or the next one would have a number that is taken.
+    for many in disks.marks().len()..11 {
+        shop.put(Action::Promote, many % 2 == 0);
+        Publisher::new(Arc::clone(&shop.store), disks.places()).publish().await.unwrap();
+        assert_eq!(disks.marks().len(), many + 1);
+    }
+    shop.put(Action::Promote, true);
+    let marks = disks.marks();
+    // One of those that the search looks at.
+    fs::remove_file(&marks[6]).unwrap();
+    let mut again = Publisher::new(Arc::clone(&shop.store), disks.places());
+    again.publish().await.unwrap();
+    assert_eq!(
+        disks.marks().last().unwrap(),
+        &marks[10].with_file_name(format!("{:020}.json", 12))
+    );
+}

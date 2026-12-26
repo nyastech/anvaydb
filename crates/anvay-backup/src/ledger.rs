@@ -37,12 +37,31 @@ impl Mark {
 
     /// The newest mark, if there is any.
     pub async fn newest(place: &Place, store_id: Uuid) -> Result<Option<Self>, BackupError> {
-        let keys = place.list(&store_id.to_string()).await?;
+        // There can be a very long list of them, so the first tries only find where to begin.
+        // They have no gaps, but if there is one, the list still has all after it.
+        let there = async |number| {
+            place.read(&mark_key(store_id, number)).await.map(|found| found.is_some())
+        };
+        let (mut known, mut step) = (0, 1);
+        while there(known + step).await? {
+            known += step;
+            step *= 2;
+        }
+        while step > 1 {
+            step /= 2;
+            if there(known + step).await? {
+                known += step;
+            }
+        }
+        let keys = place.list_after(&store_id.to_string(), &mark_key(store_id, known)).await?;
         let number = |key: &String| {
             let name = key.rsplit('/').next()?.strip_suffix(".json")?;
             name.parse::<u64>().ok().filter(|number| *key == mark_key(store_id, *number))
         };
-        let Some(newest) = keys.iter().filter_map(number).max() else { return Ok(None) };
+        let newest = keys.iter().filter_map(number).max().unwrap_or(known);
+        if newest == 0 {
+            return Ok(None);
+        }
         let read = Self::read(place, store_id, newest).await?;
         read.map(Some).ok_or_else(|| place.unexpected("the newest mark is gone again"))
     }
