@@ -10,6 +10,7 @@ mod readable;
 mod review;
 mod scope;
 mod timestamp;
+mod unique;
 
 pub use access::{Action, Denied, Grant, authorize};
 pub use capture::{CaptureRequest, Content, Fingerprint, Modality, not_null};
@@ -22,3 +23,4 @@ pub use job::{JobError, JobPolicy};
 pub use review::{Decision, Review, Topic, score};
 pub use scope::{Principal, ScopePath};
 pub use timestamp::Timestamp;
+pub use unique::UniqueMap;

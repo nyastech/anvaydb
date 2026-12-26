@@ -20,7 +20,6 @@ mod recall;
 mod replies;
 mod serve;
 mod suggestions;
-mod unique;
 
 use std::sync::Arc;
 

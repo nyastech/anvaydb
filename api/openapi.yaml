@@ -392,6 +392,8 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+        "408": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
         "409":
           description: NOTHING_TO_SUGGEST. Only feedback with text content is sent.
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }

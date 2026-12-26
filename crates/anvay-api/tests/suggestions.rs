@@ -16,7 +16,8 @@ use model::{Behaviour, Model, NAME, list, proposal};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
 use support::{ACTOR, Running, SCOPE, TOKEN, assert_error, body, capture, event_id, lookup};
-use tokio::net::TcpListener;
+use tokio::io::AsyncWriteExt;
+use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 
 const REVIEW: &str =
@@ -304,6 +305,34 @@ async fn v08b_09_calls_that_hang_take_places_only_from_other_suggestions() {
     for call in waiting {
         assert_eq!(call.await.unwrap().status(), 200);
     }
+    setup.running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v08b_09_a_caller_that_sent_a_late_body_frees_its_place_too() {
+    let setup = start(tempfile::tempdir().unwrap()).await;
+    let id = setup.add(REVIEW).await;
+    setup.model.set(Behaviour::Wait(list(&[proposal()])));
+    let address = setup.base.strip_prefix("http://").unwrap();
+    for calls in 1..=2 {
+        let mut client = TcpStream::connect(address).await.unwrap();
+        let head = format!(
+            "POST /v1/events/{id}/suggest-reviews HTTP/1.1\r\nHost: a\r\n\
+             Authorization: Bearer {TOKEN}\r\nContent-Length: 2\r\n\r\n"
+        );
+        client.write_all(head.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        client.write_all(b"{}").await.unwrap();
+        setup.model.wait_for(calls).await;
+    }
+    setup.model.set(Behaviour::Say(list(&[proposal()])));
+    assert_eq!(suggest(&setup.base, TOKEN, &id).await.status(), 200);
+    let long = reqwest::Client::new()
+        .post(format!("{}/v1/events/{id}/suggest-reviews", setup.base))
+        .bearer_auth(TOKEN)
+        .body("x".repeat(2_000));
+    assert_error(long.send().await.unwrap(), 413, "PAYLOAD_TOO_LARGE").await;
+    assert_eq!(setup.model.calls(), 3);
     setup.running.stop().await;
 }
 

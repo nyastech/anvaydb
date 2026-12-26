@@ -73,13 +73,9 @@ impl EmbeddingOptions {
         let space = VectorSpace { model, version: self.version, dimension };
         let key = key(KEY)?;
         let minimum_similarity = self.minimum_similarity;
-        Ok(Some(Provider::new(Settings {
-            url,
-            key,
-            space,
-            minimum_similarity,
-            timeout: TIMEOUT,
-            retry: RETRY,
-        })?))
+        let settings =
+            Settings { url, key, space, minimum_similarity, timeout: TIMEOUT, retry: RETRY };
+        let provider = Provider::new(settings).map_err(|error| format!("embeddings: {error}"))?;
+        Ok(Some(provider))
     }
 }

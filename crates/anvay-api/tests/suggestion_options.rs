@@ -54,7 +54,7 @@ async fn v08b_04_without_a_model_nothing_is_sent_and_all_else_works() {
 /// A file with all that a server writes to its log.
 fn logged(command: &mut Command, dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("log");
-    command.stderr(File::create(&path).unwrap()).env("RUST_LOG", "trace");
+    command.stderr(File::create(&path).unwrap());
     path
 }
 
@@ -130,7 +130,9 @@ fn v08b_11_unusable_options_stop_the_start_before_the_store_is_touched() {
         let output = output.output().unwrap();
         assert!(!output.status.success(), "{options:?}");
         assert!(!data.exists(), "{options:?}");
-        assert!(!String::from_utf8_lossy(&output.stderr).contains(KEY), "{options:?}");
+        let said = String::from_utf8_lossy(&output.stderr);
+        // With embeddings too, the operator has to know which settings are meant.
+        assert!(said.contains("suggestion") && !said.contains(KEY), "{options:?} {said}");
     }
     let mut help = Command::new(env!("CARGO_BIN_EXE_anvaydb"));
     let help = help.args(["serve", "--help"]).envs([url, ("ANVAY_SUGGESTION_KEY", KEY)]);

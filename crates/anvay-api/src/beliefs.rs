@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use anvay_core::{Cardinality, Claim, Decision, Principal, ScopePath, not_null};
+use anvay_core::{Cardinality, Claim, Decision, Principal, ScopePath, UniqueMap, not_null};
 use anvay_storage::{Belief, Promotion, Vote};
 use anvay_worker::now;
 use axum::Json;
@@ -22,7 +22,6 @@ use crate::events::write_slot;
 use crate::facts::{Period, one, read, span};
 use crate::jobs::{event_id, time};
 use crate::object::Object;
-use crate::unique::UniqueMap;
 
 /// More than any belief takes: 1,000 reviews, each with two actors of 512 bytes.
 const BELIEF_REPLY: usize = 3 * 1024 * 1024;
