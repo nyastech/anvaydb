@@ -94,6 +94,7 @@ Reviews captured before are read once, at the first start. If some of them canno
 answers about beliefs in their scope say so, and each later start tries again.
 If reviews were erased from the scope meanwhile, one that is read only then does not count:
 one of the erased may have replaced it. Its reviewer can send it again.
+While the record of an erasure cannot be read, such reviews of its tenant wait.
 
 Votes and
 promotions are in a new column family, `beliefs`. Opening a store with this version adds

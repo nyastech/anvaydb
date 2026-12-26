@@ -51,15 +51,19 @@ pub struct Erasure {
     events_to: u64,
     /// Whether a claim rested on them.
     had_facts: bool,
-    /// Whether one of them had a vote, belonged to an episode or was behind a policy. Older versions did not store it.
+    /// Whether one of them had a vote, belonged to an episode or was behind a policy. Older
+    /// versions did not store it.
     #[serde(default)]
     had_votes: bool,
+    /// Whether one of them had a vote.
+    #[serde(default)]
+    had_reviews: bool,
 }
 
 impl Erasure {
     /// Its first change, if it has purged votes. These may have replaced earlier ones.
     pub(crate) fn purged_votes(&self) -> Option<u64> {
-        self.had_votes.then_some(self.first_change)
+        self.had_reviews.then_some(self.first_change)
     }
 
     /// The number of events.
@@ -192,6 +196,7 @@ impl Store {
                 events_to: sequences().max().unwrap_or(0),
                 had_facts: false,
                 had_votes: false,
+                had_reviews: false,
             };
             ids.push(self.hide_scope(&mut batch, tenant, &erasure, found)?);
             first_change = last_change + 1;

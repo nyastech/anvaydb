@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anvay_core::{Action, CaptureRequest, Content, Decision};
-use anvay_storage::{Options, Store, StoreError};
+use anvay_storage::{Identity, Options, Store, StoreError};
 use rocksdb::IteratorMode;
-use serde_json::json;
+use serde_json::{Value, json};
 use support::erasures::{erase, purge, rewrite};
 use support::facts::scope;
 use support::reviews::{
@@ -273,11 +273,7 @@ fn v08a_20_a_damaged_old_event_is_told_only_in_its_own_scope() {
         assert_eq!((there.reviewers(Decision::Reject), there.unreadable), (1, false));
     }
     // Once the event is restored, its review counts and nothing is missing.
-    let database = database(dir.path());
-    for (key, value) in intact {
-        database.put_cf(database.cf_handle("events").unwrap(), key, value).unwrap();
-    }
-    drop(database);
+    restore(dir.path(), "events", intact);
     for _ in 0..2 {
         let found = belief(&open(dir.path()), &caller, &rejection()).unwrap();
         assert_eq!((found.reviewers(Decision::Reject), found.unreadable), (2, false));
@@ -315,43 +311,77 @@ fn v08a_07_21_a_damaged_replacement_still_keeps_out_what_it_had_replaced() {
     }
 }
 
+/// Puts back what [`damage`] has damaged.
+fn restore(dir: &Path, family: &str, intact: Vec<Entry>) {
+    let database = database(dir);
+    for (key, value) in intact {
+        database.put_cf(database.cf_handle(family).unwrap(), key, value).unwrap();
+    }
+}
+
+/// A store of an earlier version in which the first of two reviews is damaged. Also returns
+/// the second review, a remark of a run, and what was damaged.
+fn upgraded(dir: &Path, later: Value) -> (Identity, [Uuid; 2], Vec<Entry>) {
+    const EVENT: u8 = 5;
+    let store = open(dir);
+    let caller = agent(&store);
+    send_review(&store, &caller, &rejection());
+    // It takes two changes, of which the second adds the belief.
+    let first = store.newest_change(caller.tenant()).unwrap() - 1;
+    let later = send_review(&store, &caller, &with(rejection(), later));
+    let remark = CaptureRequest { labels: vec!["run:1".into()], ..request("remark") };
+    let remark = store.capture(&caller, &remark, || NOW).unwrap().event_id;
+    drop(store);
+    let event = damage(dir, "events", EVENT, &first.to_be_bytes());
+    let mut old = database(dir);
+    old.delete_cf(old.cf_handle("meta").unwrap(), b"votes_listed").unwrap();
+    old.drop_cf("beliefs").unwrap();
+    (caller, [later, remark], event)
+}
+
 #[test]
 fn v08a_07_20_a_review_restored_after_its_replacement_was_erased_does_not_count() {
-    const EVENT: u8 = 5;
-    for erased in [false, true] {
+    // The record of the erasure may be damaged for a while.
+    for damaged in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let store = open(dir.path());
-        let caller = agent(&store);
-        send_review(&store, &caller, &rejection());
-        // It takes two changes, of which the second adds the belief.
-        let first = store.newest_change(caller.tenant()).unwrap() - 1;
         let later = json!({ "decision": "approve", "decided_at": "2026-01-09T00:00:00Z" });
-        let later = send_review(&store, &caller, &with(rejection(), later));
-        drop(store);
-        let intact = damage(dir.path(), "events", EVENT, &first.to_be_bytes());
-        let mut old = database(dir.path());
-        old.delete_cf(old.cf_handle("meta").unwrap(), b"votes_listed").unwrap();
-        old.drop_cf("beliefs").unwrap();
-        drop(old);
+        let (caller, [later, _], event) = upgraded(dir.path(), later);
         let store = open(dir.path());
         assert_eq!(tally(&store, &caller, &rejection()), (1, 0));
+        let id = *erase(&store, &caller, &[later]).erasures.first().unwrap();
+        finish(&store).unwrap();
+        drop(store);
+        restore(dir.path(), "events", event);
+        if damaged {
+            let record = damage(dir.path(), "erasures", ERASURE, id.as_bytes());
+            // Until it is known what was erased, the review waits.
+            assert_eq!(belief(&open(dir.path()), &caller, &rejection()), None);
+            restore(dir.path(), "erasures", record);
+        }
+        let store = open(dir.path());
+        let found = belief(&store, &caller, &rejection()).unwrap();
+        assert_eq!((found.votes.len(), found.votes[0].counts), (1, false));
+        assert!(!found.unreadable);
+        // Nothing keeps out what is sent after the erasure.
+        send_review(&store, &caller, &rejection());
+        assert_eq!(tally(&store, &caller, &rejection()), (0, 1));
+    }
+}
+
+#[test]
+fn v08a_20_a_restored_review_counts_if_no_review_was_erased_meanwhile() {
+    for erased in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let ben = json!({ "reviewer": "user:ben" });
+        let (caller, [_, remark], event) = upgraded(dir.path(), ben);
+        let store = open(dir.path());
+        assert_eq!(tally(&store, &caller, &rejection()), (0, 1));
         if erased {
-            erase(&store, &caller, &[later]);
+            erase(&store, &caller, &[remark]);
             finish(&store).unwrap();
         }
         drop(store);
-        let database = database(dir.path());
-        for (key, value) in intact {
-            database.put_cf(database.cf_handle("events").unwrap(), key, value).unwrap();
-        }
-        drop(database);
-        let store = open(dir.path());
-        let found = belief(&store, &caller, &rejection()).unwrap();
-        let expected = if erased { (1, 0) } else { (2, 1) };
-        let counted = found.votes.iter().filter(|vote| vote.counts).count();
-        assert_eq!((found.votes.len(), counted, found.unreadable), (expected.0, expected.1, false));
-        // Nothing keeps out what is sent after the erasure.
-        send_review(&store, &caller, &rejection());
-        assert_eq!(tally(&store, &caller, &rejection()), if erased { (0, 1) } else { (1, 0) });
+        restore(dir.path(), "events", event);
+        assert_eq!(tally(&open(dir.path()), &caller, &rejection()), (0, 2));
     }
 }
