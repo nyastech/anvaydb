@@ -82,7 +82,7 @@ fn subject(random: &mut Random, number: usize) -> Subject {
 }
 
 fn review(
-    random: &mut Random, subject: &Subject, campaign: &Campaign, reject: bool, reviewer: usize,
+    random: &mut Random, subject: &Subject, campaign: &Campaign, reject: bool, who: usize,
     day: usize,
 ) -> Value {
     let words = 8 + random.below(16);
@@ -90,7 +90,7 @@ fn review(
         "subject": subject.name,
         "campaign": campaign,
         "decision": if reject { "reject" } else { "approve" },
-        "reviewer": format!("user:reviewer{reviewer}"),
+        "reviewer": format!("user:reviewer{who}"),
         "decided_at": format!("2026-{:02}-{:02}T00:00:00Z", 1 + day / 28, 1 + day % 28),
         "reason": data::words(random, words),
     } })
@@ -100,8 +100,8 @@ fn review(
 fn reviews(random: &mut Random, subject: &Subject, campaign: &Campaign) -> Vec<Value> {
     let truth = subject.bad.as_ref().is_some_and(|bad| holds(bad, campaign));
     let (first, mut all) = (random.below(REVIEWERS), Vec::new());
-    for reviewer in 0..3 {
-        let who = (first + reviewer) % REVIEWERS;
+    for place in 0..3 {
+        let who = (first + place) % REVIEWERS;
         let day = random.below(150);
         // One in seven errs, and one in ten corrects an error later.
         let reject = truth != (random.below(7) == 0);
@@ -112,13 +112,13 @@ fn reviews(random: &mut Random, subject: &Subject, campaign: &Campaign) -> Vec<V
             all.push(review(random, subject, campaign, reject, who, day));
         }
     }
-    let mut copied = Vec::new();
+    let mut passed_on = Vec::new();
     for said in all {
         // Few reviews are passed on often. In all, half of them are copies.
         let copies = if random.below(3) == 0 { 1 + random.below(5) } else { 0 };
-        copied.extend((0..=copies).map(|_| said.clone()));
+        passed_on.extend((0..=copies).map(|_| said.clone()));
     }
-    copied
+    passed_on
 }
 
 fn mention(random: &mut Random, subject: &Subject) -> Value {
@@ -163,10 +163,9 @@ pub fn build() -> (Vec<Lesson>, Vec<Question>) {
             }
         }
         let mentions = random.below(8);
-        let mut told: Vec<_> = said.into_iter().map(|content| (content, true)).collect();
-        told.extend((0..mentions).map(|_| (mention(&mut random, &subject), false)));
-        let of = |(content, is_review)| Lesson { workspace, content, is_review };
-        lessons.extend(told.into_iter().map(of));
+        let of = |content, is_review| Lesson { workspace, content, is_review };
+        lessons.extend(said.into_iter().map(|content| of(content, true)));
+        lessons.extend((0..mentions).map(|_| of(mention(&mut random, &subject), false)));
         questions.push(question(&mut random, workspace, &subject));
     }
     questions.truncate(QUESTIONS);
@@ -259,7 +258,8 @@ mod tests {
     fn v08a_05_the_split_is_the_one_that_was_frozen() {
         let mut now = Vec::new();
         write(&mut now).unwrap();
-        assert!(String::from_utf8(now).unwrap() == FROZEN);
+        let same = now == FROZEN.as_bytes();
+        assert!(same, "the split has changed");
         let (lessons, questions) = frozen().unwrap();
         assert_eq!(questions.len(), QUESTIONS);
         let rejected = questions.iter().filter(|question| question.rejected).count();

@@ -410,6 +410,61 @@ class GateTest(unittest.TestCase):
         self.assertIn("model_changes", check(runs, shares=[[5, 0]])[0])
         self.assertIn("unusable", check(runs, shares=[[5, 0], [5, -1]])[0])
 
+    def test_belief_reports_must_support_their_metrics(self):
+        workload = {
+            "runs": 2, "events": 10, "reviews": 4, "copied_percent": 50, "scopes": 2, "beliefs_per_scope": 1,
+            "reviews_per_second": 1, "recalls_per_second": 4, "clients": 4, "seconds": 10, "policies": 3,
+            "split_queries": 4,
+        }
+        times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}
+        run = {
+            "events": 10, "reviews": 4, "copies": 2, "scopes": 2, "beliefs_per_scope": 1, "clients": 4,
+            "recalls": 40, "recall": times, "captures": 10, "capture": times, "stale": 0, "errors": 0, "claims": 2,
+            "unsupported_claims": 0, "policies": 3, "unsupported_policies": 0, "seconds": 10.0, "peak_rss_kib": 9,
+        }
+        runs, shares = [run | {"run": number} for number in range(2)], [[5, 0], [5, 0]]
+        # The same example as in learned.rs.
+        questions = [(0, True), (0, False), (1, True), (1, False)]
+        lines = [json.dumps({"workspace": group, "rejected": rejected}) for group, rejected in questions]
+        frozen = "\n".join(["{}"] + lines)
+        answers = [(True, False), (True, True), (True, True), (False, True)]
+        decided = [{"by_events": events, "by_beliefs": beliefs} for events, beliefs in answers]
+        metrics = {
+            "model_changes": 10, "model_mismatches": 0, "belief_runs": 2, "belief_recall_p95_ms": 2.0,
+            "capture_p95_ms": 2.0, "stale_answers": 0, "belief_errors": 0, "unsupported_claims": 0,
+            "unsupported_policies": 0, "split_queries": 4, "repeated_rejection_change_upper": -1 / 3,
+            "wrongly_avoided_change_upper": -0.5 + 1.96 * 0.5,
+        }
+        check = lambda runs, metrics=metrics, shares=shares, decided=decided: verify.check_beliefs(
+            workload, runs, decided, frozen, shares, metrics
+        )
+        self.assertEqual(check(runs), [])
+        for name in metrics:
+            self.assertTrue(check(runs, metrics | {name: metrics[name] + 1}))
+        self.rejects(check, runs, (
+            ({"events": 9}, "the workload"),
+            ({"clients": 1}, "the workload"),
+            ({"policies": 2}, "the workload"),
+            ({"copies": 1}, "the workload"),
+            ({"peak_rss_kib": 0}, "the workload"),
+            ({"claims": 1}, "check its beliefs"),
+            ({"seconds": 5.0}, "too short"),
+            ({"seconds": float("nan")}, "too short"),
+            ({"recalls": 30}, "keep up its recalls"),
+            ({"captures": 5}, "keep up its captures"),
+            ({"stale": 1}, "stale_answers"),
+            ({"errors": 1}, "belief_errors"),
+            ({"unsupported_claims": 1}, "unsupported_claims"),
+            ({"unsupported_policies": 1}, "unsupported_policies"),
+        ))
+        self.assertIn("exactly once", check(runs[:1] * 2)[0])
+        self.assertIn("model_changes", check(runs, shares=[[5, 0]])[0])
+        self.assertIn("unusable", check(runs, shares=[[5, 0], [5, -1]])[0])
+        self.assertIn("each question", check(runs, decided=decided[1:])[0])
+        self.assertIn("unusable decision", check(runs, decided=decided[1:] + [{"by_events": 1, "by_beliefs": True}])[0])
+        flipped = decided[:3] + [{"by_events": True, "by_beliefs": True}]
+        self.assertIn("wrongly_avoided", check(runs, decided=flipped)[-1])
+
     def test_vector_reports_must_support_their_metrics(self):
         workload = {"runs": 2, "selectivity": ["largest", "smallest"], "queries_per_group": 5, "workspaces": 10}
         times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}

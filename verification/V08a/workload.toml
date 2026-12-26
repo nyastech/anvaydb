@@ -10,6 +10,10 @@ beliefs_per_scope = 20
 reviews_per_second = 5
 recalls_per_second = 20
 clients = 16
+# Of each run. The rate must be kept for as long.
+seconds = 60
+# Promotions that are tried in each run.
+policies = 40
 # The frozen campaign split: lessons come from the first campaigns only, and are asked
 # for in later ones. Both kinds of recall get the same number of bytes.
 split_queries = 2000

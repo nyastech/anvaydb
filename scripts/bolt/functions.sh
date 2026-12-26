@@ -137,11 +137,11 @@ measure() {
 # A short development run by default. Pass --full for the acceptance workload,
 # which counts only on an isolated runner. Name a benchmark to run only that one.
 bench() {
-    local which=(capture jobs index visibility recall vectors hybrid facts erase) full=() name
-    case "${1:-}" in capture | jobs | index | visibility | recall | vectors | hybrid | facts | erase) which=("$1") && shift ;; esac
+    local which=(capture jobs index visibility recall vectors hybrid facts erase beliefs) full=() name
+    case "${1:-}" in capture | jobs | index | visibility | recall | vectors | hybrid | facts | erase | beliefs) which=("$1") && shift ;; esac
     if [ "${1:-}" = --full ]; then full=(--full) && shift; fi
     if [ "$#" -gt 0 ]; then
-        echo "[ERROR] usage: [BASELINE=<commit>] ./bolt bench [capture|jobs|index|visibility|recall|vectors|hybrid|facts|erase] [--full]" >&2
+        echo "[ERROR] usage: [BASELINE=<commit>] ./bolt bench [capture|jobs|index|visibility|recall|vectors|hybrid|facts|erase|beliefs] [--full]" >&2
         return 2
     fi
     for name in "${which[@]}"; do "bench_${name}" ${full[@]+"${full[@]}"}; done
@@ -162,6 +162,7 @@ bench_recall() { bench_search recall target/v09a-metrics.json "$@"; }
 bench_vectors() { bench_search vectors target/v06a-metrics.json "$@"; }
 bench_facts() { bench_search facts target/v07-facts-metrics.json "$@"; }
 bench_erase() { bench_search erase target/v10a-erase-metrics.json "$@"; }
+bench_beliefs() { bench_search beliefs target/v08a-beliefs-metrics.json "$@"; }
 bench_hybrid() { bench_search hybrid target/v09b-metrics.json "$@"; }
 
 bench_search() {

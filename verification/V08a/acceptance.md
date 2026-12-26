@@ -18,6 +18,8 @@
     is at most one percentage point.
   - The rule also applies the campaign to events, so beliefs gain nothing from that. It counts
     what rejects and what approves the subject, and proposes it unless more rejects it.
+  - Both recalls return at most 10 items. Of 4, 6, 10, 16 and 25, this gave recalls of
+    events the fewest repeated rejections on the same questions, so it favours them.
   - Both rates are ratios of sums over the questions. The interval of their paired change
     treats the questions of one scope as one, since they share reviewers and events.
   - The split and the rule are committed before the code of recall, and are not changed to fit
