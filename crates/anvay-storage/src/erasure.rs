@@ -57,6 +57,11 @@ pub struct Erasure {
 }
 
 impl Erasure {
+    /// Its first change, if it has purged votes. These may have replaced earlier ones.
+    pub(crate) fn purged_votes(&self) -> Option<u64> {
+        self.had_votes.then_some(self.first_change)
+    }
+
     /// The number of events.
     #[must_use]
     pub const fn events(&self) -> u64 {

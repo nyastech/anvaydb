@@ -163,13 +163,13 @@ impl Store {
     /// caller must hold the coordinator lock.
     pub(crate) fn add_vote(
         &self, batch: &mut WriteBatch, tenant: Uuid, event: &Event, review: &Review,
-        added: Option<u64>,
+        replaced: bool, added: Option<u64>,
     ) -> Result<(), StoreError> {
         let event_id = event.event_id;
         let scope = &event.request.scope;
         let space = Space { tenant, scope };
         let belief_id = review.topic.id(scope);
-        let cast = Cast::new(event, review);
+        let cast = Cast { replaced, ..Cast::new(event, review) };
         let thread = cast.thread;
         self.put(batch, BELIEFS, &space.vote(belief_id, event_id), &cast)?;
         self.put(batch, BELIEFS, &placed_key(tenant, event_id), &Placed { belief_id, thread })?;

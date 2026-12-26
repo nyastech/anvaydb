@@ -9,7 +9,8 @@ use uuid::Uuid;
 use super::{Placed, Space, placed_key};
 use crate::changes::sequence_key;
 use crate::episodes::is_episode;
-use crate::keys::{BELIEFS, EVENTS, Key, Kind, META, VOTES_LISTED};
+use crate::erasure::Erasure;
+use crate::keys::{BELIEFS, ERASURES, EVENTS, Key, Kind, META, VOTES_LISTED};
 use crate::records::{Event, decode};
 use crate::{Store, StoreError};
 
@@ -21,6 +22,9 @@ const BYTES_PER_WRITE: usize = 8 * 1024 * 1024;
 
 /// An event with its tenant, and its review if that still has to be counted.
 type Earlier = (Uuid, Event, Option<Review>);
+
+/// The last erasure with votes in each scope of each tenant, by its first change.
+type VotePurges = BTreeMap<(Uuid, ScopePath), u64>;
 
 /// The key of the same event under another kind.
 fn with_kind(kind: Kind, key: &[u8]) -> Vec<u8> {
@@ -65,7 +69,7 @@ impl Store {
                     if let Some(event) = event? {
                         let tenant = tenant_of(&key)?;
                         let review = self.uncounted(tenant, &event)?;
-                        self.count_reviews(&[(tenant, event, review)])?;
+                        self.count_reviews(&[(tenant, event, review)], &self.vote_purges()?)?;
                     }
                 }
             }
@@ -85,7 +89,31 @@ impl Store {
         self.list_unlisted()
     }
 
+    /// Erasures of an earlier version are not among them, since there were no votes yet.
+    fn vote_purges(&self) -> Result<VotePurges, StoreError> {
+        let prefix = Key::global(Kind::Erasure).into_bytes();
+        let start = IteratorMode::From(&prefix, Direction::Forward);
+        let mut last = VotePurges::new();
+        for entry in self.db.iterator_cf(self.family(ERASURES)?, start) {
+            let (key, value) = entry?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            match decode::<Erasure>(&value) {
+                Ok(erasure) => {
+                    if let Some(change) = erasure.purged_votes() {
+                        let last = last.entry((tenant_of(&key)?, erasure.scope)).or_default();
+                        *last = change.max(*last);
+                    }
+                }
+                Err(error) => tracing::error!(%error, "an erasure cannot be read"),
+            }
+        }
+        Ok(last)
+    }
+
     fn list_all(&self) -> Result<(), StoreError> {
+        let purges = self.vote_purges()?;
         let prefix = Key::global(Kind::Event).into_bytes();
         let mode = IteratorMode::From(&prefix, Direction::Forward);
         let (mut found, mut bytes) = (Vec::new(), 0);
@@ -95,7 +123,7 @@ impl Store {
                     // Tried again at the next start. Until then, answers about beliefs
                     // say that something could not be read. All else can go on.
                     tracing::error!(%error, "not all earlier reviews can be read");
-                    return self.count_reviews(&found);
+                    return self.count_reviews(&found, &purges);
                 }
                 entry => entry?,
             };
@@ -116,10 +144,10 @@ impl Store {
             }
             if found.len() == EVENTS_PER_WRITE || bytes >= BYTES_PER_WRITE {
                 bytes = 0;
-                self.count_reviews(&std::mem::take(&mut found))?;
+                self.count_reviews(&std::mem::take(&mut found), &purges)?;
             }
         }
-        self.count_reviews(&found)?;
+        self.count_reviews(&found, &purges)?;
         self.note(META, VOTES_LISTED)
     }
 
@@ -138,7 +166,7 @@ impl Store {
         Ok(if review.is_some() && placed()?.is_none() { review } else { None })
     }
 
-    fn count_reviews(&self, events: &[Earlier]) -> Result<(), StoreError> {
+    fn count_reviews(&self, events: &[Earlier], purges: &VotePurges) -> Result<(), StoreError> {
         if events.is_empty() {
             return Ok(());
         }
@@ -171,7 +199,11 @@ impl Store {
                 *next += 1;
                 *next - 1
             });
-            self.add_vote(&mut batch, *tenant, event, review, added)?;
+            // A later decision may have replaced it and be gone. Nobody can tell any more,
+            // and an erased decision must not bring back an earlier one.
+            let since = purges.get(&(*tenant, event.request.scope.clone()));
+            let replaced = since.is_some_and(|change| event.sequence < *change);
+            self.add_vote(&mut batch, *tenant, event, review, replaced, added)?;
         }
         self.commit(batch)
     }

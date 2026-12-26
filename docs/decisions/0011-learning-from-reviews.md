@@ -73,8 +73,8 @@ approves it.
 - The person writes the statement that is published. Nothing is copied from the reviews. The
   target learns neither the scope of the belief nor its events.
 - All reviews of the belief must be readable, at most 1,000, and have more votes for the
-  decision than against it. A person who wants a
-  policy without that can record a fact.
+  decision than against it. A person who wants a policy without that
+  can record a fact.
 - In one write, the target gets an event with the statement, the person and the reason, and
   a verified fact that rests on it. It is corrected and withdrawn like any other.
 - **Once all reviews behind a policy at its approval are erased, it is erased as well,** in the same write
@@ -91,6 +91,10 @@ approves it.
 
 ## Stores of an earlier version
 Reviews captured before are read once, at the first start. If some of them cannot be read,
-answers about beliefs in their scope say so, and each later start tries again. Votes and
+answers about beliefs in their scope say so, and each later start tries again.
+If reviews were erased from the scope meanwhile, one that is read only then does not count:
+one of the erased may have replaced it. Its reviewer can send it again.
+
+Votes and
 promotions are in a new column family, `beliefs`. Opening a store with this version adds
 it, and older servers can no longer open the store. They would not erase what is in it.

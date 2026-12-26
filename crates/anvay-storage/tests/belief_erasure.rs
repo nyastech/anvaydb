@@ -314,3 +314,44 @@ fn v08a_07_21_a_damaged_replacement_still_keeps_out_what_it_had_replaced() {
         }
     }
 }
+
+#[test]
+fn v08a_07_20_a_review_restored_after_its_replacement_was_erased_does_not_count() {
+    const EVENT: u8 = 5;
+    for erased in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(dir.path());
+        let caller = agent(&store);
+        send_review(&store, &caller, &rejection());
+        // It takes two changes, of which the second adds the belief.
+        let first = store.newest_change(caller.tenant()).unwrap() - 1;
+        let later = json!({ "decision": "approve", "decided_at": "2026-01-09T00:00:00Z" });
+        let later = send_review(&store, &caller, &with(rejection(), later));
+        drop(store);
+        let intact = damage(dir.path(), "events", EVENT, &first.to_be_bytes());
+        let mut old = database(dir.path());
+        old.delete_cf(old.cf_handle("meta").unwrap(), b"votes_listed").unwrap();
+        old.drop_cf("beliefs").unwrap();
+        drop(old);
+        let store = open(dir.path());
+        assert_eq!(tally(&store, &caller, &rejection()), (1, 0));
+        if erased {
+            erase(&store, &caller, &[later]);
+            finish(&store).unwrap();
+        }
+        drop(store);
+        let database = database(dir.path());
+        for (key, value) in intact {
+            database.put_cf(database.cf_handle("events").unwrap(), key, value).unwrap();
+        }
+        drop(database);
+        let store = open(dir.path());
+        let found = belief(&store, &caller, &rejection()).unwrap();
+        let expected = if erased { (1, 0) } else { (2, 1) };
+        let counted = found.votes.iter().filter(|vote| vote.counts).count();
+        assert_eq!((found.votes.len(), counted, found.unreadable), (expected.0, expected.1, false));
+        // Nothing keeps out what is sent after the erasure.
+        send_review(&store, &caller, &rejection());
+        assert_eq!(tally(&store, &caller, &rejection()), if erased { (0, 1) } else { (1, 0) });
+    }
+}

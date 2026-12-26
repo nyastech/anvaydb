@@ -66,7 +66,7 @@ impl Store {
         };
         let queued = self.add_event(&mut batch, tenant, &event, fingerprint)?;
         if let Some(review) = review {
-            self.add_vote(&mut batch, tenant, &event, &review, is_new.then_some(last))?;
+            self.add_vote(&mut batch, tenant, &event, &review, false, is_new.then_some(last))?;
         }
         self.commit(batch)?;
         self.requeue([queued]);
