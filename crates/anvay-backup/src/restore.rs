@@ -1,11 +1,10 @@
 //! Makes a store from a checkpoint, with every change of access and every erasure since.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use anvay_core::Timestamp;
 use anvay_storage::{ControlEntry, ControlHead, Isolation, Options, Store, StoreError};
-use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use crate::checkpoints::{Manifest, all, backup, folder};
@@ -50,8 +49,7 @@ pub async fn restore(
 ) -> Result<Restored, BackupError> {
     let place = backup(places)?;
     let manifest = choose(place, data_dir, wanted).await?;
-    let isolation = Isolation::begin(data_dir, manifest.checkpoint_id, manifest.to_details()?)?;
-    let isolation = copy(places, isolation, &manifest)?;
+    let isolation = copy(places, data_dir, &manifest).await?;
     let path = data_dir.to_owned();
     let options = Options { isolated: true, ..Options::default() };
     let store = Arc::new(blocking(move || Store::open(&path, options)).await?);
@@ -76,7 +74,12 @@ async fn choose(place: &Place, path: &Path, wanted: Wanted) -> Result<Manifest, 
     if let Some((id, details)) = Isolation::copied(path)?
         && wanted_id.is_none_or(|wanted| wanted == id)
     {
-        return Ok(Manifest::from_details(&details)?);
+        let manifest = Manifest::from_details(&details)?;
+        if wanted.store_id.is_some_and(|wanted| wanted != manifest.store_id) {
+            let other = "the folder already has a checkpoint of another store";
+            return Err(BackupError::NoCheckpoint(other.to_owned()));
+        }
+        return Ok(manifest);
     }
     let found = all(place).await?;
     let mut fitting = found.iter().filter(|(store_id, id)| {
@@ -97,26 +100,32 @@ async fn choose(place: &Place, path: &Path, wanted: Wanted) -> Result<Manifest, 
 }
 
 /// Copies every file of the checkpoint, and checks each.
-fn copy(
-    places: &Places, mut isolation: Isolation, manifest: &Manifest,
+async fn copy(
+    places: &Places, data_dir: &Path, manifest: &Manifest,
 ) -> Result<Isolation, BackupError> {
-    let place = backup(places)?;
-    let from = folder(manifest.store_id, manifest.checkpoint_id);
-    let copying = async |to: PathBuf| {
+    let (path, id, details) = (data_dir.to_owned(), manifest.checkpoint_id, manifest.to_details()?);
+    let (mut isolation, needs_files) = blocking(move || {
+        let isolation = Isolation::begin(&path, id, details)?;
+        let needs_files = isolation.needs_files()?;
+        Ok((isolation, needs_files))
+    })
+    .await?;
+    if needs_files {
+        let place = backup(places)?;
+        let from = folder(manifest.store_id, id);
         for file in &manifest.files {
             let key = format!("{from}/{}", file.path);
-            let sum = place.download(&key, Some(&to.join(&file.path))).await?;
+            let sum = place.download(&key, Some(&data_dir.join(&file.path))).await?;
             if !file.is(&sum) {
                 return Err(place.unexpected(format!("{key} is not as it was")));
             }
         }
-        Ok(())
-    };
-    // The folder is locked meanwhile, and only a plain call can hold the lock.
-    tokio::task::block_in_place(|| {
-        isolation.copy_once(|to| Handle::current().block_on(copying(to.to_owned())))
-    })?;
-    Ok(isolation)
+    }
+    blocking(move || {
+        isolation.has_files()?;
+        Ok(isolation)
+    })
+    .await
 }
 
 /// Applies the ledger up to the mark, and makes the next mark.

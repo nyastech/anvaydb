@@ -43,9 +43,19 @@ impl Publisher {
         match &self.mark {
             Some(mark) => match Mark::read(&self.places.mark, store_id, mark.number + 1).await? {
                 Some(next) => self.adopt(next).await,
-                None => Ok(()),
+                None => self.confirm(mark).await,
             },
             None => self.begin().await,
+        }
+    }
+
+    /// Fails if the mark is not there any more, as when a disk is not mounted now. Another
+    /// mark there would hide that.
+    async fn confirm(&self, mark: &Mark) -> Result<(), BackupError> {
+        let place = &self.places.mark;
+        match Mark::read(place, mark.store_id, mark.number).await? {
+            Some(there) if there == *mark => Ok(()),
+            _ => Err(place.unexpected("the newest mark of this store is missing")),
         }
     }
 
@@ -121,6 +131,7 @@ impl Publisher {
             if entries.is_empty() {
                 return Ok(());
             }
+            self.confirm(mark).await?;
             let Places { ledger, mark: marks, .. } = &*self.places;
             let head = Part::create(ledger, mark.store_id, mark.writer, &entries).await?;
             let next = mark.next(mark.writer, head);

@@ -125,9 +125,15 @@ async fn v10b_09_an_empty_place_for_the_mark_is_not_taken_for_a_new_one() {
     let disks = Disks::new();
     let mut shop = Shop::new(&disks.at("data"), disks.places());
     shop.publisher.publish().await.unwrap();
-    drop(shop);
     fs::rename(disks.at("mark"), disks.at("away")).unwrap();
     fs::create_dir(disks.at("mark")).unwrap();
+    // While it runs, and then at a start.
+    assert!(shop.publisher.check().await.is_err());
+    shop.put(Action::Promote, false);
+    assert!(shop.publisher.publish().await.is_err());
+    assert_eq!(shop.store.pending_control().unwrap().changes, 1);
+    assert_eq!(files(&disks.at("mark")).len(), 0);
+    drop(shop);
     let mut shop = Shop::reopen(&disks.at("data"), disks.places());
     let refused = shop.publisher.publish().await.unwrap_err().to_string();
     assert!(refused.contains("missing"), "{refused}");

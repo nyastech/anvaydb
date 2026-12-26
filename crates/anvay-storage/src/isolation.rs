@@ -25,10 +25,24 @@ struct State {
     copied: bool,
 }
 
-/// A folder that is isolated.
+/// A folder that is isolated. No other process can use it until its files are complete.
 pub struct Isolation {
     path: PathBuf,
     state: State,
+    lock: Option<File>,
+}
+
+/// Whether nothing is in the folder but what an interrupted restore can leave before
+/// it is isolated.
+fn is_unused(path: &Path) -> Result<bool, StoreError> {
+    let unfinished = format!("{ISOLATED}.tmp");
+    for entry in fs::read_dir(path)? {
+        let name = entry?.file_name();
+        if name != "LOCK" && name != unfinished.as_str() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 impl Isolation {
@@ -36,27 +50,29 @@ impl Isolation {
     /// a checkpoint are already in it, it has to be the same one.
     ///
     /// # Errors
-    /// Fails without changing anything if there is something else in the folder.
+    /// Fails without changing anything if there is something else in the folder, or another
+    /// process uses it.
     pub fn begin(path: &Path, checkpoint: Uuid, details: String) -> Result<Self, StoreError> {
         let path = std::path::absolute(path)?;
+        create_private(&path)?;
+        let check = || {
+            if is_isolated(&path)? || is_unused(&path)? {
+                return Ok(());
+            }
+            Err(StoreError::Inconsistent("the folder is not empty"))
+        };
+        check()?;
+        let lock = Some(lock(&path)?);
+        // Again, since another restore may have ended before the lock.
+        check()?;
         if let Some(state) = Self::read(&path)?.filter(|state| state.copied) {
             if state.checkpoint != checkpoint {
                 return Err(StoreError::Inconsistent("it has another checkpoint already"));
             }
-            return Ok(Self { path, state });
+            return Ok(Self { path, state, lock });
         }
-        create_private(&path)?;
-        if !is_isolated(&path)? {
-            // What is left when writing the file was interrupted.
-            let other =
-                |entry: &fs::DirEntry| entry.file_name() != format!("{ISOLATED}.tmp").as_str();
-            for entry in fs::read_dir(&path)? {
-                if other(&entry?) {
-                    return Err(StoreError::Inconsistent("the folder is not empty"));
-                }
-            }
-        }
-        let isolation = Self { path, state: State { checkpoint, details, copied: false } };
+        let state = State { checkpoint, details, copied: false };
+        let isolation = Self { path, state, lock };
         isolation.write()?;
         sync_ancestors(&isolation.path)?;
         Ok(isolation)
@@ -89,34 +105,39 @@ impl Isolation {
         sync(&self.path)
     }
 
-    /// Puts the files of the checkpoint in the folder, unless they are there. `copy` gets
-    /// the folder, without any files from an earlier try, and must sync what it writes.
+    /// Whether the files of the checkpoint still have to be put in the folder. Those of an
+    /// earlier try are removed then.
     ///
     /// # Errors
-    /// Fails if another process uses the folder, or with the error of `copy`.
-    pub fn copy_once<E: From<StoreError>>(
-        &mut self, copy: impl FnOnce(&Path) -> Result<(), E>,
-    ) -> Result<(), E> {
+    /// Fails if they cannot be removed.
+    pub fn needs_files(&self) -> Result<bool, StoreError> {
         if self.state.copied {
-            return Ok(());
+            return Ok(false);
         }
-        let _lock = lock(&self.path)?;
         let database = self.path.join("db");
-        let clear = || -> Result<(), StoreError> {
-            if database.try_exists()? {
-                fs::remove_dir_all(&database)?;
-            }
-            if self.path.join("FORMAT").try_exists()? {
-                fs::remove_file(self.path.join("FORMAT"))?;
-            }
-            create_private(&database)
-        };
-        clear()?;
-        copy(&self.path)?;
-        sync(&database)?;
-        sync(&self.path)?;
-        self.state.copied = true;
-        Ok(self.write()?)
+        if database.try_exists()? {
+            fs::remove_dir_all(&database)?;
+        }
+        if self.path.join("FORMAT").try_exists()? {
+            fs::remove_file(self.path.join("FORMAT"))?;
+        }
+        create_private(&database)?;
+        Ok(true)
+    }
+
+    /// Notes that all files are there and synced, and lets a store be opened with them.
+    ///
+    /// # Errors
+    /// Fails if that is not durable.
+    pub fn has_files(&mut self) -> Result<(), StoreError> {
+        if !self.state.copied {
+            sync(&self.path.join("db"))?;
+            sync(&self.path)?;
+            self.state.copied = true;
+            self.write()?;
+        }
+        self.lock = None;
+        Ok(())
     }
 
     /// Lets servers open the store. Close it first.

@@ -52,11 +52,9 @@ fn copy(checkpoint: &Checkpoint, to: &Path) {
 
 fn restore(checkpoint: &Checkpoint, to: &Path) -> (Isolation, Store) {
     let mut isolation = Isolation::begin(to, Uuid::nil(), String::new()).unwrap();
-    let copied = isolation.copy_once(|to| {
-        copy(checkpoint, to);
-        Ok::<_, StoreError>(())
-    });
-    copied.unwrap();
+    assert!(isolation.needs_files().unwrap());
+    copy(checkpoint, to);
+    isolation.has_files().unwrap();
     let store = Store::open(to, Options { isolated: true, ..Options::default() }).unwrap();
     (isolation, store)
 }
@@ -183,4 +181,21 @@ fn v10b_01_no_erasure_completes_while_a_checkpoint_has_its_files() {
     assert!(!rewrite(&shop.store).unwrap());
     drop(checkpoint);
     assert!(rewrite(&shop.store).unwrap());
+}
+
+#[test]
+fn v10b_14_a_second_restore_cannot_touch_the_files_of_the_first() {
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let shop = Shop::new(from.path());
+    let checkpoint = shop.store.checkpoint().unwrap();
+    let begin = || Isolation::begin(to.path(), Uuid::nil(), String::new());
+    let first = begin().unwrap();
+    assert!(matches!(begin(), Err(StoreError::Locked)));
+    drop(first);
+    let (isolation, store) = restore(&checkpoint, to.path());
+    assert!(matches!(begin(), Err(StoreError::Locked)));
+    drop(store);
+    isolation.end().unwrap();
+    assert!(matches!(begin(), Err(StoreError::Inconsistent(_))));
+    Store::open(to.path(), Options::default()).unwrap();
 }

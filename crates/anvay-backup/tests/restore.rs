@@ -174,7 +174,8 @@ async fn v10b_05_the_ledger_of_another_store_isolates_the_store() {
     assert_isolated(&refused, &to, "no intact entries");
 }
 
-#[tokio::test(flavor = "multi_thread")]
+// Also on a runtime with one thread.
+#[tokio::test]
 async fn v10b_07_a_checkpoint_with_every_change_needs_nothing() {
     let disks = Disks::new();
     let mut shop = Shop::new(&disks.at("data"), disks.places());
@@ -315,6 +316,8 @@ async fn v10b_06_15_accepting_unmarked_changes_can_be_continued() {
     assert_isolated(&stopped, &to, "cannot be used");
     fs::set_permissions(&marks, fs::Permissions::from_mode(0o700)).unwrap();
     assert_isolated(&restore_newest(&disks.places(), &to).await, &to, "1 changes after its mark");
+    let other = Wanted { store_id: Some(Uuid::nil()), ..accepted };
+    assert_isolated(&restore(&disks.places(), &to, other).await, &to, "another store");
     // The files are all there, so the checkpoint is not needed any more.
     fs::remove_dir_all(disks.at("checkpoints").join(marks.file_name().unwrap())).unwrap();
     let done = restore(&disks.places(), &to, accepted).await.unwrap();
