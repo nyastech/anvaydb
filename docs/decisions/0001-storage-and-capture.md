@@ -30,8 +30,8 @@ plausible files into the data directory can change the store, so access to it
 must be restricted. New folders, including `db`, are created for the server's
 user only. The permissions of a data directory that already exists are kept.
 
-Two cases still look like an ordinary crash: a WAL cut cleanly between records,
-and damage to only the last record. Verified backups in phase 7 cover them.
+Two cases still look like an ordinary crash: a WAL cut cleanly between records or
+in the few bytes that start one, and damage to only the last record. Verified backups in phase 7 cover them.
 
 Consequences: a second writer process is unsupported, sync latency bounds
 capture latency, and concurrent retries are resolved by the coordinator.

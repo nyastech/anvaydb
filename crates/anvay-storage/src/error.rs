@@ -18,6 +18,8 @@ pub enum StoreError {
     FactConflict { revision: u64 },
     #[error("the claim is not at the revision that the correction is based on")]
     FactChanged { revision: u64 },
+    #[error("what this idempotency key was used for has been erased")]
+    Erased,
     #[error("this job has not failed")]
     JobNotFailed,
     #[error("store format {found} is not supported; this build supports {supported}")]

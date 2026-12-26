@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use rocksdb::{
     BlockBasedOptions, ColumnFamily, ColumnFamilyDescriptor, DB, DBCompressionType, DBRecoveryMode,
@@ -14,14 +16,17 @@ use uuid::Uuid;
 
 use crate::format::{DataDir, Format, create_private};
 use crate::keys::{
-    CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, KNOWLEDGE, Key, Kind, META, STORE_ID,
-    VECTORS,
+    CHANGES, CONTROL_SEQUENCE, DEPENDENTS_LISTED, ERASURES, EVENTS, FAMILIES, JOBS, KNOWLEDGE, Key,
+    Kind, META, STORE_ID, VECTORS,
 };
 use crate::queue::QueueIndex;
 use crate::records::{decode, encode};
 use crate::share::Passenger;
 use crate::wal::LiveLog;
 use crate::{StoreError, wal};
+
+/// How long work in the background lets others go first, at most.
+const BACKGROUND_PATIENCE: Duration = Duration::from_millis(100);
 
 /// Where a test can interrupt a commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,8 +66,8 @@ impl Files {
         self.directory.record_write(&mut self.log)
     }
 
-    fn confirm(&self) -> Result<(), StoreError> {
-        self.log.confirm()
+    fn confirm(&mut self) -> Result<(), StoreError> {
+        self.log.confirm(&self.directory.database())
     }
 }
 
@@ -73,10 +78,14 @@ pub struct Store {
     data_dir: PathBuf,
     id: Uuid,
     coordinator: Mutex<()>,
+    /// How many writers want the coordinator lock.
+    waiting: AtomicUsize,
     pub(crate) queue: Mutex<QueueIndex>,
     pub(crate) passenger: Mutex<Option<Passenger>>,
     /// Tenants whose newest change by scope is unknown because of damage.
     pub(crate) unmarked: Mutex<HashSet<Uuid>>,
+    /// What rests on each event is unknown because of damage.
+    pub(crate) unlisted: AtomicBool,
     writable: AtomicBool,
     fault: Option<FaultHook>,
 }
@@ -125,7 +134,14 @@ fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, Store
         // in it is private.
         create_private(path)?;
     }
-    let mut options = rocksdb::Options::default();
+    // The manifest has the first and last key of every file, also of those that are gone,
+    // and keys can have names in them. So each change of files starts a new one. That is
+    // cheap: it is small, and files change only with every flush or compaction.
+    let mut options = rocksdb::Options::default()
+        .get_options_from_string("max_manifest_file_size=0;max_manifest_space_amp_pct=0")?;
+    // Large files reach the disk in small portions, or one long sync would hold up the
+    // short ones that captures wait for.
+    options.set_bytes_per_sync(1024 * 1024);
     // Once initialized, missing files mean lost data, never a new store.
     options.create_if_missing(!format.initialized);
     options.create_missing_column_families(!format.initialized);
@@ -140,16 +156,16 @@ fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, Store
     let created = path.join("CURRENT").exists();
     let existing = if created { DB::list_cf(&options, path)? } else { Vec::new() };
     let has = |family: &str| existing.iter().any(|name| name == family);
-    let (has_vectors, has_facts) = (has(VECTORS), has(KNOWLEDGE));
-    if has_facts {
-        families.push(ColumnFamilyDescriptor::new(KNOWLEDGE, record_options()));
-    }
+    let has_vectors = has(VECTORS);
+    // Families that later versions added.
+    let (known, added): (Vec<_>, Vec<_>) = [KNOWLEDGE, ERASURES].into_iter().partition(|f| has(f));
+    families.extend(known.iter().map(|name| ColumnFamilyDescriptor::new(*name, record_options())));
     if has_vectors {
         families.push(ColumnFamilyDescriptor::new(VECTORS, vector_options()));
     }
     let mut db = DB::open_cf_descriptors(&options, path, families)?;
-    if !has_facts {
-        db.create_cf(KNOWLEDGE, &record_options())?;
+    for name in added {
+        db.create_cf(name, &record_options())?;
     }
     if vectors && !has_vectors {
         db.create_cf(VECTORS, &vector_options())?;
@@ -158,6 +174,15 @@ fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, Store
     // or a later start would see records after a torn one and refuse to run.
     File::open(path)?.sync_all()?;
     Ok(db)
+}
+
+/// What a new store starts with.
+fn first_records(db: &DB, store_id: Uuid) -> Result<WriteBatch, StoreError> {
+    let mut batch = WriteBatch::default();
+    batch.put_cf(family(db, META)?, STORE_ID, encode(&store_id)?);
+    // There is nothing to list yet.
+    batch.put_cf(family(db, META)?, DEPENDENTS_LISTED, encode(&true)?);
+    Ok(batch)
 }
 
 impl Store {
@@ -182,8 +207,7 @@ impl Store {
                 return Err(StoreError::Inconsistent("database has no identity"));
             }
             None => {
-                let record = encode(&format.store_id)?;
-                db.put_cf_opt(family(&db, META)?, STORE_ID, record, &durable())?;
+                db.write_opt(first_records(&db, format.store_id)?, &durable())?;
                 directory.record_write(&mut log)?;
             }
         }
@@ -194,14 +218,17 @@ impl Store {
             data_dir: data_dir.to_owned(),
             id: format.store_id,
             coordinator: Mutex::new(()),
+            waiting: AtomicUsize::default(),
             queue: Mutex::default(),
             passenger: Mutex::default(),
             unmarked: Mutex::default(),
+            unlisted: AtomicBool::new(false),
             writable: AtomicBool::new(true),
             fault: options.fault,
         };
         store.load_queue()?;
         store.mark_old_scopes()?;
+        store.list_dependents()?;
         Ok(store)
     }
 
@@ -236,13 +263,26 @@ impl Store {
     /// Takes the coordinator lock. Hold it from the first conditional read
     /// until the commit returns.
     pub(crate) fn begin(&self) -> Result<MutexGuard<'_, ()>, StoreError> {
+        self.waiting.fetch_add(1, Ordering::Relaxed);
         // The lock guards no data, so a panicked holder leaves nothing torn.
         let guard = self.coordinator.lock().unwrap_or_else(PoisonError::into_inner);
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
         if self.writable.load(Ordering::Acquire) {
             Ok(guard)
         } else {
             Err(StoreError::WritesDisabled)
         }
+    }
+
+    /// Like [`Self::begin`], for work in the background with many writes in a row. The lock
+    /// is not fair: without this, whoever just released it gets it again before a request
+    /// that waits for it has woken up.
+    pub(crate) fn begin_last(&self) -> Result<MutexGuard<'_, ()>, StoreError> {
+        let end = Instant::now() + BACKGROUND_PATIENCE;
+        while self.waiting.load(Ordering::Relaxed) > 0 && Instant::now() < end {
+            sleep(Duration::from_micros(100));
+        }
+        self.begin()
     }
 
     /// Writes one synced batch. After a failure the durable outcome is unknown,
@@ -278,6 +318,16 @@ impl Store {
     fn record_write(&self) -> Result<(), StoreError> {
         // Only changed after the disk is, so a panicked holder leaves nothing torn.
         self.files.lock().unwrap_or_else(PoisonError::into_inner).record_write()
+    }
+
+    /// The number of the log that receives writes.
+    pub(crate) fn live_log(&self) -> u64 {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner).log.number()
+    }
+
+    /// Notes whether this process may make `RocksDB` start new logs.
+    pub(crate) fn let_log_move(&self, may_move: bool) {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner).log.may_move = may_move;
     }
 
     fn reach(&self, point: FaultPoint) -> Result<(), StoreError> {

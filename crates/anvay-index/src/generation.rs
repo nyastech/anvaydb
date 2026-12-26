@@ -1,7 +1,9 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use anvay_core::{ScopePath, Timestamp};
 use anvay_storage::StoreError;
@@ -9,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use tantivy::columnar::Column;
 use tantivy::directory::error::OpenReadError;
 use tantivy::directory::{Directory, MmapDirectory};
+use tantivy::index::SegmentId;
 use tantivy::schema::{
     FAST, Field, INDEXED, IndexRecordOption, STRING, Schema, TextFieldIndexing, TextOptions,
 };
@@ -26,6 +29,10 @@ use crate::{Words, split};
 /// One thread is enough for the write rate, and keeps memory within this.
 const WRITER_MEMORY: usize = 64 * 1024 * 1024;
 
+/// How long to wait for replaced files to be deleted. Otherwise it is tried again later.
+const UNTIL_DELETED: Duration = Duration::from_secs(1);
+const PAUSE: Duration = Duration::from_millis(20);
+
 /// Tantivy's record of the files it made.
 const FILE_LIST: &str = ".managed.json";
 
@@ -39,7 +46,7 @@ pub enum IndexError {
     Store(#[from] StoreError),
     #[error("the server is stopping")]
     Stopped,
-    #[error("the index folder cannot be used")]
+    #[error("the index folder cannot be used: {0}")]
     Folder(#[from] std::io::Error),
 }
 
@@ -316,6 +323,69 @@ impl Generation {
         Ok(())
     }
 
+    fn with_writer<T>(&self, act: impl FnOnce(&mut IndexWriter) -> T) -> Result<T, IndexError> {
+        let mut place = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut writer = match place.take() {
+            Some(writer) => writer,
+            None => new_writer(&self.index)?,
+        };
+        let done = act(&mut writer);
+        *place = Some(writer);
+        drop(place);
+        Ok(done)
+    }
+
+    /// Merges each segment with deleted documents into one without them. Returns whether
+    /// this worked for all of them, and no file from before is left.
+    pub(crate) fn rewrite(&self) -> Result<bool, IndexError> {
+        let mut rewritten = true;
+        for segment in self.index.searchable_segment_metas()? {
+            if !segment.has_deletes() {
+                continue;
+            }
+            // It fails if another merge of the segment ends first. If that began before the
+            // deletion, what it makes has the deleted text too, and must be merged again.
+            let merging = self.with_writer(|writer| writer.merge(&[segment.id()]))?;
+            if let Err(error) = merging.wait() {
+                tracing::debug!(%error, "a part of the text index was not rewritten");
+                rewritten = false;
+            }
+        }
+        // Searches must no longer use the old files either.
+        self.reader.reload()?;
+        Ok(self.replaced_files_go()? && rewritten)
+    }
+
+    /// Deletes the files of segments that were replaced. Returns whether all are gone.
+    fn replaced_files_go(&self) -> Result<bool, IndexError> {
+        let waiting = self.unused_files()?;
+        let end = Instant::now() + UNTIL_DELETED;
+        loop {
+            // A search that began before can keep some for a moment.
+            self.with_writer(|writer| writer.garbage_collect_files())?.wait()?;
+            if self.unused_files()?.is_disjoint(&waiting) {
+                return Ok(true);
+            }
+            if Instant::now() > end {
+                return Ok(false);
+            }
+            sleep(PAUSE);
+        }
+    }
+
+    /// The files of segments that no search can use. Those that are only being written
+    /// are among them until they are committed.
+    fn unused_files(&self) -> Result<HashSet<PathBuf>, IndexError> {
+        let mut files = self.index.directory().list_managed_files();
+        let used = self.index.searchable_segment_ids()?;
+        let used: HashSet<_> = used.iter().map(SegmentId::uuid_string).collect();
+        files.retain(|file| {
+            let name = file.to_str().and_then(|name| name.split('.').next()).unwrap_or_default();
+            SegmentId::from_uuid_string(name).is_ok() && !used.contains(name)
+        });
+        Ok(files)
+    }
+
     fn document(&self, update: &Update<'_>, document: &Document<'_>) -> TantivyDocument {
         let Fields { event, scope, exact, roots, .. } = self.fields;
         let Update { tenant, event_id, .. } = *update;
@@ -335,3 +405,6 @@ impl Generation {
         fields
     }
 }
+
+#[cfg(test)]
+mod tests;

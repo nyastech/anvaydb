@@ -1,0 +1,56 @@
+seed = 20261227
+runs = 5
+events = 100000
+facts = 20000
+scopes = 100
+# Sources per erasure, and erasures per run.
+sizes = [1, 100, 10000]
+erasures = [200, 20, 1]
+captures_per_second = 5
+recalls_per_second = 20
+clients = 16
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "model_changes"
+min = 5000
+
+[[gate]]
+metric = "model_mismatches"
+max = 0
+
+[[gate]]
+metric = "erase_runs"
+min = 5
+
+[[gate]]
+metric = "erase_1_p95_ms"
+max = 20
+
+[[gate]]
+metric = "erase_100_p95_ms"
+max = 100
+
+[[gate]]
+metric = "erase_10000_max_ms"
+max = 1000
+
+[[gate]]
+metric = "complete_10000_max_s"
+max = 120
+
+[[gate]]
+metric = "visible_after_erasure"
+max = 0
+
+[[gate]]
+metric = "erase_errors"
+max = 0
+
+[[gate]]
+metric = "capture_p95_ms"
+max = 20
+
+[[gate]]
+metric = "recall_p95_ms"
+max = 100

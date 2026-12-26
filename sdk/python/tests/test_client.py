@@ -117,6 +117,30 @@ class RealServer(unittest.TestCase):
         self.assertEqual((closed_by.sources, closed_by.reason), ((source,), "cancelled"))
         self.assertEqual((withdrawn.more, withdrawn.unreadable), (False, False))
 
+    def test_erasure(self):
+        source = self.capture("sdk-erase", text="quokka").event_id
+        self.client.record_fact(
+            SCOPE, "sdk quokka", "colour", "red", valid_from="2026-01-01T00:00:00Z", sources=[source]
+        )
+        unknown = "01890a5d-ac96-774b-bcce-b302099a8057"
+        erased = self.client.erase(SCOPE, [source, unknown])
+        self.assertEqual((erased.erased, erased.not_found), (1, (unknown,)))
+        with self.assertRaises(anvaydb.NotFound):
+            self.client.event(source)
+        self.assertEqual(self.client.ask(SCOPE, "sdk quokka").claims, ())
+        with self.assertRaises(anvaydb.Conflict) as caught:
+            self.capture("sdk-erase", text="quokka")
+        self.assertEqual((caught.exception.code, caught.exception.existing_event_id), ("ERASED", None))
+        self.client.wait_until_erased(erased, timeout=30)
+        self.assertEqual(self.client.erasure(erased.erasures[0])["status"], "complete")
+        self.assertEqual(self.client.erase(SCOPE, [source]).erasures, erased.erasures)
+        with self.assertRaises(anvaydb.NotFound):
+            self.client.erasure(unknown)
+        with self.assertRaises(anvaydb.InvalidRequest):
+            self.client.erase(SCOPE, [])
+        with self.assertRaises(anvaydb.RequestTimeout):
+            self.client.wait_until_erased(erased, timeout=0)
+
     def test_missing_vectors_can_be_told_apart(self):
         for semantic in ("ok", "partial", "unavailable"):
             pack = {"layers": {}, "index": {"up_to_date": True}, "semantic": semantic}

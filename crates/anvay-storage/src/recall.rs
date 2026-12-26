@@ -77,7 +77,7 @@ impl Store {
         Ok(self.location(tenant, event_id)?.map(|location| location.sequence))
     }
 
-    /// Whether a change after `position` added or replaced an event of this
+    /// Whether a change after `position` added, replaced or erased an event of this
     /// scope. The tenant's other scopes do not affect the answer, or it would tell
     /// a caller about scopes that they may not see.
     ///

@@ -2,6 +2,8 @@
 //! `docs/decisions/0009-facts-and-time.md`.
 
 mod history;
+mod listing;
+mod purge;
 mod read;
 
 use anvay_core::{
@@ -75,7 +77,7 @@ struct Head {
     revision: u64,
     /// The number of its latest entry in the change log.
     sequence: u64,
-    /// The same for the latest change of a verified value, or 0.
+    /// The same for the latest change of a verified value or erasure of any, or 0.
     verified_sequence: u64,
     /// When it first and last changed.
     created_at: Timestamp,
@@ -84,14 +86,19 @@ struct Head {
 
 impl Head {
     fn after(
-        old: Option<Self>, claim: &Claim, change: &Change, sequence: u64, now: Timestamp,
+        old: Option<Self>, last_revision: u64, claim: &Claim, change: &Change, sequence: u64,
+        now: Timestamp,
     ) -> Self {
         let created_at = old.as_ref().map_or(now, |old| old.created_at);
-        let (cardinality, revision, verified_sequence) =
-            old.map_or((None, 0, 0), |old| (old.cardinality, old.revision, old.verified_sequence));
+        let (cardinality, revision, verified_sequence) = old
+            .map_or((None, last_revision, 0), |old| {
+                (old.cardinality, old.revision, old.verified_sequence)
+            });
         let cardinality = match change {
             Change::Record { verified: true, cardinality, .. } => Some(*cardinality),
-            _ => cardinality,
+            Change::Record { .. } => cardinality,
+            // Without one, the value that had decided it is erased.
+            Change::Correct { .. } => cardinality.or(Some(Cardinality::One)),
         };
         let revision = revision + u64::from(change.is_verified());
         let verified_sequence = if change.is_verified() { sequence } else { verified_sequence };
@@ -110,8 +117,12 @@ struct Place {
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     actor: Principal,
-    fingerprint: Fingerprint,
+    /// Nothing once all that the request rested on is erased.
+    fingerprint: Option<Fingerprint>,
     recorded: Recorded,
+    /// Older versions did not store them.
+    #[serde(default)]
+    sources: Vec<Uuid>,
 }
 
 /// The tenant and scope that a call may touch.
@@ -275,12 +286,20 @@ impl Store {
             return Ok(recorded);
         }
         self.check_sources(identity, request, now)?;
+        let claim_id = request.claim.id(space.scope);
+        if self.erasing(space.tenant, space.scope)? > 0 {
+            // What is hidden must not contradict the change.
+            self.purge_known(space, claim_id)?;
+        }
         let mut batch = WriteBatch::default();
         let recorded = self.write_claim(&mut batch, space, request, &basis, now)?;
         if let Some(key) = &request.idempotency_key {
-            let receipt = Receipt { actor: basis.actor, fingerprint, recorded };
+            let (actor, sources) = (basis.actor, basis.sources);
+            let receipt = Receipt { actor, fingerprint: Some(fingerprint), recorded, sources };
             self.put(&mut batch, KNOWLEDGE, &space.receipt(key), &receipt)?;
         }
+        let key = request.idempotency_key.as_deref();
+        self.list_sources(&mut batch, space, &request.sources, claim_id, key)?;
         self.commit(batch)?;
         Ok(recorded)
     }
@@ -292,7 +311,12 @@ impl Store {
         match self.get::<Receipt>(KNOWLEDGE, &space.receipt(key))? {
             None => Ok(None),
             Some(receipt) if receipt.actor != *actor => Err(StoreError::KeyTaken),
-            Some(receipt) if receipt.fingerprint != fingerprint => Err(StoreError::FactKeyReused),
+            Some(receipt) if self.is_receipt_erased(space.tenant, &receipt)? => {
+                Err(StoreError::Erased)
+            }
+            Some(receipt) if receipt.fingerprint != Some(fingerprint) => {
+                Err(StoreError::FactKeyReused)
+            }
             Some(receipt) => Ok(Some(Recorded { replayed: true, ..receipt.recorded })),
         }
     }
@@ -378,7 +402,12 @@ impl Store {
             return Err(InvalidInput::new("valid", "the claim has too many spans").into());
         }
         self.put_known(batch, &space.versions(Kind::Known, claim_id), &places, freed, &added)?;
-        let head = Head::after(head, claim, change, sequence, now);
+        let last_revision = if head.is_none() {
+            self.get(KNOWLEDGE, &purge::last_revision_key(space.tenant, claim_id))?.unwrap_or(0)
+        } else {
+            0
+        };
+        let head = Head::after(head, last_revision, claim, change, sequence, now);
         self.put_head(batch, space, claim_id, &head)?;
         let revision = change.is_verified().then_some(head.revision);
         Ok(Recorded { claim_id, revision, recorded_at: now, replayed: false })

@@ -164,6 +164,8 @@ pub struct TextIndex {
     folder: Folder,
     live: RwLock<Option<Arc<Live>>>,
     stopping: AtomicBool,
+    /// Held while the index is built or its files are rewritten.
+    building: Mutex<()>,
 }
 
 impl TextIndex {
@@ -181,6 +183,7 @@ impl TextIndex {
             folder,
             live: RwLock::new(live.map(Arc::new)),
             stopping: AtomicBool::new(false),
+            building: Mutex::default(),
         }
     }
 
@@ -289,15 +292,36 @@ impl TextIndex {
         self.stopping.store(true, Ordering::Relaxed);
     }
 
+    /// Rewrites every file that still has text of removed documents, which are otherwise
+    /// only marked. Returns `false` if some may be left. It covers what the live
+    /// generation had applied before the call, and can run beside [`Self::step`].
+    ///
+    /// # Errors
+    /// Fails if the files cannot be read or written.
+    pub fn rewrite(&self) -> Result<bool, IndexError> {
+        // A generation that is being built may have read a text before it was removed.
+        let _building = self.building.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(live) = self.live() else { return Ok(false) };
+        // An earlier generation that could not be removed still has all its text.
+        // What can be removed goes nevertheless.
+        let cleaned = self.folder.clean(Some(live.id));
+        let rewritten = live.generation.rewrite()?;
+        // Or a power loss could bring the files back.
+        self.folder.sync(live.id)?;
+        cleaned?;
+        Ok(rewritten)
+    }
+
     /// `keep` stays until the new generation replaces it.
     fn rebuild(&self, keep: Option<Uuid>) -> Result<(), IndexError> {
+        let _building = self.building.lock().unwrap_or_else(PoisonError::into_inner);
         // What earlier attempts left behind could fill the disk.
         clean(&self.folder, keep);
         let id = self.folder.start()?;
         let result = self.build(id);
         if result.is_err() && self.folder.live() != Some(id) {
             // Or repeated attempts on a full disk would keep it full.
-            if let Err(error) = std::fs::remove_dir_all(self.folder.path(id)) {
+            if let Err(error) = self.folder.remove(id) {
                 tracing::warn!(%error, "an unfinished text index was not removed");
             }
         }

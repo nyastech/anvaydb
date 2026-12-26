@@ -108,7 +108,7 @@ struct AskBody {
     limit: usize,
 }
 
-async fn read<T: DeserializeOwned>(request: Request) -> Result<T, ApiError> {
+pub async fn read<T: DeserializeOwned>(request: Request) -> Result<T, ApiError> {
     if !is_json(request.headers()) {
         return Err(ApiError::not_json());
     }

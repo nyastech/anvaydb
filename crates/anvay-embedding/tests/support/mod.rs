@@ -42,6 +42,8 @@ pub enum Behaviour {
     /// Works through requests one by one, even if nobody waits any more, and takes
     /// this long for each text.
     InOrder(Duration),
+    /// Refuses a request with a longer text than this, but only after this long.
+    RefuseLate(usize, Duration),
     Hang,
 }
 
@@ -75,6 +77,35 @@ async fn take_turn(fake: &Arc<Fake>, time: Duration) {
     tokio::spawn(work).await.unwrap();
 }
 
+/// What it answers if it does not work.
+async fn trouble(behaviour: Behaviour, texts: &[String]) -> Option<Response> {
+    match behaviour {
+        Behaviour::Answer(status, body) => {
+            return Some((StatusCode::from_u16(status).unwrap(), body).into_response());
+        }
+        Behaviour::RefuseText(bad) if texts.iter().any(|text| text.contains(bad)) => {
+            return Some(StatusCode::BAD_REQUEST.into_response());
+        }
+        Behaviour::FailText(bad, status) if texts.iter().any(|text| text.contains(bad)) => {
+            return Some(StatusCode::from_u16(status).unwrap().into_response());
+        }
+        Behaviour::Longest(most) if texts.iter().any(|text| text.len() > most) => {
+            return Some(StatusCode::BAD_REQUEST.into_response());
+        }
+        Behaviour::Redirect(url) => {
+            return Some((StatusCode::TEMPORARY_REDIRECT, [("location", url)]).into_response());
+        }
+        Behaviour::Most(most) if texts.len() > most => std::future::pending::<()>().await,
+        Behaviour::RefuseLate(most, time) if texts.iter().any(|text| text.len() > most) => {
+            tokio::time::sleep(time).await;
+            return Some(StatusCode::BAD_REQUEST.into_response());
+        }
+        Behaviour::Hang => std::future::pending::<()>().await,
+        _ => {}
+    }
+    None
+}
+
 async fn answer(
     State(fake): State<Arc<Fake>>, headers: HeaderMap, Json(body): Json<Value>,
 ) -> Response {
@@ -87,25 +118,8 @@ async fn answer(
     if let Behaviour::InOrder(time) = behaviour {
         take_turn(&fake, time * u32::try_from(texts.len()).unwrap()).await;
     }
-    match behaviour.clone() {
-        Behaviour::Answer(status, body) => {
-            return (StatusCode::from_u16(status).unwrap(), body).into_response();
-        }
-        Behaviour::RefuseText(bad) if texts.iter().any(|text| text.contains(bad)) => {
-            return StatusCode::BAD_REQUEST.into_response();
-        }
-        Behaviour::FailText(bad, status) if texts.iter().any(|text| text.contains(bad)) => {
-            return StatusCode::from_u16(status).unwrap().into_response();
-        }
-        Behaviour::Longest(most) if texts.iter().any(|text| text.len() > most) => {
-            return StatusCode::BAD_REQUEST.into_response();
-        }
-        Behaviour::Redirect(url) => {
-            return (StatusCode::TEMPORARY_REDIRECT, [("location", url)]).into_response();
-        }
-        Behaviour::Most(most) if texts.len() > most => std::future::pending::<()>().await,
-        Behaviour::Hang => std::future::pending::<()>().await,
-        _ => {}
+    if let Some(trouble) = trouble(behaviour.clone(), &texts).await {
+        return trouble;
     }
     let zero = if let Behaviour::ZeroText(bad) = &behaviour { *bad } else { "\0" };
     let item = |(index, text): (usize, &String)| {

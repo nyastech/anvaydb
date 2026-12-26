@@ -1,8 +1,9 @@
 //! Measures the text index, how soon events become searchable, and recall under
 //! load. Prints JSON. See `verification/V05a`, `V03b`, `V06a`,
-//! `V07`, `V09a` and `V09b`.
+//! `V07`, `V09a`, `V09b` and `V10a`.
 
 mod data;
+mod erase;
 mod facts;
 mod frozen;
 mod hybrid;
@@ -37,6 +38,7 @@ enum Measure {
     Vectors,
     Hybrid,
     Facts,
+    Erase,
     /// Prints the address of a synthetic embedding provider, and serves it until
     /// stopped.
     Provider,
@@ -153,6 +155,13 @@ async fn measure_facts(args: &Args) -> Result<()> {
     outcome
 }
 
+async fn measure_erasures(args: &Args) -> Result<()> {
+    let mut runs = Vec::new();
+    let outcome = erase::run(args, &mut runs).await;
+    report(args, "erasures", &outcome, &runs, &erase::metrics(&runs))?;
+    outcome
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
@@ -177,6 +186,7 @@ async fn main() -> Result<()> {
             outcome
         }
         Measure::Facts => measure_facts(&args).await,
+        Measure::Erase => measure_erasures(&args).await,
         Measure::Hybrid => measure_hybrid(&args).await,
         Measure::Provider => {
             let url = provider::start(hybrid::PROVIDER_DELAY).await?;

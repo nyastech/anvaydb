@@ -134,6 +134,23 @@ class Pack:
     more_facts: bool = False
 
 
+@dataclass(frozen=True)
+class Erased:
+    """The events are hidden. Their data is removed from all files once every one of
+    ``erasures`` is complete."""
+
+    erasures: tuple[str, ...]
+    #: Events that this request erased. A repeated request erases none.
+    erased: int
+    #: Those that do not exist in the scope.
+    not_found: tuple[str, ...]
+
+
+def _pause(deadline: float) -> None:
+    """Waits before asking again, but not beyond the deadline."""
+    time.sleep(max(0.0, min(0.1, deadline - time.monotonic())))
+
+
 def _event(item: Mapping[str, Any]) -> Event:
     context = item["context"]
     return Event(
@@ -560,7 +577,42 @@ class Client:
                 return
             if status == "failed":
                 raise AnvayError("the event's processing failed; an operator can replay it")
-            time.sleep(min(0.1, left))
+            _pause(deadline)
+
+    def erase(
+        self, scope: str, event_ids: Iterable[str], *, timeout: float | None = None
+    ) -> Erased:
+        """Erases up to 10,000 events, and facts that rest on nothing else. Repeat it
+        after a timeout. This cannot be undone."""
+        body = {"scope": scope, "event_ids": [str(event_id) for event_id in event_ids]}
+        found = self._send("POST", "/v1/events/erase", body, timeout=timeout)
+        with not_understood():
+            return Erased(
+                erasures=tuple(found["erasures"]),
+                erased=found["erased"],
+                not_found=tuple(found["not_found"]),
+            )
+
+    def erasure(self, erasure_id: str, *, timeout: float | None = None) -> dict[str, Any]:
+        """How far an erasure is. Its ``status`` is ``purging`` or ``complete``."""
+        return self._send("GET", f"/v1/erasures/{quote(erasure_id, safe='')}", timeout=timeout)
+
+    def wait_until_erased(self, erased: Erased, *, timeout: float = 60.0) -> None:
+        """Returns once no file of the server has the data of the events that were found.
+        Check ``erased.not_found`` as well: those are not in the scope, and may still
+        exist in another one."""
+        deadline = time.monotonic() + timeout
+        for erasure_id in erased.erasures:
+            while True:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise RequestTimeout("the erasure was not complete in time")
+                found = self.erasure(erasure_id, timeout=min(left, self._timeout))
+                with not_understood():
+                    status = found["status"]
+                if status == "complete":
+                    break
+                _pause(deadline)
 
     def _send(
         self, method: str, path: str, body: Any = None, *, timeout: float | None = None

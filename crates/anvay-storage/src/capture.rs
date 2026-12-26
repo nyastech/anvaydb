@@ -24,7 +24,7 @@ pub fn location_key(tenant: Uuid, event_id: Uuid) -> Vec<u8> {
     Key::tenant(Kind::EventById, tenant).fixed(event_id.as_bytes()).into_bytes()
 }
 
-fn receipt_key(tenant: Uuid, scope: &ScopePath, key: &str) -> Vec<u8> {
+pub fn receipt_key(tenant: Uuid, scope: &ScopePath, key: &str) -> Vec<u8> {
     Key::tenant(Kind::Receipt, tenant).text(scope.as_str()).text(key).into_bytes()
 }
 
@@ -74,7 +74,10 @@ impl Store {
             None => Ok(None),
             // Replaying would report success for an event this actor never sent.
             Some(receipt) if receipt.actor != *identity.principal() => Err(StoreError::KeyTaken),
-            Some(receipt) if receipt.fingerprint == fingerprint => {
+            Some(receipt) if self.is_erased(identity.tenant(), receipt.event_id)? => {
+                Err(StoreError::Erased)
+            }
+            Some(receipt) if receipt.fingerprint == Some(fingerprint) => {
                 Ok(Some(Captured { event_id: receipt.event_id, replayed: true }))
             }
             Some(receipt) => {
@@ -92,7 +95,8 @@ impl Store {
         let location = EventLocation { scope: scope.clone(), sequence };
         self.put(batch, EVENTS, &location_key(tenant, event_id), &location)?;
         if let Some(key) = &event.request.idempotency_key {
-            let receipt = Receipt { event_id, actor: event.actor.clone(), fingerprint };
+            let actor = event.actor.clone();
+            let receipt = Receipt { event_id, actor, fingerprint: Some(fingerprint) };
             self.put(batch, EVENTS, &receipt_key(tenant, scope, key), &receipt)?;
         }
         self.mark_scope(batch, tenant, scope, sequence)?;

@@ -103,6 +103,7 @@ impl From<StoreError> for ApiError {
             StoreError::FactKeyReused => {
                 Self::new(StatusCode::CONFLICT, "PAYLOAD_MISMATCH", error.to_string())
             }
+            StoreError::Erased => Self::new(StatusCode::CONFLICT, "ERASED", error.to_string()),
             StoreError::JobNotFailed => {
                 Self::new(StatusCode::CONFLICT, "JOB_NOT_FAILED", error.to_string())
             }

@@ -32,11 +32,15 @@ impl Store {
     /// Fails if the scan fails.
     pub fn tenants(&self) -> Result<Vec<Uuid>, StoreError> {
         let prefix = Key::global(Kind::Tenant).into_bytes();
-        let tenant = |key: &[u8]| {
-            let id = key.strip_prefix(prefix.as_slice()).ok_or(StoreError::Corrupt)?;
-            Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)
-        };
-        self.scan::<bool>(ACCESS, &prefix)?.iter().map(|(key, _)| tenant(key)).collect()
+        let mut tenants = Vec::new();
+        let mode = IteratorMode::From(&prefix, Direction::Forward);
+        for entry in self.db.iterator_cf(self.family(ACCESS)?, mode) {
+            // Its value says nothing, so damage there must not stop all others.
+            let (key, _) = entry?;
+            let Some(id) = key.strip_prefix(prefix.as_slice()) else { break };
+            tenants.push(Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)?);
+        }
+        Ok(tenants)
     }
 
     /// The sequence of the tenant's newest change, or 0 before the first.
@@ -163,8 +167,8 @@ impl Store {
         self.change_event(tenant, event_id, Some(content))
     }
 
-    /// Removes an event and its content. For tests until phase 6 adds public
-    /// deletion: it checks no access and keeps the retry receipt.
+    /// Removes an event and its content. For tests of what
+    /// follows the change log. It checks no access, and purges nothing.
     ///
     /// # Errors
     /// Fails if the event does not exist or the write is not durable.

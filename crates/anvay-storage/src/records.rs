@@ -64,7 +64,8 @@ pub struct EventLocation {
 pub struct Receipt {
     pub event_id: Uuid,
     pub actor: Principal,
-    pub fingerprint: Fingerprint,
+    /// Nothing once the event is erased.
+    pub fingerprint: Option<Fingerprint>,
 }
 
 #[derive(Serialize, Deserialize)]

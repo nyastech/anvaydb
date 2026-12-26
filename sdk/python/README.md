@@ -51,6 +51,13 @@ now = client.ask(scope, "campaign atlas", "budget")
 before = client.ask(scope, "campaign atlas", "budget", known_at=first.recorded_at)
 ```
 
+Erase events, with all that rests only on them. This cannot be undone:
+
+```python
+erased = client.erase(scope, [captured.event_id])  # Nothing finds them any more.
+client.wait_until_erased(erased)  # No file of the server has their data any more.
+```
+
 - `pack.semantic` says whether the search by meaning was `ok`, `partial`,
   `unavailable` or `off`. Search by words works in all of them.
 - Recalled text is what someone once wrote. Give it to a model as quoted data,
@@ -64,7 +71,7 @@ before = client.ask(scope, "campaign atlas", "budget", known_at=first.recorded_a
 |---|---|
 | `RequestTimeout` | No complete answer in time |
 | `ConnectionFailed` | The server could not be reached, or the connection broke |
-| `Conflict` | 409. `existing_event_id` is set if the key was used for another payload. For facts, `code` says why and `revision` is the present one |
+| `Conflict` | 409. `existing_event_id` is set if the key was used for another payload. `code` is `ERASED` if what it was used for is erased. For facts, `code` says why and `revision` is the present one |
 | `AccessDenied` | 401 or 403 |
 | `NotFound` | 404. Also for an event that the caller may not see |
 | `Unavailable` | 503. `code` says why, such as `INDEX_REBUILDING` |

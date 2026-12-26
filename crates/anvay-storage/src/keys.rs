@@ -12,12 +12,16 @@ pub const CHANGES: &str = "changes";
 pub const VECTORS: &str = "vectors";
 /// Facts. Stores made before it get it when they are opened.
 pub const KNOWLEDGE: &str = "knowledge";
+/// What was erased. Stores made before it get it when they are opened.
+pub const ERASURES: &str = "erasures";
 pub const FAMILIES: [&str; 5] = [META, ACCESS, EVENTS, JOBS, CHANGES];
 
 pub const STORE_ID: &[u8] = b"store_id";
 pub const CONTROL_SEQUENCE: &[u8] = b"control_sequence";
 pub const NEWEST_VECTOR_SET: &[u8] = b"newest_vector_set";
 pub const PIPELINE: &[u8] = b"pipeline";
+/// Set once the facts that rest on each event are listed.
+pub const DEPENDENTS_LISTED: &[u8] = b"dependents_listed";
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -39,7 +43,7 @@ pub enum Kind {
     /// The scope that an event's vector is under.
     VectorPlace = 14,
     VectorPosition = 15,
-    /// The newest change that added or replaced an event of a scope.
+    /// The newest change that added, replaced or erased an event of a scope.
     NewestInScope = 16,
     /// A claim, ordered by scope, subject and predicate.
     Claim = 17,
@@ -54,6 +58,20 @@ pub enum Kind {
     ClosedByStart = 23,
     /// Set once the newest changes of all scopes of a tenant are recorded.
     ScopesMarked = 24,
+    Erasure = 25,
+    ErasedEvent = 26,
+    /// Erasures that are not complete.
+    Unfinished = 27,
+    /// How many erasures of a scope are not purged.
+    Erasing = 28,
+    /// A claim with a version that names an event as its source.
+    Dependent = 29,
+    /// The key of a request that named an event as its source.
+    DependentKey = 30,
+    /// The last revision of a claim of which nothing is left.
+    LastRevision = 31,
+    /// Set for a scope with a version whose sources could not be read when they were listed.
+    UnknownSources = 32,
 }
 
 #[derive(Clone)]

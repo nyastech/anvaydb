@@ -364,6 +364,52 @@ class GateTest(unittest.TestCase):
         for unusable in ([1, True, 5, 0], [True, True, 0, 0], [True, True, 5, -1]):
             self.assertIn("unusable", check(runs, changes + [unusable])[0])
 
+    def test_erasure_reports_must_support_their_metrics(self):
+        workload = {
+            "runs": 2, "events": 10, "facts": 2, "scopes": 3, "clients": 4, "sizes": [1, 2, 5],
+            "erasures": [2, 1, 1], "captures_per_second": 1, "recalls_per_second": 4,
+        }
+        times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}
+        group = lambda size, *each: {"size": size, "erase_ms": list(each), "complete_s": [1.5] * len(each)}
+        groups = [group(1, 3.0, 4.0), group(2, 5.0), group(5, 6.0)]
+        run = {
+            "events": 10, "facts": 2, "scopes": 3, "clients": 4, "groups": groups, "recalls": 40, "recall": times,
+            "captures": 10, "capture": times, "looked_for": 4, "visible": 0, "errors": 0, "seconds": 10.0,
+            "peak_rss_kib": 9,
+        }
+        runs, shares = [run | {"run": number} for number in range(2)], [[5, 0], [5, 0]]
+        metrics = {
+            "model_changes": 10, "model_mismatches": 0, "erase_runs": 2, "erase_1_p95_ms": 4.0,
+            "erase_100_p95_ms": 5.0, "erase_10000_max_ms": 6.0, "complete_10000_max_s": 1.5,
+            "visible_after_erasure": 0, "erase_errors": 0, "capture_p95_ms": 2.0, "recall_p95_ms": 2.0,
+        }
+        check = lambda runs, metrics=metrics, shares=shares: verify.check_erasures(workload, runs, shares, metrics)
+        self.assertEqual(check(runs), [])
+        for name in metrics:
+            self.assertTrue(check(runs, metrics | {name: metrics[name] + 1}))
+        with_last = lambda last: {"groups": groups[:2] + [last]}
+        self.rejects(check, runs, (
+            ({"events": 9}, "the workload"),
+            ({"facts": 1}, "the workload"),
+            ({"peak_rss_kib": 0}, "the workload"),
+            (with_last(group(4, 6.0)), "the workload"),
+            (with_last(group(5)), "every erasure"),
+            (with_last(group(5, 6.0) | {"complete_s": []}), "every erasure"),
+            (with_last(group(5, float("nan"))), "unusable time"),
+            (with_last(group(5, 7.0)), "erase_10000_max_ms"),
+            ({"seconds": 0, "recalls": 0, "captures": 0}, "unusable time"),
+            ({"seconds": -10.0, "recalls": 0, "captures": 0}, "unusable time"),
+            ({"recalls": 30}, "keep up its recalls"),
+            ({"captures": 5}, "keep up its captures"),
+            ({"looked_for": 3}, "look for"),
+            ({"visible": 1}, "visible_after_erasure"),
+            ({"errors": 1}, "erase_errors"),
+        ))
+        self.assertIn("exactly once", check(runs[:1] * 2)[0])
+        self.assertIn("model_mismatches", check(runs, shares=[[5, 0], [5, 1]])[0])
+        self.assertIn("model_changes", check(runs, shares=[[5, 0]])[0])
+        self.assertIn("unusable", check(runs, shares=[[5, 0], [5, -1]])[0])
+
     def test_vector_reports_must_support_their_metrics(self):
         workload = {"runs": 2, "selectivity": ["largest", "smallest"], "queries_per_group": 5, "workspaces": 10}
         times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}

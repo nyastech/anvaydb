@@ -75,7 +75,9 @@ impl Store {
                 break;
             }
             // It may have been replayed since the scan began.
-            if let Some(job) = self.job(tenant, event_id)?
+            // An erased event keeps its job until it is purged.
+            if !self.is_erased(tenant, event_id)?
+                && let Some(job) = self.job(tenant, event_id)?
                 && matches!(job.state, JobState::Failed { .. })
             {
                 page.jobs.push((event_id, job));

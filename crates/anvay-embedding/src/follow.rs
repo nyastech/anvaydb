@@ -288,7 +288,7 @@ impl Embeddings {
             .filter_map(|event| Some(event.state.as_ref()?.1.as_str()))
             .filter(|text| !text.trim().is_empty())
             .collect();
-        let results = match self.embed(&texts).await {
+        let results = match self.embed(tenant, &events, &texts).await? {
             Ok(vectors) => vectors.into_iter().map(Embedded::Vector).collect(),
             Err(error) => {
                 let sizes = (events.len(), texts.len());
@@ -368,21 +368,51 @@ impl Embeddings {
     }
 
     /// One vector per text. A single text that is refused is cut shorter, since
-    /// some models accept little.
-    async fn embed(&self, texts: &[&str]) -> Result<Vec<UnitVector>, ProviderError> {
+    /// some models accept little. The outer error is the store's.
+    async fn embed(
+        &self, tenant: Uuid, events: &[Pending], texts: &[&str],
+    ) -> Result<Result<Vec<UnitVector>, ProviderError>, EmbeddingError> {
         if texts.is_empty() {
-            return Ok(Vec::new());
+            return Ok(Ok(Vec::new()));
         }
         let result = self.provider.embed(texts, self.provider.timeout()).await;
-        let (&[mut text], Err(ProviderError::Refused)) = (texts, &result) else { return result };
+        let (&[mut text], Err(ProviderError::Refused)) = (texts, &result) else {
+            return Ok(result);
+        };
         while text.len() > SHORTEST_TEXT {
+            // The event may have been erased while the provider had it.
+            if !self.is_current(tenant, events).await? {
+                break;
+            }
             text = text.get(..text.floor_char_boundary(text.len() / 2)).unwrap_or_default();
             let result = self.provider.embed(&[text], self.provider.timeout()).await;
             if !matches!(result, Err(ProviderError::Refused)) {
-                return result;
+                return Ok(result);
             }
         }
-        result
+        Ok(result)
+    }
+
+    /// Whether the store still has the events whose texts are sent as they were read.
+    async fn is_current(&self, tenant: Uuid, events: &[Pending]) -> Result<bool, EmbeddingError> {
+        let sent = |event: &Pending| {
+            let (sequence, text) = event.state.as_ref()?;
+            (!text.trim().is_empty()).then_some((event.event_id, *sequence))
+        };
+        let read: Vec<_> = events.iter().filter_map(sent).collect();
+        let check = move |store: &Store, _: &VectorSet| {
+            for (event_id, sequence) in read {
+                let now = match store.event_to_index(tenant, event_id) {
+                    Err(error) if error.is_damage() => None,
+                    event => event?,
+                };
+                if now.is_none_or(|event| event.sequence != sequence) {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        };
+        self.storage(check).await
     }
 
     /// Finds out whether a failure is due to the texts. If the provider does not
