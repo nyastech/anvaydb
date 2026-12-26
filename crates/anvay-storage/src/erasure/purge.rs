@@ -54,8 +54,10 @@ impl Store {
             };
             hidden.push(self.hidden(tenant, &erasure.scope, event_id)?);
         }
-        let ids = hidden.iter().map(|hidden| hidden.event_id);
-        erasure.had_facts |= self.purge_claims_of(tenant, &erasure.scope, ids)?;
+        let ids = || hidden.iter().map(|hidden| hidden.event_id);
+        erasure.had_facts |= self.purge_claims_of(tenant, &erasure.scope, ids())?;
+        erasure.had_votes |=
+            self.purge_votes_of(tenant, &erasure.scope, erasure.first_change, ids())?;
         let last = purged_to + hidden.len() as u64;
         self.purge_records(tenant, id, erasure, &hidden, last)
     }
@@ -95,6 +97,7 @@ impl Store {
             queue.push(self.delete_job(&mut batch, tenant, scope, *event_id)?);
             self.delete_vectors(&mut batch, &sets, tenant, scope, *event_id)?;
             self.forget_dependents(&mut batch, tenant, scope, *event_id)?;
+            self.forget_support(&mut batch, tenant, *event_id)?;
         }
         let more = purged_to < erasure.last_change;
         if more {

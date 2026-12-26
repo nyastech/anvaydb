@@ -2,6 +2,7 @@
 //! every write goes through its coordinator lock.
 
 mod access;
+mod beliefs;
 mod capture;
 mod changes;
 mod erasure;
@@ -20,6 +21,7 @@ mod vectors;
 mod wal;
 
 pub use access::Identity;
+pub use beliefs::{Belief, BeliefText, Promoted, Promotion, RecalledBeliefs, Vote};
 pub use capture::Captured;
 pub use changes::LoggedChange;
 pub use erasure::{Erased, Erasure, ErasureState, MAX_ERASED, Replaced, Unfinished};

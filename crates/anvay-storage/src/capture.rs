@@ -1,4 +1,4 @@
-use anvay_core::{Action, CaptureRequest, Fingerprint, ScopePath, Timestamp};
+use anvay_core::{Action, CaptureRequest, Fingerprint, Review, ScopePath, Timestamp};
 use rocksdb::WriteBatch;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
@@ -50,16 +50,24 @@ impl Store {
             self.confirm_durable()?;
             return Ok(captured);
         }
-        let (mut batch, aboard) = self.board(now);
         let tenant = identity.tenant();
+        // One that cannot count is no reason to refuse the event.
+        let review = Review::read(request, identity.principal()).unwrap_or_default();
+        let is_new = review.as_ref().map(|new| self.is_new_belief(tenant, &request.scope, new));
+        let is_new = is_new.transpose()?.unwrap_or(false);
+        let (mut batch, aboard) = self.board(now);
+        let last = self.advance(&mut batch, &sequence_key(tenant), 1 + u64::from(is_new))?;
         let event = Event {
             event_id: Uuid::now_v7(),
-            sequence: self.advance(&mut batch, &sequence_key(tenant), 1)?,
+            sequence: last - u64::from(is_new),
             recorded_at: now,
             actor: identity.principal().clone(),
             request: request.clone(),
         };
         let queued = self.add_event(&mut batch, tenant, &event, fingerprint)?;
+        if let Some(review) = review {
+            self.add_vote(&mut batch, tenant, &event, &review, is_new.then_some(last))?;
+        }
         self.commit(batch)?;
         self.requeue([queued]);
         self.arrive(aboard);
@@ -86,7 +94,7 @@ impl Store {
         }
     }
 
-    fn add_event(
+    pub(crate) fn add_event(
         &self, batch: &mut WriteBatch, tenant: Uuid, event: &Event, fingerprint: Fingerprint,
     ) -> Result<QueueChange, StoreError> {
         let Event { event_id, sequence, .. } = *event;

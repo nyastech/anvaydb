@@ -80,6 +80,7 @@ approves it.
 ## Erasing a review
 - Its vote is gone at once. A copy that is left keeps the vote.
 - An erased review does not bring back an earlier decision that it replaced, as with facts.
+  A review that is captured after the erasure counts, even if it was decided earlier.
 - A belief without any review left disappears with its names.
 - The erasure of a policy that goes with its reviews is not named in the reply, since the
   caller may not know the scope it was in. Its files are rewritten like those of any other.

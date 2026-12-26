@@ -75,6 +75,7 @@ impl Live {
 enum Subject {
     Event(Uuid),
     Claim(Uuid),
+    Belief(Uuid),
 }
 
 /// The present state of something that changed.
@@ -106,11 +107,18 @@ impl Subject {
                 time: claim.recorded_at,
                 text: claim.text,
             }),
+            Self::Belief(id) => store.belief_to_index(tenant, id)?.map(|belief| Present {
+                scope: belief.scope,
+                revision: belief.sequence,
+                // It has no time of its own.
+                time: Timestamp::from_micros(0),
+                text: belief.text,
+            }),
         })
     }
 
     const fn id(self) -> Uuid {
-        let (Self::Event(id) | Self::Claim(id)) = self;
+        let (Self::Event(id) | Self::Claim(id) | Self::Belief(id)) = self;
         id
     }
 }
@@ -137,6 +145,7 @@ impl Changed {
         let layer = match self.subject {
             Subject::Event(_) => Layer::Events,
             Subject::Claim(_) => Layer::Facts,
+            Subject::Belief(_) => Layer::Beliefs,
         };
         let document = self.now.as_ref().map(|now| Document {
             layer,
@@ -155,6 +164,7 @@ const fn subject_of(change: Change) -> Subject {
         | Change::Replace { event_id }
         | Change::Remove { event_id } => Subject::Event(event_id),
         Change::Claim { claim_id } => Subject::Claim(claim_id),
+        Change::Belief { belief_id } => Subject::Belief(belief_id),
     }
 }
 
@@ -235,6 +245,16 @@ impl TextIndex {
         &self, tenant: Uuid, scope: &ScopePath, text: &str, limit: usize,
     ) -> Result<Vec<Hit>, Unavailable> {
         self.search_layer(tenant, Layer::Facts, scope, text, limit)
+    }
+
+    /// Like [`Self::search`], for beliefs.
+    ///
+    /// # Errors
+    /// Fails while no complete index exists.
+    pub fn search_beliefs(
+        &self, tenant: Uuid, scope: &ScopePath, text: &str, limit: usize,
+    ) -> Result<Vec<Hit>, Unavailable> {
+        self.search_layer(tenant, Layer::Beliefs, scope, text, limit)
     }
 
     fn search_layer(
@@ -334,9 +354,8 @@ impl TextIndex {
         // Noted before the first event is read. See decision 0007.
         let mut noted = newest(&self.store)?;
         for (tenant, position) in &mut noted {
-            let filled = self
-                .fill(&live, *tenant, Layer::Events)
-                .and_then(|()| self.fill(&live, *tenant, Layer::Facts));
+            let mut layers = [Layer::Events, Layer::Facts, Layer::Beliefs].into_iter();
+            let filled = layers.try_for_each(|layer| self.fill(&live, *tenant, layer));
             match filled {
                 Err(IndexError::Store(error)) if error.is_damage() => {
                     tracing::error!(%error, "a list of events is damaged; replaying all changes");
@@ -366,7 +385,7 @@ impl TextIndex {
         if self.stopping.load(Ordering::Relaxed) { Err(IndexError::Stopped) } else { Ok(()) }
     }
 
-    /// Adds every event or claim that the tenant has now. Later ones are in the
+    /// Adds every event, claim or belief that the tenant has now. Later ones are in the
     /// change log.
     fn fill(&self, live: &Live, tenant: Uuid, layer: Layer) -> Result<(), IndexError> {
         let mut after = None;
@@ -375,6 +394,7 @@ impl TextIndex {
             let page = match layer {
                 Layer::Events => self.store.event_ids_after(tenant, after, REBUILD_PAGE),
                 Layer::Facts => self.store.claim_ids_after(tenant, after, REBUILD_PAGE),
+                Layer::Beliefs => self.store.belief_ids_after(tenant, after, REBUILD_PAGE),
             }?;
             let Some(last) = page.last() else { return Ok(()) };
             after = Some(*last);
@@ -386,6 +406,7 @@ impl TextIndex {
                 let subject = match layer {
                     Layer::Events => Subject::Event(id),
                     Layer::Facts => Subject::Claim(id),
+                    Layer::Beliefs => Subject::Belief(id),
                 };
                 let event = Changed::read(&self.store, tenant, subject)?;
                 bytes += event.bytes();

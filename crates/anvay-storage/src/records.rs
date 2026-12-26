@@ -130,4 +130,8 @@ pub enum Change {
     Claim {
         claim_id: Uuid,
     },
+    /// A belief was added or is gone.
+    Belief {
+        belief_id: Uuid,
+    },
 }

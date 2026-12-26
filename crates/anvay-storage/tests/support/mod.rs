@@ -1,5 +1,6 @@
 pub mod erasures;
 pub mod facts;
+pub mod reviews;
 
 use std::path::Path;
 
@@ -19,8 +20,17 @@ pub fn open(dir: &Path) -> Store {
 /// The closed store's database, to look at or damage what is stored.
 #[allow(dead_code)] // Not every test file needs it.
 pub fn database(dir: &Path) -> rocksdb::DB {
-    let families =
-        ["default", "meta", "access", "events", "jobs", "changes", "knowledge", "erasures"];
+    let families = [
+        "default",
+        "meta",
+        "access",
+        "events",
+        "jobs",
+        "changes",
+        "knowledge",
+        "erasures",
+        "beliefs",
+    ];
     rocksdb::DB::open_cf(&rocksdb::Options::default(), dir.join("db"), families).unwrap()
 }
 

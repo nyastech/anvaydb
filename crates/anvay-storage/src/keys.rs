@@ -14,6 +14,8 @@ pub const VECTORS: &str = "vectors";
 pub const KNOWLEDGE: &str = "knowledge";
 /// What was erased. Stores made before it get it when they are opened.
 pub const ERASURES: &str = "erasures";
+/// Votes and promotions. Stores made before it get it when they are opened.
+pub const BELIEFS: &str = "beliefs";
 pub const FAMILIES: [&str; 5] = [META, ACCESS, EVENTS, JOBS, CHANGES];
 
 pub const STORE_ID: &[u8] = b"store_id";
@@ -22,6 +24,8 @@ pub const NEWEST_VECTOR_SET: &[u8] = b"newest_vector_set";
 pub const PIPELINE: &[u8] = b"pipeline";
 /// Set once the facts that rest on each event are listed.
 pub const DEPENDENTS_LISTED: &[u8] = b"dependents_listed";
+/// Set once the reviews that an earlier version stored have votes.
+pub const VOTES_LISTED: &[u8] = b"votes_listed";
 
 #[derive(Clone, Copy)]
 #[repr(u8)]
@@ -72,6 +76,19 @@ pub enum Kind {
     LastRevision = 31,
     /// Set for a scope with a version whose sources could not be read when they were listed.
     UnknownSources = 32,
+    /// What a review adds to a belief.
+    Vote = 33,
+    /// The scope and names of a belief.
+    Belief = 34,
+    /// Reviews that replace each other by their ID.
+    Thread = 35,
+    /// The belief that an event has a vote in.
+    EventVote = 36,
+    NewestBeliefInScope = 37,
+    /// What the policy that an event approved rests on.
+    Promotion = 38,
+    /// An event that approved a policy, under each review that it rests on.
+    PromotedBy = 39,
 }
 
 #[derive(Clone)]
