@@ -1,0 +1,118 @@
+//! Suggesting how a review in plain words could be captured as a structured one.
+
+use std::collections::BTreeMap;
+
+use anvay_core::{Action, Decision, Modality};
+use anvay_embedding::{Suggestion, Suggestions};
+use anvay_storage::{Identity, Store, StoreError};
+use anvay_worker::now;
+use axum::Json;
+use axum::extract::rejection::PathRejection;
+use axum::extract::{Path, State};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::AppState;
+use crate::auth::Caller;
+use crate::error::ApiError;
+use crate::jobs::event_id;
+use crate::limits::Limits;
+use crate::replies::Replies;
+
+/// Calls to the model at once, and those of one caller. They can take long and cost money.
+const MAX_CALLS: usize = 8;
+const MAX_CALLS_OF_CALLER: usize = 2;
+
+/// Places for calls to the model, shared fairly as the memory for replies is. Each call
+/// takes one.
+pub fn places() -> Replies {
+    let limits = Limits {
+        reply_bytes: MAX_CALLS,
+        caller_reply_bytes: MAX_CALLS_OF_CALLER,
+        ..Limits::default()
+    };
+    Replies::new(limits)
+}
+
+#[derive(Serialize)]
+struct SuggestionBody<'a> {
+    subject: &'a str,
+    decision: Decision,
+    campaign: &'a BTreeMap<String, String>,
+    quote: &'a str,
+    start: usize,
+    end: usize,
+}
+
+#[derive(Serialize)]
+struct SuggestionsBody<'a> {
+    event_id: Uuid,
+    model: &'a str,
+    suggestions: Vec<SuggestionBody<'a>>,
+    left_out: usize,
+    truncated: bool,
+}
+
+/// The part of an event's content that says whether it is a text.
+#[derive(Deserialize)]
+struct Words {
+    kind: String,
+    #[serde(default)]
+    text: String,
+}
+
+/// The text of an event that may hold a review in plain words, or why the caller gets none.
+fn text(
+    store: &Store, identity: &Identity, event_id: Uuid,
+) -> Result<Result<String, ApiError>, StoreError> {
+    let Some(event) = store.event_text(identity, event_id, now)? else {
+        return Ok(Err(ApiError::not_found()));
+    };
+    store.check_access(identity, &event.request.scope, Action::Capture, now)?;
+    if event.request.modality != Modality::Feedback {
+        return Ok(Err(ApiError::nothing_to_suggest()));
+    }
+    let words: Option<Words> = serde_json::from_str(event.request.content.get()).ok();
+    let words = words.filter(|words| words.kind == "text");
+    Ok(words.map(|words| words.text).ok_or_else(ApiError::nothing_to_suggest))
+}
+
+fn body(suggestion: &Suggestion) -> SuggestionBody<'_> {
+    SuggestionBody {
+        subject: &suggestion.topic.subject,
+        decision: suggestion.decision,
+        campaign: &suggestion.topic.campaign,
+        quote: &suggestion.quote,
+        start: suggestion.start,
+        end: suggestion.end,
+    }
+}
+
+pub async fn suggest(
+    State(state): State<AppState>, Caller(identity): Caller,
+    path: Result<Path<String>, PathRejection>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let suggester = state.suggester.as_ref().ok_or_else(ApiError::suggestions_off)?;
+    let id = event_id(path)?;
+    // Before the event is read, so that waiting requests hold no text.
+    let _place = state.suggestions.reserve(&identity, 1).await?;
+    let caller = identity.clone();
+    let sent = state.storage(move |store| text(store, &caller, id)).await??;
+    let answer = suggester.suggest(&sent).await.map_err(|error| {
+        tracing::warn!(%error, "no reviews could be suggested");
+        ApiError::model_failed()
+    })?;
+    // It may have been erased, or access revoked, while the model had it.
+    if state.storage(move |store| text(store, &identity, id)).await?? != sent {
+        return Err(ApiError::not_found());
+    }
+    let Suggestions { proposals, truncated } = answer;
+    let body = SuggestionsBody {
+        event_id: id,
+        model: suggester.model(),
+        suggestions: proposals.suggestions.iter().map(body).collect(),
+        left_out: proposals.left_out,
+        truncated,
+    };
+    serde_json::to_value(body).map(Json).map_err(|_| ApiError::unavailable())
+}

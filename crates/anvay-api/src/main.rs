@@ -1,6 +1,7 @@
 //! The `anvaydb` server executable.
 
 mod embedding_options;
+mod suggestion_options;
 
 use std::error::Error;
 use std::io::{Read, Write};
@@ -10,18 +11,19 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anvay_api::{Config, Limits};
+use anvay_api::{Config, Limits, Models};
 use anvay_core::{Action, Grant, Principal, ScopePath};
-use anvay_embedding::{Embeddings, Provider};
+use anvay_embedding::Embeddings;
 use anvay_index::TextIndex;
 use anvay_storage::{Options, Store};
 use anvay_worker::Fingerprinter;
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
 use uuid::Uuid;
 
 use crate::embedding_options::EmbeddingOptions;
+use crate::suggestion_options::SuggestionOptions;
 
 const DEMO_TENANT: Uuid = Uuid::from_u128(0xde30);
 const DEMO_ACTOR: &str = "agent:prospector";
@@ -36,28 +38,33 @@ struct Cli {
     command: Command,
 }
 
+#[derive(Args)]
+struct ServeOptions {
+    #[arg(long)]
+    data_dir: PathBuf,
+    /// Clients on other machines can connect only if this is not a loopback
+    /// address. Requests are not encrypted, so put a TLS proxy in front.
+    #[arg(long, env = "ANVAY_LISTEN", default_value = "127.0.0.1:3141")]
+    listen: SocketAddr,
+    /// Also serve metrics here, at `/metrics`. They need no login, so this
+    /// address must be private.
+    #[arg(long)]
+    metrics_listen: Option<SocketAddr>,
+    /// Enables synthetic demo access. Never use it with real data. The
+    /// token comes only from `ANVAY_DEMO_TOKEN`, since other users of the
+    /// machine can read a command line.
+    #[arg(long)]
+    profile: Option<Profile>,
+    #[command(flatten)]
+    embedding: EmbeddingOptions,
+    #[command(flatten)]
+    suggestion: SuggestionOptions,
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Run the server.
-    Serve {
-        #[arg(long)]
-        data_dir: PathBuf,
-        /// Clients on other machines can connect only if this is not a loopback
-        /// address. Requests are not encrypted, so put a TLS proxy in front.
-        #[arg(long, env = "ANVAY_LISTEN", default_value = "127.0.0.1:3141")]
-        listen: SocketAddr,
-        /// Also serve metrics here, at `/metrics`. They need no login, so this
-        /// address must be private.
-        #[arg(long)]
-        metrics_listen: Option<SocketAddr>,
-        /// Enables synthetic demo access. Never use it with real data. The
-        /// token comes only from `ANVAY_DEMO_TOKEN`, since other users of the
-        /// machine can read a command line.
-        #[arg(long)]
-        profile: Option<Profile>,
-        #[command(flatten)]
-        embedding: EmbeddingOptions,
-    },
+    Serve(Box<ServeOptions>),
     /// Succeed if the server at this address can store events now.
     Health {
         /// The address given to `--listen`.
@@ -130,11 +137,7 @@ fn check_health(mut address: SocketAddr) -> Result<(), Box<dyn Error>> {
 async fn run() -> Result<(), Box<dyn Error>> {
     match Cli::parse().command {
         Command::Health { address } => check_health(address),
-        Command::Serve { data_dir, listen, metrics_listen, profile, embedding } => {
-            // Checked before the store opens, so a refused start changes no files.
-            let provider = embedding.provider()?;
-            serve(data_dir, listen, metrics_listen, demo_token(profile)?, provider).await
-        }
+        Command::Serve(options) => serve(*options).await,
     }
 }
 
@@ -149,10 +152,11 @@ fn demo_token(profile: Option<Profile>) -> Result<Option<String>, &'static str> 
         .map(Some)
 }
 
-async fn serve(
-    data_dir: PathBuf, listen: SocketAddr, metrics_listen: Option<SocketAddr>,
-    demo_token: Option<String>, provider: Option<Provider>,
-) -> Result<(), Box<dyn Error>> {
+async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
+    let ServeOptions { data_dir, listen, metrics_listen, profile, embedding, suggestion } = options;
+    // Checked before the store opens, so a refused start changes no files.
+    let (provider, suggester) = (embedding.provider()?, suggestion.suggester()?);
+    let demo_token = demo_token(profile)?;
     // Bound first, so a busy address changes neither the store nor its access.
     let listener = TcpListener::bind(listen).await?;
     let metrics = match metrics_listen {
@@ -183,7 +187,7 @@ async fn serve(
         processor: Fingerprinter,
         jobs: anvay_worker::Options::default(),
         limits: Limits::default(),
-        embeddings,
+        models: Models { embeddings, suggester: suggester.map(Arc::new) },
     };
     anvay_api::serve(store, index, config, listener, metrics, stop).await?;
     Ok(())

@@ -201,6 +201,27 @@ class RealServer(unittest.TestCase):
         with self.assertRaises(anvaydb.NotFound):
             self.client.belief("00000000-0000-0000-0000-000000000000")
 
+    def test_suggested_reviews(self):
+        text = "Üblich: Please stop using them for US payroll."
+        sent = self.capture("plain", text=text, modality="feedback")
+        found = self.client.suggest_reviews(sent.event_id)
+        self.assertEqual((found.model, found.left_out, found.truncated), ("stand-in", 0, False))
+        (suggestion,) = found.suggestions
+        self.assertEqual((suggestion.subject, suggestion.decision), ("company directories", "reject"))
+        self.assertEqual(suggestion.campaign, {"country": "us", "product": "payroll"})
+        self.assertEqual(text[suggestion.start : suggestion.end], suggestion.quote)
+        other = self.capture("observed", text=text, modality="observation")
+        with self.assertRaises(anvaydb.Conflict) as refused:
+            self.client.suggest_reviews(other.event_id)
+        self.assertEqual(refused.exception.code, "NOTHING_TO_SUGGEST")
+        with self.assertRaises(anvaydb.NotFound):
+            self.client.suggest_reviews("00000000-0000-0000-0000-000000000000")
+        for status, code in ((501, "SUGGESTIONS_OFF"), (502, "MODEL_FAILED")):
+            with stand_in(reply(status, {"error_code": code, "message": "m", "details": {}})) as base:
+                with self.assertRaises(anvaydb.ApiError) as failed:
+                    Client(base, "token").suggest_reviews(sent.event_id)
+                self.assertEqual((failed.exception.status, failed.exception.code), (status, code))
+
     def test_missing_vectors_can_be_told_apart(self):
         for semantic in ("ok", "partial", "unavailable"):
             pack = {"layers": {}, "index": {"up_to_date": True}, "semantic": semantic}

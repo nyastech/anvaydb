@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anvay_embedding::Embeddings;
 use anvay_index::TextIndex;
 use anvay_storage::{Store, StoreError};
 use anvay_worker::{Options, Processor, Worker};
@@ -14,7 +13,7 @@ use tokio::time::sleep;
 use crate::indexer::Indexer;
 use crate::limits::LimitedListener;
 use crate::purger::Purger;
-use crate::{Limits, embedder, metrics};
+use crate::{Limits, Models, embedder, metrics};
 
 /// How long open requests may take to finish once the server is told to stop.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
@@ -24,8 +23,7 @@ pub struct Config<P> {
     pub processor: P,
     pub jobs: Options,
     pub limits: Limits,
-    /// Without it, events and queries are never sent anywhere.
-    pub embeddings: Option<Arc<Embeddings>>,
+    pub models: Models,
 }
 
 /// Why the server ended early.
@@ -92,7 +90,7 @@ pub async fn serve<P: Processor>(
     let (stopping, stopped) = watch::channel(false);
     let metrics_server = metrics_listener.map(|listener| {
         let (store, index) = (Arc::clone(&store), Arc::clone(&index));
-        let app = metrics::router(store, index, config.embeddings.clone(), worker.counters());
+        let app = metrics::router(store, index, config.models.clone(), worker.counters());
         tokio::spawn(until_stopped(listener, app, stopped.clone()))
     });
     tokio::spawn(async move {
@@ -100,10 +98,11 @@ pub async fn serve<P: Processor>(
         let _ = stopping.send(true);
     });
     let embedding = config
+        .models
         .embeddings
         .clone()
         .map(|embeddings| tokio::spawn(embedder::run(embeddings, stopped.clone())));
-    let app = crate::router(store, index, config.embeddings, config.limits);
+    let app = crate::router(store, index, config.models, config.limits);
     let server = axum::serve(LimitedListener::new(listener, config.limits), app)
         .with_graceful_shutdown(signal(stopped.clone()));
     let requests = drain(server.into_future(), stopped.clone());

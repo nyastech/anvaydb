@@ -68,6 +68,16 @@ for belief in pack.beliefs:
 `pack.episodes` has the runs and conversations of the events found. With the token of a
 person, `client.promote` makes a belief a policy of another scope.
 
+If the server has a model for it, let that suggest how a review in plain words could be
+written as a structured one. It can be wrong, so somebody should compare it with the quote:
+
+```python
+for found in client.suggest_reviews(event_id).suggestions:
+    print(found.quote, "->", found.decision, found.subject, dict(found.campaign))
+```
+
+Nothing is stored, and nothing counts until a `review` is captured as above.
+
 Erase events, with all that rests only on them. This cannot be undone:
 
 ```python

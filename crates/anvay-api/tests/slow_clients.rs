@@ -9,7 +9,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anvay_api::{Config, Limits};
+use anvay_api::{Config, Limits, Models};
 use anvay_core::{Action, Grant, Principal, ScopePath};
 use anvay_storage::{Options, Store};
 use anvay_worker::Fingerprinter;
@@ -40,7 +40,7 @@ async fn serve(dir: &std::path::Path, limits: Limits) -> (String, Running) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     let jobs = anvay_worker::Options::default();
-    let config = Config { processor: Fingerprinter, jobs, limits, embeddings: None };
+    let config = Config { processor: Fingerprinter, jobs, limits, models: Models::default() };
     (base, Running::start(store, config, listener, None))
 }
 
