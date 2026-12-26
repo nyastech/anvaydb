@@ -5,12 +5,15 @@ use anvay_embedding::Embeddings;
 use anvay_index::TextIndex;
 use anvay_storage::{Store, StoreError};
 use anvay_worker::{Options, Processor, Worker};
+use axum::Router;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
 use crate::indexer::Indexer;
 use crate::limits::LimitedListener;
+use crate::purger::Purger;
 use crate::{Limits, embedder, metrics};
 
 /// How long open requests may take to finish once the server is told to stop.
@@ -66,8 +69,14 @@ async fn drain(
     }
 }
 
-/// Serves requests, runs background jobs and keeps `index` up to date until `stop` ends. `metrics_listener` is a
-/// separate listener because metrics need no login.
+async fn until_stopped(
+    listener: TcpListener, app: Router, stopped: watch::Receiver<bool>,
+) -> std::io::Result<()> {
+    axum::serve(listener, app).with_graceful_shutdown(signal(stopped)).await
+}
+
+/// Serves requests, runs background jobs, purges what was erased and keeps `index` up to
+/// date until `stop` ends. `metrics_listener` is a separate listener because metrics need no login.
 ///
 /// # Errors
 /// Fails if the worker cannot start or the listener breaks.
@@ -78,12 +87,13 @@ pub async fn serve<P: Processor>(
     let worker = Worker::start(Arc::clone(&store), config.processor, config.jobs);
     let worker = worker.await.map_err(ServeError::Store)?;
     let indexer = Indexer::start(Arc::clone(&index)).map_err(ServeError::Network)?;
+    let purger =
+        Purger::start(Arc::clone(&store), Arc::clone(&index)).map_err(ServeError::Network)?;
     let (stopping, stopped) = watch::channel(false);
     let metrics_server = metrics_listener.map(|listener| {
         let (store, index) = (Arc::clone(&store), Arc::clone(&index));
         let app = metrics::router(store, index, config.embeddings.clone(), worker.counters());
-        let server = axum::serve(listener, app).with_graceful_shutdown(signal(stopped.clone()));
-        tokio::spawn(server.into_future())
+        tokio::spawn(until_stopped(listener, app, stopped.clone()))
     });
     tokio::spawn(async move {
         stop.await;
@@ -99,7 +109,7 @@ pub async fn serve<P: Processor>(
     let requests = drain(server.into_future(), stopped.clone());
     let jobs = async {
         signal(stopped.clone()).await;
-        tokio::join!(worker.stop(), indexer.stop(), async {
+        tokio::join!(worker.stop(), indexer.stop(), purger.stop(), async {
             if let Some(embedding) = embedding {
                 let _ = embedding.await;
             }
@@ -111,8 +121,6 @@ pub async fn serve<P: Processor>(
         jobs.await;
         Ok(())
     })?;
-    if let Some(server) = metrics_server {
-        server.abort();
-    }
+    metrics_server.iter().for_each(JoinHandle::abort);
     Ok(())
 }

@@ -70,6 +70,11 @@ impl Server {
         Ok(request.bearer_auth(token(tenant(workspace))).json(body).send().await?)
     }
 
+    pub async fn get(&self, workspace: usize, path: &str) -> Result<Response> {
+        let request = self.http.get(format!("{}{path}", self.base));
+        Ok(request.bearer_auth(token(tenant(workspace))).send().await?)
+    }
+
     pub async fn capture(&self, workspace: usize, content: &Value) -> Result<Uuid> {
         let body = json!({
             "scope": scope(workspace),
@@ -150,16 +155,25 @@ impl Drop for Server {
 pub async fn paced<T: Send + 'static, F: Future<Output = Result<T>> + Send>(
     count: usize, per_second: u32, work: impl Fn(usize, Instant) -> F + Send + Sync + 'static,
 ) -> Result<Vec<T>> {
+    paced_while(move |index| index < count, per_second, work).await
+}
+
+/// Like [`paced`], for as long as `more` holds for the next number.
+pub async fn paced_while<T: Send + 'static, F: Future<Output = Result<T>> + Send>(
+    more: impl Fn(usize) -> bool + Send + Sync + 'static, per_second: u32,
+    work: impl Fn(usize, Instant) -> F + Send + Sync + 'static,
+) -> Result<Vec<T>> {
+    let more = Arc::new(more);
     let (next, work) = (Arc::new(AtomicUsize::new(0)), Arc::new(work));
     let start = Instant::now();
     let mut clients = JoinSet::new();
     for _ in 0..CLIENTS {
-        let (next, work) = (Arc::clone(&next), Arc::clone(&work));
+        let (next, work, more) = (Arc::clone(&next), Arc::clone(&work), Arc::clone(&more));
         clients.spawn(async move {
             let mut results = Vec::new();
             loop {
                 let index = next.fetch_add(1, Ordering::Relaxed);
-                if index >= count {
+                if !more(index) {
                     return Ok::<_, Box<dyn std::error::Error + Send + Sync>>(results);
                 }
                 let due = start + Duration::from_secs(1) * u32::try_from(index)? / per_second;

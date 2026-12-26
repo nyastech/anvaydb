@@ -316,6 +316,39 @@ impl Generation {
         Ok(())
     }
 
+    /// Merges each segment with deleted documents into one without them. Returns whether
+    /// all such segments are gone.
+    pub(crate) fn rewrite(&self) -> Result<bool, IndexError> {
+        let marked: Vec<_> = self
+            .index
+            .searchable_segment_metas()?
+            .into_iter()
+            .filter(tantivy::SegmentMeta::has_deletes)
+            .map(|segment| segment.id())
+            .collect();
+        for segment in &marked {
+            let merging = {
+                let mut place = self.writer.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut writer = match place.take() {
+                    Some(writer) => writer,
+                    None => new_writer(&self.index)?,
+                };
+                let merging = writer.merge(&[*segment]);
+                *place = Some(writer);
+                merging
+            };
+            // It fails if the segment is part of another merge, and then the check below
+            // tells.
+            if let Err(error) = merging.wait() {
+                tracing::warn!(%error, "a part of the text index was not rewritten");
+            }
+        }
+        // Searches must no longer use the old files either.
+        self.reader.reload()?;
+        let left = self.index.searchable_segment_ids()?;
+        Ok(!marked.iter().any(|segment| left.contains(segment)))
+    }
+
     fn document(&self, update: &Update<'_>, document: &Document<'_>) -> TantivyDocument {
         let Fields { event, scope, exact, roots, .. } = self.fields;
         let Update { tenant, event_id, .. } = *update;

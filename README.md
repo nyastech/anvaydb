@@ -90,6 +90,22 @@ reply, to ask what was known before the correction. Facts have no part in search
 meaning. Opening a store with this version adds a place for facts, and older versions
 cannot open it afterwards.
 
+## Erasing events
+
+```bash
+curl -fsS -X POST http://127.0.0.1:3141/v1/events/erase \
+  -H "Authorization: Bearer $ANVAY_DEMO_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"scope": "org:demo/dept:sales/agent:prospector", "event_ids": ["EVENT_ID"]}'
+```
+
+Once this returns, no request finds the events, nor a value of a fact for which they
+were the only sources. The data is then removed from all files in the background.
+`GET /v1/erasures/ERASURE_ID` says `complete` when that is done. An erasure cannot be
+undone, and an erased correction does not bring back the value it replaced. Copies of
+the data directory, and what an embedding provider received, are not reached. A fact
+that names no source can only be withdrawn. Older versions cannot open a store after
+this one has. See [decision 0010](docs/decisions/0010-erasing-events.md).
+
 ## Search by meaning
 
 This is off by default. To turn it on, name an endpoint that accepts

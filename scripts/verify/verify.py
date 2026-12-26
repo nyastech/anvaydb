@@ -133,6 +133,10 @@ def is_count(value: object) -> bool:
     return type(value) is int and value > 0
 
 
+def is_time(value: object) -> bool:
+    return type(value) in (int, float) and math.isfinite(value) and value > 0
+
+
 def check_sweep(workload: dict, results: list, metrics: dict) -> list[str]:
     """Every run of every variant must be there and support the summary."""
     reference, runs = workload["reference"], range(workload["runs"])
@@ -377,7 +381,7 @@ def problem_in_runs(runs: list, counts: tuple, percentiles: tuple) -> str | None
     for run in runs:
         for name in percentiles:
             values = [run[name][part] for part in ("p50", "p95", "p99")]
-            if not all(type(value) in (int, float) and math.isfinite(value) and value > 0 for value in values):
+            if not all(is_time(value) for value in values):
                 return f"unusable {name} times in run {run['run']}"
             if values != sorted(values):
                 return f"contradictory {name} times in run {run['run']}"
@@ -603,6 +607,51 @@ def check_facts(workload: dict, runs: list, changes: list, metrics: dict) -> lis
     })
 
 
+def check_erasures(workload: dict, runs: list, shares: list, metrics: dict) -> list[str]:
+    """Each share of the model holds its changes and how many answers were wrong."""
+    counts = ("run", "events", "facts", "scopes", "clients", "recalls", "captures", "looked_for", "visible")
+    counts += ("errors", "peak_rss_kib")
+    if problem := problem_in_runs(runs, counts, ("recall", "capture")):
+        return [problem]
+    if sorted(run["run"] for run in runs) != list(range(workload["runs"])):
+        return ["raw report does not hold each run exactly once"]
+    for run in runs:
+        groups, number = run["groups"], run["run"]
+        fixed = ("events", "facts", "scopes", "clients")
+        if any(run[name] != workload[name] for name in fixed) or not run["peak_rss_kib"]:
+            return [f"run {number} did not measure the workload"]
+        if [group["size"] for group in groups] != workload["sizes"]:
+            return [f"run {number} did not measure the workload"]
+        for group, count in zip(groups, workload["erasures"]):
+            if len(group["erase_ms"]) != count or len(group["complete_s"]) != count:
+                return [f"run {number} did not complete every erasure"]
+            if not all(is_time(time) for time in group["erase_ms"] + group["complete_s"]):
+                return [f"run {number} holds an unusable time"]
+        # Some may be under way when the run ends, and the rate must have been kept.
+        for name in ("recalls", "captures"):
+            if run[name] < 0.95 * workload[f"{name}_per_second"] * run["seconds"]:
+                return [f"run {number} did not keep up its {name}"]
+        if run["looked_for"] < sum(workload["erasures"]):
+            return [f"run {number} did not look for what was erased"]
+    if not all(len(share) == 2 and is_count(share[0]) and is_count(share[1] + 1) for share in shares):
+        return ["raw report holds an unusable share of the model"]
+    rank = lambda place: [nearest_rank(run["groups"][place]["erase_ms"], 95) for run in runs]
+    largest = [run["groups"][2] for run in runs]
+    return unlike(metrics, {
+        "model_changes": sum(changes for changes, _ in shares),
+        "model_mismatches": sum(wrong for _, wrong in shares),
+        "erase_runs": len(runs),
+        "erase_1_p95_ms": statistics.median_low(rank(0)),
+        "erase_100_p95_ms": statistics.median_low(rank(1)),
+        "erase_10000_max_ms": max(max(group["erase_ms"]) for group in largest),
+        "complete_10000_max_s": max(max(group["complete_s"]) for group in largest),
+        "visible_after_erasure": sum(run["visible"] for run in runs),
+        "erase_errors": sum(run["errors"] for run in runs),
+        "capture_p95_ms": statistics.median_low([run["capture"]["p95"] for run in runs]),
+        "recall_p95_ms": statistics.median_low([run["recall"]["p95"] for run in runs]),
+    })
+
+
 def nearest_rank(values: list, percent: int) -> float:
     return sorted(values)[math.ceil(len(values) * percent / 100) - 1]
 
@@ -614,7 +663,7 @@ def check_raw(
     combined, results, installs, decisions, backlogs = {}, [], [], [], []
     index, visibility, recalls, starts = [], [], [], []
     batches, vectors, hybrid, quality = [], [], [], None
-    facts, changes = [], []
+    facts, changes, erasures, model = [], [], [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -636,6 +685,8 @@ def check_raw(
         quality = report.get("quality", quality)
         facts += report.get("facts", [])
         changes += report.get("oracle", [])
+        erasures += report.get("erasures", [])
+        model += report.get("model", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
@@ -651,6 +702,8 @@ def check_raw(
         return check_hybrid(workload, hybrid, quality, frozen, metrics)
     if "corrections_per_second" in workload:
         return check_facts(workload, facts, changes, metrics)
+    if "erasures" in workload:
+        return check_erasures(workload, erasures, model, metrics)
     if "backlog" in workload:
         return check_backlogs(workload, backlogs, metrics)
     if "profiles" in workload:

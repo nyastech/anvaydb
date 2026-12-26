@@ -21,7 +21,7 @@ pub fn time(value: Timestamp) -> Result<String, ApiError> {
     value.to_rfc3339().map_err(|_| ApiError::unavailable())
 }
 
-/// Not an ID, so no such event. That includes a path that is not UTF-8.
+/// Not an ID, so nothing has it. That includes a path that is not UTF-8.
 pub fn event_id(path: Result<Path<String>, PathRejection>) -> Result<Uuid, ApiError> {
     let Path(id) = path.map_err(|_| ApiError::not_found())?;
     Uuid::parse_str(&id).map_err(|_| ApiError::not_found())

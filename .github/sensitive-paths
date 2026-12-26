@@ -12,6 +12,8 @@ verification/*/workload.toml
 crates/anvay-core/src/access.rs
 crates/anvay-core/src/scope.rs
 crates/anvay-storage/src/access.rs
+crates/anvay-storage/src/erasure.rs
+crates/anvay-storage/src/erasure/*
 crates/anvay-storage/src/facts.rs
 crates/anvay-storage/src/facts/*
 crates/anvay-storage/src/format.rs
@@ -25,6 +27,8 @@ crates/anvay-api/src/recall.rs
 crates/anvay-api/src/recall/*
 crates/anvay-embedding/src/*
 crates/anvay-api/src/auth.rs
+crates/anvay-api/src/erasures.rs
+crates/anvay-api/src/purger.rs
 crates/anvay-api/src/limits.rs
 crates/anvay-api/src/replies.rs
 Dockerfile

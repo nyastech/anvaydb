@@ -3,6 +3,7 @@
 mod auth;
 mod containers;
 mod embedder;
+mod erasures;
 mod error;
 mod events;
 mod facts;
@@ -12,6 +13,7 @@ mod limits;
 mod metrics;
 mod numbers;
 mod object;
+mod purger;
 mod ready;
 mod recall;
 mod replies;
@@ -128,6 +130,8 @@ pub fn router(
             post(facts::correct).layer(DefaultBodyLimit::max(MAX_FACT_BYTES)),
         )
         .route("/v1/facts/ask", post(facts::ask).layer(DefaultBodyLimit::max(MAX_FACT_BYTES)))
+        .route("/v1/events/erase", post(erasures::erase))
+        .route("/v1/erasures/{erasure_id}", get(erasures::status))
         .route("/v1/events/{event_id}", get(events::lookup))
         .route("/v1/events/{event_id}/status", get(jobs::status))
         .route("/v1/events/{event_id}/replay", post(jobs::replay))

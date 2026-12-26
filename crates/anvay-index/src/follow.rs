@@ -164,6 +164,8 @@ pub struct TextIndex {
     folder: Folder,
     live: RwLock<Option<Arc<Live>>>,
     stopping: AtomicBool,
+    /// Held while the index is built or its files are rewritten.
+    building: Mutex<()>,
 }
 
 impl TextIndex {
@@ -181,6 +183,7 @@ impl TextIndex {
             folder,
             live: RwLock::new(live.map(Arc::new)),
             stopping: AtomicBool::new(false),
+            building: Mutex::default(),
         }
     }
 
@@ -289,8 +292,21 @@ impl TextIndex {
         self.stopping.store(true, Ordering::Relaxed);
     }
 
+    /// Rewrites every file that still has text of removed documents, which are otherwise
+    /// only marked. Returns `false` if some may be left. It covers what the live
+    /// generation had applied before the call, and can run beside [`Self::step`].
+    ///
+    /// # Errors
+    /// Fails if the files cannot be read or written.
+    pub fn rewrite(&self) -> Result<bool, IndexError> {
+        // A generation that is being built may have read a text before it was removed.
+        let _building = self.building.lock().unwrap_or_else(PoisonError::into_inner);
+        self.live().map_or(Ok(false), |live| live.generation.rewrite())
+    }
+
     /// `keep` stays until the new generation replaces it.
     fn rebuild(&self, keep: Option<Uuid>) -> Result<(), IndexError> {
+        let _building = self.building.lock().unwrap_or_else(PoisonError::into_inner);
         // What earlier attempts left behind could fill the disk.
         clean(&self.folder, keep);
         let id = self.folder.start()?;

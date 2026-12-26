@@ -87,6 +87,7 @@ fn provision_demo(store: &Store, token: &str) -> Result<(), Box<dyn Error>> {
         Action::Operate,
         Action::Assert,
         Action::Decide,
+        Action::Erase,
     ]
     .map(|action| Grant {
         principal: principal.clone(),

@@ -1,6 +1,7 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
+use anvay_core::Timestamp;
 use anvay_embedding::{Embeddings, Totals as Embedded};
 use anvay_index::{IndexError, TextIndex};
 use anvay_storage::{QueueStats, Store};
@@ -74,6 +75,17 @@ fn render(stats: QueueStats, lag: Option<u64>, totals: Totals, writable: bool) -
     text
 }
 
+fn render_erasures(waiting: usize, oldest: Option<Timestamp>) -> String {
+    let age = oldest.map_or(0, |oldest| (now().as_micros() - oldest.as_micros()).max(0));
+    let age = format!("{}.{:06}", age / 1_000_000, age % 1_000_000);
+    format!(
+        "# HELP anvay_erasures_unfinished Erasures whose data is not removed from all files.\n\
+         # TYPE anvay_erasures_unfinished gauge\nanvay_erasures_unfinished {waiting}\n\
+         # HELP anvay_oldest_erasure_age_seconds Age of the oldest unfinished erasure.\n\
+         # TYPE anvay_oldest_erasure_age_seconds gauge\nanvay_oldest_erasure_age_seconds {age}\n"
+    )
+}
+
 /// Nothing without a provider.
 fn render_embeddings(lag: u64, totals: Embedded) -> String {
     let Embedded { embedded, skipped, failures } = totals;
@@ -101,12 +113,15 @@ async fn metrics(State(source): State<Arc<Source>>) -> impl IntoResponse {
             Some(embeddings) => render_embeddings(embeddings.lag()?, embeddings.totals()),
             None => String::new(),
         };
-        Ok::<_, IndexError>((store.queue_stats(now())?, index.lag()?, embedding))
+        let unfinished = store.unfinished_erasures()?;
+        let oldest = unfinished.iter().map(|waiting| waiting.erasure.requested_at).min();
+        let more = render_erasures(unfinished.len(), oldest) + &embedding;
+        Ok::<_, IndexError>((store.queue_stats(now())?, index.lag()?, more))
     })
     .await;
-    if let Ok(Ok((stats, lag, embedding))) = stats {
+    if let Ok(Ok((stats, lag, more))) = stats {
         let text = render(stats, lag, source.counters.totals(), source.store.is_writable());
-        let text = text + &embedding;
+        let text = text + &more;
         Ok(([(CONTENT_TYPE, "text/plain; version=0.0.4")], text))
     } else {
         tracing::error!("the job queue or the index lag could not be counted");
