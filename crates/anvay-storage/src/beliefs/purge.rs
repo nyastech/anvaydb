@@ -30,12 +30,22 @@ impl Store {
         events: impl Iterator<Item = (Uuid, u64)>,
     ) -> Result<bool, StoreError> {
         let mut beliefs: BTreeMap<Uuid, AllGone> = BTreeMap::new();
+        let all_listed = self.are_votes_listed(tenant, scope)?;
         for (event_id, sequence) in events {
             let placed: Option<Placed> = self.get(BELIEFS, &placed_key(tenant, event_id))?;
-            if let Some(Placed { belief_id, thread }) = placed {
+            if placed.is_none() && !all_listed {
+                // A review of an earlier version that still waits to be counted. It has
+                // replaced others all the same.
+                if let Some((belief_id, cast)) = self.cast_again(tenant, scope, sequence)? {
+                    let gone = Gone { thread: cast.thread, cast: Some(cast) };
+                    beliefs.entry(belief_id).or_default().insert(event_id, gone);
+                }
+            } else if let Some(Placed { belief_id, thread }) = placed {
                 let key = Space { tenant, scope }.vote(belief_id, event_id);
                 let cast = match self.get(BELIEFS, &key) {
-                    Err(error) if error.is_damage() => self.cast_again(tenant, scope, sequence)?,
+                    Err(error) if error.is_damage() => {
+                        self.cast_again(tenant, scope, sequence)?.map(|(_, cast)| cast)
+                    }
                     cast => cast?,
                 };
                 beliefs.entry(belief_id).or_default().insert(event_id, Gone { thread, cast });
@@ -47,15 +57,15 @@ impl Store {
         Ok(!beliefs.is_empty())
     }
 
-    /// The vote as its event tells it. Without it, a decision that it had replaced would
+    /// The vote and its belief, as the event tells them. Without it, a decision that it had replaced would
     /// count again.
     fn cast_again(
         &self, tenant: Uuid, scope: &ScopePath, sequence: u64,
-    ) -> Result<Option<Cast>, StoreError> {
+    ) -> Result<Option<(Uuid, Cast)>, StoreError> {
         let location = EventLocation { scope: scope.clone(), sequence };
         let Some(event) = self.event_at::<Event>(tenant, &location)? else { return Ok(None) };
         let review = Review::read(&event.request, &event.actor).unwrap_or_default();
-        Ok(review.map(|review| Cast::new(&event, &review)))
+        Ok(review.map(|review| (review.topic.id(scope), Cast::new(&event, &review))))
     }
 
     /// Drops where the vote of an event was, once it is purged.

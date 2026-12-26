@@ -385,3 +385,29 @@ fn v08a_20_a_restored_review_counts_if_no_review_was_erased_meanwhile() {
         assert_eq!(tally(&open(dir.path()), &caller, &rejection()), (0, 2));
     }
 }
+
+#[test]
+fn v08a_07_20_a_review_that_is_erased_before_it_was_counted_has_replaced_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let later = json!({ "decision": "approve", "decided_at": "2026-01-09T00:00:00Z" });
+    let (caller, [later, remark], event) = upgraded(dir.path(), later);
+    // Only in order to have an erasure whose record is damaged when votes are listed.
+    let store = open(dir.path());
+    let id = *erase(&store, &caller, &[remark]).erasures.first().unwrap();
+    finish(&store).unwrap();
+    drop(store);
+    restore(dir.path(), "events", event);
+    let record = damage(dir.path(), "erasures", ERASURE, id.as_bytes());
+    let mut old = database(dir.path());
+    old.delete_cf(old.cf_handle("meta").unwrap(), b"votes_listed").unwrap();
+    old.drop_cf("beliefs").unwrap();
+    drop(old);
+    let store = open(dir.path());
+    assert_eq!(belief(&store, &caller, &rejection()), None);
+    erase(&store, &caller, &[later]);
+    finish(&store).unwrap();
+    drop(store);
+    restore(dir.path(), "erasures", record);
+    let found = belief(&open(dir.path()), &caller, &rejection()).unwrap();
+    assert_eq!((found.votes.len(), found.votes[0].counts, found.unreadable), (1, false, false));
+}
