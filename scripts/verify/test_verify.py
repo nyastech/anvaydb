@@ -467,6 +467,29 @@ class GateTest(unittest.TestCase):
         flipped = decided[:3] + [{"by_events": True, "by_beliefs": True}]
         self.assertIn("wrongly_avoided", check(runs, decided=flipped)[-1])
 
+    def test_suggestion_reports_must_support_their_metrics(self):
+        answers = [[3, 2, 0, 0], [0, 0, 0, 0], [4, 2, 0, 0]]
+        metrics = {"answers": 3, "answer_mismatches": 0, "unsupported_suggestions": 0}
+        check = lambda answers, metrics=metrics: verify.check_suggestions({"answers": 3}, answers, metrics)
+        self.assertEqual(check(answers), [])
+        for name in metrics:
+            self.assertIn(name, check(answers, metrics | {name: metrics[name] + 1})[0])
+        for last, problem in (
+            ([4, 2, 1, 0], "answer_mismatches"),
+            ([4, 2, 0, 1], "unsupported_suggestions"),
+            ([4, 2, -1, 0], "unusable answer"),
+            ([4, 5, 0, 0], "unusable answer"),
+            ([20, 9, 0, 0], "unusable answer"),
+            ([4, 2, 0, 3], "unusable answer"),
+            ([4, 2, False, 0], "unusable answer"),
+            ([5000, 1, 0, 0], "the workload"),
+            ([4, 0, 0], "unusable answer"),
+        ):
+            self.assertIn(problem, check(answers[:2] + [last])[0])
+        self.assertIn("the workload", check(answers[:2])[0])
+        self.assertIn("the workload", check([[3, 3, 0, 0]] * 3)[0])
+        self.assertIn("the workload", check([[3, 0, 0, 0]] * 3)[0])
+
     def test_vector_reports_must_support_their_metrics(self):
         workload = {"runs": 2, "selectivity": ["largest", "smallest"], "queries_per_group": 5, "workspaces": 10}
         times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}

@@ -129,6 +129,27 @@ A person, and never an agent, can make a belief a policy of another scope with
 behind it are. Older versions cannot open a store after this one has. See
 [decision 0011](docs/decisions/0011-learning-from-reviews.md).
 
+### Suggested reviews
+
+Many reviews are plain sentences. A model can suggest how to write one in the form above.
+This is off by default. Name an endpoint that accepts `POST /chat/completions`, hosted or
+local, and ask about one event:
+
+```bash
+export ANVAY_SUGGESTION_KEY=...   # only if the endpoint needs one
+./target/release/anvaydb serve --data-dir ./demo-data --profile demo \
+  --suggestion-url https://models.example/v1/chat/completions --suggestion-model example-model
+
+curl -fsS -X POST http://127.0.0.1:3141/v1/events/EVENT_ID/suggest-reviews \
+  -H "Authorization: Bearer $ANVAY_DEMO_TOKEN"
+```
+
+**The text of that event is then sent to the endpoint.** The answer names what was judged,
+the decision, the campaign and the words that it rests on. Nothing is stored, and nothing
+counts until somebody captures it as a review and says whose it is. The server checks that
+the quote is in the text, and not whether the model understood it. How good suggestions are
+has not been measured. See [decision 0012](docs/decisions/0012-suggested-reviews.md).
+
 ## Erasing events
 
 ```bash

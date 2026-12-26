@@ -1,0 +1,547 @@
+<testsuites><testsuite name="anvay-api" tests="3" skipped="0" errors="0" failures="0">
+        <testcase name="numbers::tests::exact_numbers_are_accepted" classname="anvay-api" timestamp="2026-12-26T21:06:15.411+00:00" time="0.012" />
+        <testcase name="containers::tests::only_brackets_outside_strings_count" classname="anvay-api" timestamp="2026-12-26T21:06:15.410+00:00" time="0.014" />
+        <testcase name="numbers::tests::rounded_numbers_are_refused" classname="anvay-api" timestamp="2026-12-26T21:06:15.410+00:00" time="0.017" />
+    </testsuite>
+    <testsuite name="anvay-api::batch" tests="6" skipped="0" errors="0" failures="0">
+        <testcase name="v02b_07_a_query_that_is_denied_everywhere_is_not_sent_to_the_provider" classname="anvay-api::batch" timestamp="2026-12-26T21:06:15.470+00:00" time="0.419" />
+        <testcase name="v02b_06_tenants_with_the_same_scope_names_see_only_their_own_events" classname="anvay-api::batch" timestamp="2026-12-26T21:06:15.422+00:00" time="1.098" />
+        <testcase name="v09b_06_batches_outside_the_limits_are_refused" classname="anvay-api::batch" timestamp="2026-12-26T21:06:15.890+00:00" time="0.864" />
+        <testcase name="v09b_05_07_08_a_batch_equals_single_recalls_and_embeds_the_query_once" classname="anvay-api::batch" timestamp="2026-12-26T21:06:15.470+00:00" time="2.719" />
+        <testcase name="v02b_01_02_03_05_denied_scopes_look_alike_and_change_nothing" classname="anvay-api::batch" timestamp="2026-12-26T21:06:15.410+00:00" time="5.048" />
+        <testcase name="v09b_09_one_callers_batches_stay_within_memory_and_others_are_served" classname="anvay-api::batch" timestamp="2026-12-26T21:06:16.521+00:00" time="10.344" />
+    </testsuite>
+    <testsuite name="anvay-api::beliefs" tests="4" skipped="0" errors="0" failures="0">
+        <testcase name="v08a_01_05_17_a_review_is_returned_as_a_belief_and_in_its_episode" classname="anvay-api::beliefs" timestamp="2026-12-26T21:06:18.189+00:00" time="0.962" />
+        <testcase name="v08a_10_a_review_that_cannot_count_is_stored_and_the_reply_says_why" classname="anvay-api::beliefs" timestamp="2026-12-26T21:06:19.172+00:00" time="1.047" />
+        <testcase name="v08a_16_a_lookup_cannot_tell_a_foreign_belief_from_none" classname="anvay-api::beliefs" timestamp="2026-12-26T21:06:20.459+00:00" time="0.483" />
+        <testcase name="v08a_11_12_15_a_person_promotes_a_lesson_once_and_it_goes_with_its_reviews" classname="anvay-api::beliefs" timestamp="2026-12-26T21:06:20.220+00:00" time="0.738" />
+    </testsuite>
+    <testsuite name="anvay-api::erasure" tests="6" skipped="0" errors="0" failures="0">
+        <testcase name="v10a_09_a_vector_that_arrives_after_the_erasure_is_not_kept" classname="anvay-api::erasure" timestamp="2026-12-26T21:06:20.979+00:00" time="2.127" />
+        <testcase name="v10a_01_07_12_no_request_finds_an_erased_event_and_no_file_has_it" classname="anvay-api::erasure" timestamp="2026-12-26T21:06:20.942+00:00" time="3.075" />
+        <testcase name="v10a_14_15_16_refusals_tell_nothing_and_change_nothing" classname="anvay-api::erasure" timestamp="2026-12-26T21:06:24.018+00:00" time="1.993" />
+        <testcase name="v10a_19_an_index_folder_that_must_stay_holds_back_only_the_completion" classname="anvay-api::erasure" timestamp="2026-12-26T21:06:26.865+00:00" time="6.848" />
+        <testcase name="v10a_19_an_erasure_that_fails_does_not_slow_down_the_others" classname="anvay-api::erasure" timestamp="2026-12-26T21:06:26.011+00:00" time="7.808" />
+        <testcase name="v10a_11_13_an_erasure_survives_kills_while_other_events_arrive" classname="anvay-api::erasure" timestamp="2026-12-26T21:06:23.106+00:00" time="39.314" />
+    </testsuite>
+    <testsuite name="anvay-api::batch_policy" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="v02b_08_ten_thousand_batches_match_the_reference_policy" classname="anvay-api::batch_policy" timestamp="2026-12-26T21:06:16.754+00:00" time="15.274" />
+    </testsuite>
+    <testsuite name="anvay-api::facts" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="v07_01_02_03_04_what_was_known_before_and_after_a_correction" classname="anvay-api::facts" timestamp="2026-12-26T21:06:33.713+00:00" time="0.866" />
+        <testcase name="v07_07_12_conflicts_name_the_present_revision" classname="anvay-api::facts" timestamp="2026-12-26T21:06:33.819+00:00" time="0.824" />
+        <testcase name="v07_15_without_permission_the_answer_is_always_the_same" classname="anvay-api::facts" timestamp="2026-12-26T21:06:34.643+00:00" time="1.239" />
+        <testcase name="v07_13_a_kill_during_corrections_loses_no_confirmed_one" classname="anvay-api::facts" timestamp="2026-12-26T21:06:34.579+00:00" time="3.015" />
+        <testcase name="v07_16_invalid_requests_store_nothing" classname="anvay-api::facts" timestamp="2026-12-26T21:06:35.882+00:00" time="2.362" />
+        <testcase name="v07_17_recall_returns_the_corrected_fact_beside_its_event" classname="anvay-api::facts" timestamp="2026-12-26T21:06:37.594+00:00" time="2.569" />
+        <testcase name="the_largest_claim_fits_in_a_reply" classname="anvay-api::facts" timestamp="2026-12-26T21:06:32.028+00:00" time="20.873" />
+    </testsuite>
+    <testsuite name="anvay-api::http" tests="23" skipped="0" errors="0" failures="0">
+        <testcase name="a_busy_address_leaves_the_store_and_its_access_unchanged" classname="anvay-api::http" timestamp="2026-12-26T21:06:38.244+00:00" time="0.443" />
+        <testcase name="accepted_json_reads_back_unchanged_and_rounded_numbers_are_refused" classname="anvay-api::http" timestamp="2026-12-26T21:06:38.687+00:00" time="0.484" />
+        <testcase name="another_actors_key_conflicts_without_naming_its_event" classname="anvay-api::http" timestamp="2026-12-26T21:06:39.171+00:00" time="0.221" />
+        <testcase name="demo_access_ends_when_the_demo_profile_is_not_active" classname="anvay-api::http" timestamp="2026-12-26T21:06:39.392+00:00" time="0.803" />
+        <testcase name="malformed_event_ids_get_the_same_json_error_as_missing_events" classname="anvay-api::http" timestamp="2026-12-26T21:06:40.195+00:00" time="0.451" />
+        <testcase name="disconnected_readiness_clients_do_not_add_probes" classname="anvay-api::http" timestamp="2026-12-26T21:06:40.163+00:00" time="0.754" />
+        <testcase name="only_bodies_declared_as_json_are_accepted" classname="anvay-api::http" timestamp="2026-12-26T21:06:40.646+00:00" time="0.549" />
+        <testcase name="positional_arrays_are_not_accepted_as_objects" classname="anvay-api::http" timestamp="2026-12-26T21:06:40.917+00:00" time="0.353" />
+        <testcase name="repeated_identity_headers_are_refused" classname="anvay-api::http" timestamp="2026-12-26T21:06:41.195+00:00" time="0.326" />
+        <testcase name="the_bearer_scheme_ignores_case_but_the_token_does_not" classname="anvay-api::http" timestamp="2026-12-26T21:06:41.270+00:00" time="0.448" />
+        <testcase name="v01a_04_demo_without_a_token_fails_and_creates_nothing" classname="anvay-api::http" timestamp="2026-12-26T21:06:41.718+00:00" time="0.127" />
+        <testcase name="v01a_02_03_a_new_store_is_ready_and_keeps_its_identity" classname="anvay-api::http" timestamp="2026-12-26T21:06:41.521+00:00" time="0.422" />
+        <testcase name="v01a_06_second_process_exits_while_the_first_keeps_running" classname="anvay-api::http" timestamp="2026-12-26T21:06:41.845+00:00" time="0.387" />
+        <testcase name="v01a_07_08_readiness_follows_the_durable_write_path" classname="anvay-api::http" timestamp="2026-12-26T21:06:41.943+00:00" time="0.548" />
+        <testcase name="v02a_04_a_unicode_actor_header_must_match_exactly" classname="anvay-api::http" timestamp="2026-12-26T21:06:42.232+00:00" time="0.423" />
+        <testcase name="v02a_04_bad_credentials_and_forged_actors_are_refused" classname="anvay-api::http" timestamp="2026-12-26T21:06:42.491+00:00" time="0.423" />
+        <testcase name="v02a_08_09_other_workspaces_are_denied_without_details" classname="anvay-api::http" timestamp="2026-12-26T21:06:42.655+00:00" time="0.350" />
+        <testcase name="v02a_08_09_other_workspaces_of_the_same_tenant_are_denied" classname="anvay-api::http" timestamp="2026-12-26T21:06:42.914+00:00" time="0.389" />
+        <testcase name="v03a_01_04_08_client_contract_for_json_conflicts_and_bad_input" classname="anvay-api::http" timestamp="2026-12-26T21:06:43.005+00:00" time="0.895" />
+        <testcase name="v03a_03_concurrent_http_retries_return_one_id" classname="anvay-api::http" timestamp="2026-12-26T21:06:43.303+00:00" time="1.393" />
+        <testcase name="v03a_09_body_limit_is_exact" classname="anvay-api::http" timestamp="2026-12-26T21:06:43.900+00:00" time="1.274" />
+        <testcase name="v03a_12_capture_survives_a_kill_and_replays" classname="anvay-api::http" timestamp="2026-12-26T21:06:45.174+00:00" time="0.737" />
+        <testcase name="v03a_11_a_real_write_failure_is_not_acknowledged_and_stops_writes" classname="anvay-api::http" timestamp="2026-12-26T21:06:44.696+00:00" time="3.164" />
+    </testsuite>
+    <testsuite name="anvay-api::hybrid" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="a_recall_that_wants_no_events_does_not_send_its_query" classname="anvay-api::hybrid" timestamp="2026-12-26T21:06:45.911+00:00" time="1.092" />
+        <testcase name="the_help_text_does_not_show_the_configured_address" classname="anvay-api::hybrid" timestamp="2026-12-26T21:06:47.860+00:00" time="0.041" />
+        <testcase name="texts_do_not_go_through_a_proxy_from_the_environment" classname="anvay-api::hybrid" timestamp="2026-12-26T21:06:47.003+00:00" time="0.920" />
+        <testcase name="v06a_10_impossible_settings_are_refused_before_anything_is_written" classname="anvay-api::hybrid" timestamp="2026-12-26T21:06:52.901+00:00" time="0.073" />
+        <testcase name="v06a_12_without_a_provider_nothing_is_sent_and_only_words_count" classname="anvay-api::hybrid" timestamp="2026-12-26T21:06:52.974+00:00" time="1.334" />
+        <testcase name="v09b_02_04_other_words_for_the_same_thing_and_exact_ids_are_found" classname="anvay-api::hybrid" timestamp="2026-12-26T21:06:54.309+00:00" time="1.922" />
+        <testcase name="v09b_03_without_an_answer_in_time_recall_equals_text_search" classname="anvay-api::hybrid" timestamp="2026-12-26T21:06:56.231+00:00" time="2.067" />
+        <testcase name="v06a_07_an_outage_stops_neither_captures_nor_recall_and_the_backlog_drains" classname="anvay-api::hybrid" timestamp="2026-12-26T21:06:47.923+00:00" time="11.077" />
+        <testcase name="v06a_06_kills_at_any_moment_leave_one_vector_for_every_event" classname="anvay-api::hybrid" timestamp="2026-12-26T21:06:47.901+00:00" time="13.166" />
+    </testsuite>
+    <testsuite name="anvay-api::jobs" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="the_executable_serves_metrics_only_on_their_own_address" classname="anvay-api::jobs" timestamp="2026-12-26T21:06:58.298+00:00" time="0.229" />
+        <testcase name="v04_01_a_captured_event_is_processed_and_stays_so" classname="anvay-api::jobs" timestamp="2026-12-26T21:06:58.527+00:00" time="1.761" />
+        <testcase name="v04_07_repeated_failures_back_off_and_then_stop" classname="anvay-api::jobs" timestamp="2026-12-26T21:06:59.000+00:00" time="1.646" />
+        <testcase name="v04_13_stopping_releases_a_running_job_at_once" classname="anvay-api::jobs" timestamp="2026-12-26T21:07:01.067+00:00" time="0.952" />
+        <testcase name="v04_09_status_and_replay_need_the_exact_grant" classname="anvay-api::jobs" timestamp="2026-12-26T21:07:00.646+00:00" time="1.479" />
+        <testcase name="v04_08_a_failed_job_is_replayed_once_and_no_other_is" classname="anvay-api::jobs" timestamp="2026-12-26T21:07:00.289+00:00" time="2.857" />
+        <testcase name="v04_16_metrics_count_the_work_and_reveal_nothing_else" classname="anvay-api::jobs" timestamp="2026-12-26T21:07:02.019+00:00" time="1.994" />
+    </testsuite>
+    <testsuite name="anvay-api::overload" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="a_stop_signal_is_handled_once_the_address_is_announced" classname="anvay-api::overload" timestamp="2026-12-26T21:07:03.146+00:00" time="1.753" />
+        <testcase name="bodies_full_of_tiny_objects_do_not_exhaust_memory" classname="anvay-api::overload" timestamp="2026-12-26T21:07:04.013+00:00" time="1.306" />
+        <testcase name="a_large_log_is_not_read_into_memory_at_startup" classname="anvay-api::overload" timestamp="2026-12-26T21:07:02.420+00:00" time="3.888" />
+        <testcase name="large_bodies_are_processed_off_the_async_threads" classname="anvay-api::overload" timestamp="2026-12-26T21:07:04.899+00:00" time="2.220" />
+        <testcase name="numbers_that_grow_when_stored_still_fit_a_reply" classname="anvay-api::overload" timestamp="2026-12-26T21:07:06.307+00:00" time="2.603" />
+        <testcase name="the_health_command_checks_the_address_that_the_server_was_given" classname="anvay-api::overload" timestamp="2026-12-26T21:07:08.910+00:00" time="0.214" />
+        <testcase name="many_lookups_of_a_large_event_do_not_exhaust_memory" classname="anvay-api::overload" timestamp="2026-12-26T21:07:05.320+00:00" time="6.853" />
+        <testcase name="a_client_that_stops_reading_cannot_prevent_a_restart" classname="anvay-api::overload" timestamp="2026-12-26T21:07:02.125+00:00" time="11.605" />
+        <testcase name="stalled_uploads_delay_captures_only_for_a_limited_time" classname="anvay-api::overload" timestamp="2026-12-26T21:07:07.119+00:00" time="18.370" />
+    </testsuite>
+    <testsuite name="anvay-api::recall" tests="10" skipped="0" errors="0" failures="0">
+        <testcase name="v03b_01_05_06_and_v09a_04_captured_events_become_one_result_each" classname="anvay-api::recall" timestamp="2026-12-26T21:07:09.125+00:00" time="3.271" />
+        <testcase name="v03b_02_concurrent_retries_give_one_result" classname="anvay-api::recall" timestamp="2026-12-26T21:07:12.173+00:00" time="1.658" />
+        <testcase name="v05a_05_recall_without_an_index_is_an_error_and_the_rest_works" classname="anvay-api::recall" timestamp="2026-12-26T21:07:13.831+00:00" time="0.390" />
+        <testcase name="v03b_04_an_index_commit_that_no_reader_saw_is_used_after_a_crash" classname="anvay-api::recall" timestamp="2026-12-26T21:07:13.730+00:00" time="0.905" />
+        <testcase name="v03b_03_events_not_yet_indexed_at_a_crash_are_indexed_after_it" classname="anvay-api::recall" timestamp="2026-12-26T21:07:12.396+00:00" time="2.700" />
+        <testcase name="v09a_02_layers_without_data_are_empty_and_unknown_ones_are_refused" classname="anvay-api::recall" timestamp="2026-12-26T21:07:14.635+00:00" time="1.133" />
+        <testcase name="v09a_03_queries_outside_the_range_are_refused" classname="anvay-api::recall" timestamp="2026-12-26T21:07:15.768+00:00" time="0.964" />
+        <testcase name="v09a_05_every_refusal_is_the_same_and_reveals_nothing" classname="anvay-api::recall" timestamp="2026-12-26T21:07:16.732+00:00" time="0.439" />
+        <testcase name="v09a_03_limits_outside_the_range_are_refused" classname="anvay-api::recall" timestamp="2026-12-26T21:07:15.097+00:00" time="2.990" />
+        <testcase name="v05a_10_an_index_that_cannot_be_written_stops_only_indexing" classname="anvay-api::recall" timestamp="2026-12-26T21:07:14.221+00:00" time="11.697" />
+    </testsuite>
+    <testsuite name="anvay-api::sdk" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="v09a_12_v09b_10_v07_20_v10a_20_v08a_23_and_v08b_13_the_python_sdk_tells_results_and_errors_apart" classname="anvay-api::sdk" timestamp="2026-12-26T21:07:17.171+00:00" time="6.219" />
+    </testsuite>
+    <testsuite name="anvay-api::slow_clients" tests="5" skipped="0" errors="0" failures="0">
+        <testcase name="v09a_11_a_client_that_reads_a_little_at_a_time_gains_no_time" classname="anvay-api::slow_clients" timestamp="2026-12-26T21:07:23.390+00:00" time="3.486" />
+        <testcase name="v09a_11_idle_and_unfinished_connections_give_up_their_places" classname="anvay-api::slow_clients" timestamp="2026-12-26T21:07:25.490+00:00" time="2.257" />
+        <testcase name="v09a_10_an_abandoned_recall_frees_its_place_and_captures_go_on" classname="anvay-api::slow_clients" timestamp="2026-12-26T21:07:18.087+00:00" time="11.378" />
+        <testcase name="v09a_11_many_slow_readers_do_not_exhaust_memory" classname="anvay-api::slow_clients" timestamp="2026-12-26T21:07:25.918+00:00" time="4.178" />
+        <testcase name="v09a_11_unread_replies_hold_limited_memory_and_leave_room_for_others" classname="anvay-api::slow_clients" timestamp="2026-12-26T21:07:26.877+00:00" time="11.845" />
+    </testsuite>
+    <testsuite name="anvay-api::suggestion_options" tests="5" skipped="0" errors="0" failures="0">
+        <testcase name="calls_and_failures_are_counted_in_the_metrics" classname="anvay-api::suggestion_options" timestamp="2026-12-26T21:07:27.747+00:00" time="1.089" />
+        <testcase name="v08b_04_without_a_model_nothing_is_sent_and_all_else_works" classname="anvay-api::suggestion_options" timestamp="2026-12-26T21:07:28.836+00:00" time="0.474" />
+        <testcase name="v08b_11_unusable_options_stop_the_start_before_the_store_is_touched" classname="anvay-api::suggestion_options" timestamp="2026-12-26T21:07:29.466+00:00" time="0.167" />
+        <testcase name="v08b_08_a_model_that_fails_costs_one_call_and_is_not_quoted" classname="anvay-api::suggestion_options" timestamp="2026-12-26T21:07:29.310+00:00" time="3.519" />
+        <testcase name="v08b_14_a_stop_does_not_wait_long_for_the_model" classname="anvay-api::suggestion_options" timestamp="2026-12-26T21:07:29.633+00:00" time="10.269" />
+    </testsuite>
+    <testsuite name="anvay-api::suggestions" tests="12" skipped="0" errors="0" failures="0">
+        <testcase name="v08b_01_a_review_in_plain_words_gets_a_suggestion_with_its_quote" classname="anvay-api::suggestions" timestamp="2026-12-26T21:07:30.096+00:00" time="0.239" />
+        <testcase name="v08b_02_a_suggestion_changes_nothing_until_somebody_captures_a_review" classname="anvay-api::suggestions" timestamp="2026-12-26T21:07:30.335+00:00" time="0.314" />
+        <testcase name="v08b_03_only_usable_suggestions_are_returned_and_the_rest_are_counted" classname="anvay-api::suggestions" timestamp="2026-12-26T21:07:30.650+00:00" time="0.256" />
+        <testcase name="v08b_05_only_who_may_read_and_capture_can_ask" classname="anvay-api::suggestions" timestamp="2026-12-26T21:07:30.905+00:00" time="0.330" />
+        <testcase name="v08b_06_only_feedback_in_plain_words_is_sent" classname="anvay-api::suggestions" timestamp="2026-12-26T21:07:31.236+00:00" time="0.272" />
+        <testcase name="v08b_07_nothing_is_said_about_an_event_that_is_gone_by_then" classname="anvay-api::suggestions" timestamp="2026-12-26T21:07:31.508+00:00" time="0.601" />
+        <testcase name="v08b_09_a_caller_that_sent_a_late_body_frees_its_place_too" classname="anvay-api::suggestions" timestamp="2026-12-26T21:07:32.109+00:00" time="0.769" />
+        <testcase name="v08b_09_replies_count_as_others_do_and_the_largest_fits" classname="anvay-api::suggestions" timestamp="2026-12-26T21:07:32.878+00:00" time="5.335" />
+        <testcase name="v08b_10_of_a_long_text_the_beginning_is_sent" classname="anvay-api::suggestions" timestamp="2026-12-26T21:07:38.722+00:00" time="0.252" />
+        <testcase name="v08b_12_instructions_in_a_review_are_sent_as_data_and_carry_no_weight" classname="anvay-api::suggestions" timestamp="2026-12-26T21:07:38.974+00:00" time="0.277" />
+        <testcase name="v08b_09_requests_that_wait_for_a_place_hold_no_memory_for_replies" classname="anvay-api::suggestions" timestamp="2026-12-26T21:07:38.213+00:00" time="1.100" />
+        <testcase name="v08b_09_calls_that_hang_take_places_only_from_other_suggestions" classname="anvay-api::suggestions" timestamp="2026-12-26T21:07:32.828+00:00" time="10.582" />
+    </testsuite>
+    <testsuite name="anvay-core" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="job::tests::delays_double_up_to_the_limit_and_differ_between_events" classname="anvay-core" timestamp="2026-12-26T21:07:39.250+00:00" time="0.023" />
+        <testcase name="readable::tests::json_reads_as_its_fields" classname="anvay-core" timestamp="2026-12-26T21:07:39.274+00:00" time="0.007" />
+    </testsuite>
+    <testsuite name="anvay-core::access" tests="3" skipped="0" errors="0" failures="0">
+        <testcase name="neither_prefixes_nor_descendants_are_granted" classname="anvay-core::access" timestamp="2026-12-26T21:07:39.281+00:00" time="0.006" />
+        <testcase name="no_grants_means_no_access" classname="anvay-core::access" timestamp="2026-12-26T21:07:39.287+00:00" time="0.006" />
+        <testcase name="revoked_expired_or_wrong_action_is_denied" classname="anvay-core::access" timestamp="2026-12-26T21:07:39.294+00:00" time="0.006" />
+    </testsuite>
+    <testsuite name="anvay-core::facts" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="a_claim_has_one_id_and_different_claims_have_different_ones" classname="anvay-core::facts" timestamp="2026-12-26T21:07:39.300+00:00" time="0.008" />
+        <testcase name="a_correction_inside_a_span_leaves_both_sides" classname="anvay-core::facts" timestamp="2026-12-26T21:07:39.308+00:00" time="0.006" />
+        <testcase name="a_start_belongs_to_its_span_and_an_end_does_not" classname="anvay-core::facts" timestamp="2026-12-26T21:07:39.313+00:00" time="0.006" />
+        <testcase name="invalid_claims_spans_and_values_are_refused" classname="anvay-core::facts" timestamp="2026-12-26T21:07:39.315+00:00" time="0.006" />
+        <testcase name="one_of_many_values_is_replaced_without_the_others" classname="anvay-core::facts" timestamp="2026-12-26T21:07:39.319+00:00" time="0.006" />
+        <testcase name="only_competing_values_that_overlap_conflict" classname="anvay-core::facts" timestamp="2026-12-26T21:07:39.321+00:00" time="0.006" />
+        <testcase name="only_whole_numbers_are_written_differently" classname="anvay-core::facts" timestamp="2026-12-26T21:07:39.325+00:00" time="0.007" />
+        <testcase name="the_budget_examples_have_the_expected_answers" classname="anvay-core::facts" timestamp="2026-12-26T21:07:39.327+00:00" time="0.006" />
+        <testcase name="unverified_versions_neither_conflict_nor_close" classname="anvay-core::facts" timestamp="2026-12-26T21:07:39.333+00:00" time="0.006" />
+    </testsuite>
+    <testsuite name="anvay-core::input" tests="8" skipped="0" errors="0" failures="0">
+        <testcase name="empty_content_and_bad_limits_are_rejected" classname="anvay-core::input" timestamp="2026-12-26T21:07:39.333+00:00" time="0.006" />
+        <testcase name="json_nesting_is_limited_so_stored_events_can_be_read" classname="anvay-core::input" timestamp="2026-12-26T21:07:39.339+00:00" time="0.006" />
+        <testcase name="every_payload_field_changes_the_fingerprint" classname="anvay-core::input" timestamp="2026-12-26T21:07:39.339+00:00" time="0.006" />
+        <testcase name="malformed_scopes_and_actors_are_rejected" classname="anvay-core::input" timestamp="2026-12-26T21:07:39.345+00:00" time="0.007" />
+        <testcase name="object_key_order_does_not_change_the_fingerprint" classname="anvay-core::input" timestamp="2026-12-26T21:07:39.345+00:00" time="0.007" />
+        <testcase name="times_must_be_rfc3339" classname="anvay-core::input" timestamp="2026-12-26T21:07:39.352+00:00" time="0.006" />
+        <testcase name="repeated_object_keys_are_refused_at_any_depth" classname="anvay-core::input" timestamp="2026-12-26T21:07:39.352+00:00" time="0.007" />
+        <testcase name="unknown_modality_and_mixed_formats_do_not_parse" classname="anvay-core::input" timestamp="2026-12-26T21:07:39.359+00:00" time="0.006" />
+    </testsuite>
+    <testsuite name="anvay-core::review" tests="5" skipped="0" errors="0" failures="0">
+        <testcase name="v08a_00_each_topic_of_a_scope_has_its_own_id" classname="anvay-core::review" timestamp="2026-12-26T21:07:39.359+00:00" time="0.009" />
+        <testcase name="v08a_02_the_score_only_orders" classname="anvay-core::review" timestamp="2026-12-26T21:07:39.365+00:00" time="0.006" />
+        <testcase name="v08a_05_a_lesson_applies_to_its_own_campaign_and_narrower_ones" classname="anvay-core::review" timestamp="2026-12-26T21:07:39.368+00:00" time="0.006" />
+        <testcase name="v08a_10_only_a_well_formed_review_of_a_known_reviewer_counts" classname="anvay-core::review" timestamp="2026-12-26T21:07:39.371+00:00" time="0.007" />
+        <testcase name="v08a_10_other_events_have_no_review" classname="anvay-core::review" timestamp="2026-12-26T21:07:39.374+00:00" time="0.006" />
+    </testsuite>
+    <testsuite name="anvay-embedding::follow" tests="10" skipped="0" errors="0" failures="0">
+        <testcase name="unsafe_or_impossible_settings_are_refused_without_naming_the_key" classname="anvay-embedding::follow" timestamp="2026-12-26T21:07:39.378+00:00" time="0.064" />
+        <testcase name="v06a_01_unusable_answers_store_nothing_and_are_tried_again" classname="anvay-embedding::follow" timestamp="2026-12-26T21:07:39.381+00:00" time="0.220" />
+        <testcase name="v06a_04_models_never_mix_and_the_old_one_goes_after_the_new_one_caught_up" classname="anvay-embedding::follow" timestamp="2026-12-26T21:07:39.442+00:00" time="0.340" />
+        <testcase name="v06a_05_only_the_present_content_of_present_events_has_a_vector" classname="anvay-embedding::follow" timestamp="2026-12-26T21:07:39.601+00:00" time="0.210" />
+        <testcase name="v06a_09_a_refused_key_or_model_skips_no_event" classname="anvay-embedding::follow" timestamp="2026-12-26T21:07:39.811+00:00" time="0.204" />
+        <testcase name="v06a_08_one_refused_event_is_skipped_and_the_others_are_embedded" classname="anvay-embedding::follow" timestamp="2026-12-26T21:07:39.784+00:00" time="0.285" />
+        <testcase name="v06a_11_a_backlog_of_one_tenant_does_not_hold_up_another" classname="anvay-embedding::follow" timestamp="2026-12-26T21:07:39.902+00:00" time="0.291" />
+        <testcase name="v06a_13_an_event_that_changes_while_its_text_is_away_keeps_no_late_vector" classname="anvay-embedding::follow" timestamp="2026-12-26T21:07:40.015+00:00" time="0.202" />
+        <testcase name="v10a_09_a_refused_text_is_not_sent_again_once_its_event_is_gone" classname="anvay-embedding::follow" timestamp="2026-12-26T21:07:40.069+00:00" time="0.788" />
+        <testcase name="v10a_09_an_erased_event_without_words_costs_no_other_its_vector" classname="anvay-embedding::follow" timestamp="2026-12-26T21:07:40.193+00:00" time="1.402" />
+    </testsuite>
+    <testsuite name="anvay-embedding::suggest" tests="5" skipped="0" errors="0" failures="0">
+        <testcase name="a_proposal_that_contradicts_itself_is_left_out" classname="anvay-embedding::suggest" timestamp="2026-12-26T21:07:40.217+00:00" time="0.012" />
+        <testcase name="an_answer_that_is_not_a_list_is_a_failure_and_an_empty_list_is_not" classname="anvay-embedding::suggest" timestamp="2026-12-26T21:07:40.229+00:00" time="0.034" />
+        <testcase name="of_a_very_long_list_only_the_beginning_is_checked" classname="anvay-embedding::suggest" timestamp="2026-12-26T21:07:40.263+00:00" time="0.015" />
+        <testcase name="unusable_settings_are_refused_without_naming_the_key" classname="anvay-embedding::suggest" timestamp="2026-12-26T21:07:40.278+00:00" time="0.072" />
+        <testcase name="v08b_00_what_is_accepted_equals_an_independent_check" classname="anvay-embedding::suggest" timestamp="2026-12-26T21:07:40.350+00:00" time="2.490" />
+    </testsuite>
+    <testsuite name="anvay-embedding::trouble" tests="10" skipped="0" errors="0" failures="0">
+        <testcase name="a_damaged_change_log_stops_only_its_own_tenant" classname="anvay-embedding::trouble" timestamp="2026-12-26T21:07:42.840+00:00" time="0.402" />
+        <testcase name="a_redirect_is_not_followed" classname="anvay-embedding::trouble" timestamp="2026-12-26T21:07:43.242+00:00" time="0.177" />
+        <testcase name="a_text_too_long_for_the_model_is_cut_and_not_skipped" classname="anvay-embedding::trouble" timestamp="2026-12-26T21:07:43.420+00:00" time="0.192" />
+        <testcase name="an_event_that_meets_a_quota_waits_and_is_never_skipped" classname="anvay-embedding::trouble" timestamp="2026-12-26T21:07:43.612+00:00" time="0.330" />
+        <testcase name="an_event_that_starts_with_much_white_space_still_gets_a_vector" classname="anvay-embedding::trouble" timestamp="2026-12-26T21:07:43.941+00:00" time="0.187" />
+        <testcase name="an_event_without_words_is_neither_sent_nor_reported_as_skipped" classname="anvay-embedding::trouble" timestamp="2026-12-26T21:07:44.129+00:00" time="0.185" />
+        <testcase name="nothing_is_sent_once_writes_have_stopped" classname="anvay-embedding::trouble" timestamp="2026-12-26T21:07:44.314+00:00" time="0.173" />
+        <testcase name="a_text_that_always_fails_holds_up_neither_its_tenant_nor_others" classname="anvay-embedding::trouble" timestamp="2026-12-26T21:07:43.411+00:00" time="4.394" />
+        <testcase name="a_backlog_drains_through_a_provider_that_still_works_on_abandoned_batches" classname="anvay-embedding::trouble" timestamp="2026-12-26T21:07:41.596+00:00" time="6.346" />
+        <testcase name="a_backlog_drains_through_a_provider_that_is_too_slow_for_large_batches" classname="anvay-embedding::trouble" timestamp="2026-12-26T21:07:40.857+00:00" time="9.283" />
+    </testsuite>
+    <testsuite name="anvay-index" tests="8" skipped="0" errors="0" failures="0">
+        <testcase name="generation::tests::v10a_12_a_merge_that_began_before_an_erasure_does_not_keep_its_text" classname="anvay-index" timestamp="2026-12-26T21:07:44.487+00:00" time="1.815" />
+        <testcase name="generation::tests::v10a_12_files_that_are_still_in_use_are_waited_for" classname="anvay-index" timestamp="2026-12-26T21:07:46.302+00:00" time="1.191" />
+        <testcase name="words::tests::case_and_character_variants_do_not_matter" classname="anvay-index" timestamp="2026-12-26T21:07:47.493+00:00" time="0.012" />
+        <testcase name="words::tests::encoded_data_is_left_out_without_hiding_the_words_around_it" classname="anvay-index" timestamp="2026-12-26T21:07:47.505+00:00" time="0.092" />
+        <testcase name="words::tests::english_forms_share_a_root" classname="anvay-index" timestamp="2026-12-26T21:07:47.598+00:00" time="0.012" />
+        <testcase name="words::tests::hindi_words_stay_whole" classname="anvay-index" timestamp="2026-12-26T21:07:47.611+00:00" time="0.012" />
+        <testcase name="words::tests::names_are_found_whole_and_in_parts" classname="anvay-index" timestamp="2026-12-26T21:07:47.623+00:00" time="0.014" />
+        <testcase name="words::tests::scripts_without_spaces_are_split" classname="anvay-index" timestamp="2026-12-26T21:07:47.637+00:00" time="0.012" />
+    </testsuite>
+    <testsuite name="anvay-index::beliefs" tests="4" skipped="0" errors="0" failures="0">
+        <testcase name="crash_child" classname="anvay-index::beliefs" timestamp="2026-12-26T21:07:47.650+00:00" time="0.013" />
+        <testcase name="v08a_18_beliefs_do_not_change_what_events_are_found_or_their_order" classname="anvay-index::beliefs" timestamp="2026-12-26T21:07:47.662+00:00" time="0.819" />
+        <testcase name="v08a_19_the_index_matches_a_rebuild_while_reviews_come_and_go" classname="anvay-index::beliefs" timestamp="2026-12-26T21:07:47.942+00:00" time="2.665" />
+        <testcase name="v08a_19_kills_at_any_moment_leave_the_index_like_a_rebuild" classname="anvay-index::beliefs" timestamp="2026-12-26T21:07:47.805+00:00" time="4.660" />
+    </testsuite>
+    <testsuite name="anvay-index::damage" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="a_damaged_change_log_is_noticed_and_leads_to_a_rebuild" classname="anvay-index::damage" timestamp="2026-12-26T21:07:48.482+00:00" time="1.036" />
+        <testcase name="a_damaged_event_is_left_out_and_does_not_hold_up_the_others" classname="anvay-index::damage" timestamp="2026-12-26T21:07:49.518+00:00" time="0.376" />
+        <testcase name="a_damaged_index_file_is_noticed_when_a_change_cannot_be_applied" classname="anvay-index::damage" timestamp="2026-12-26T21:07:49.894+00:00" time="0.252" />
+        <testcase name="a_stopped_rebuild_leaves_nothing_behind_and_old_attempts_are_removed" classname="anvay-index::damage" timestamp="2026-12-26T21:07:50.146+00:00" time="0.231" />
+        <testcase name="only_the_owner_can_look_into_the_index" classname="anvay-index::damage" timestamp="2026-12-26T21:07:50.607+00:00" time="0.188" />
+        <testcase name="an_index_ahead_of_its_store_is_rebuilt" classname="anvay-index::damage" timestamp="2026-12-26T21:07:50.378+00:00" time="0.483" />
+        <testcase name="v05a_08_unfinished_remains_are_not_used_and_only_our_own_are_removed" classname="anvay-index::damage" timestamp="2026-12-26T21:07:50.860+00:00" time="0.214" />
+        <testcase name="v05a_04_05_missing_damaged_and_foreign_indexes_are_rebuilt_and_never_answer" classname="anvay-index::damage" timestamp="2026-12-26T21:07:50.795+00:00" time="1.046" />
+        <testcase name="a_damaged_list_of_events_is_replaced_by_replaying_the_changes" classname="anvay-index::damage" timestamp="2026-12-26T21:07:50.140+00:00" time="4.070" />
+    </testsuite>
+    <testsuite name="anvay-index::erasure" tests="6" skipped="0" errors="0" failures="0">
+        <testcase name="v10a_12_a_link_among_the_indexes_is_not_followed" classname="anvay-index::erasure" timestamp="2026-12-26T21:07:51.841+00:00" time="0.219" />
+        <testcase name="v10a_12_an_earlier_index_that_cannot_be_removed_keeps_its_text_from_counting_as_gone" classname="anvay-index::erasure" timestamp="2026-12-26T21:07:52.060+00:00" time="0.270" />
+        <testcase name="v10a_12_an_index_without_a_readable_owner_keeps_its_text_from_counting_as_gone" classname="anvay-index::erasure" timestamp="2026-12-26T21:07:52.330+00:00" time="0.220" />
+        <testcase name="v10a_10_an_erasure_during_a_rebuild_or_before_a_commit_is_not_lost" classname="anvay-index::erasure" timestamp="2026-12-26T21:07:51.074+00:00" time="1.684" />
+        <testcase name="v10a_12_files_with_erased_text_are_replaced_and_others_stay" classname="anvay-index::erasure" timestamp="2026-12-26T21:07:52.466+00:00" time="0.342" />
+        <testcase name="v10a_13_the_index_follows_while_its_files_are_rewritten" classname="anvay-index::erasure" timestamp="2026-12-26T21:07:52.550+00:00" time="5.264" />
+    </testsuite>
+    <testsuite name="anvay-index::facts" tests="6" skipped="0" errors="0" failures="0">
+        <testcase name="crash_child" classname="anvay-index::facts" timestamp="2026-12-26T21:07:52.808+00:00" time="0.012" />
+        <testcase name="a_corrected_claim_is_found_by_its_new_value_only" classname="anvay-index::facts" timestamp="2026-12-26T21:07:52.758+00:00" time="0.413" />
+        <testcase name="v07_19_facts_do_not_change_what_events_are_found_or_their_order" classname="anvay-index::facts" timestamp="2026-12-26T21:07:54.211+00:00" time="0.708" />
+        <testcase name="v07_21_a_store_without_facts_gets_them_and_keeps_the_rest" classname="anvay-index::facts" timestamp="2026-12-26T21:07:54.919+00:00" time="1.155" />
+        <testcase name="v07_18_kills_at_any_moment_leave_every_claim_once" classname="anvay-index::facts" timestamp="2026-12-26T21:07:53.172+00:00" time="5.305" />
+        <testcase name="v07_18_corrections_during_a_rebuild_are_all_in_the_new_index" classname="anvay-index::facts" timestamp="2026-12-26T21:07:52.820+00:00" time="15.518" />
+    </testsuite>
+    <testsuite name="anvay-index::follow" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="crash_child" classname="anvay-index::follow" timestamp="2026-12-26T21:07:56.074+00:00" time="0.030" />
+        <testcase name="v05a_02_replaced_content_and_removed_events_are_not_found" classname="anvay-index::follow" timestamp="2026-12-26T21:07:56.104+00:00" time="0.385" />
+        <testcase name="v05a_06_07_changes_and_searches_during_a_rebuild_are_exact" classname="anvay-index::follow" timestamp="2026-12-26T21:07:57.814+00:00" time="4.031" />
+        <testcase name="v05a_07_the_old_index_answers_until_a_complete_new_one_replaces_it" classname="anvay-index::follow" timestamp="2026-12-26T21:07:58.477+00:00" time="3.701" />
+        <testcase name="v05a_11_a_backlog_of_one_tenant_does_not_hold_up_another" classname="anvay-index::follow" timestamp="2026-12-26T21:08:02.178+00:00" time="1.306" />
+        <testcase name="v05a_03_kills_at_any_moment_leave_an_index_that_matches_a_rebuild" classname="anvay-index::follow" timestamp="2026-12-26T21:07:56.488+00:00" time="12.509" />
+        <testcase name="v05a_09_random_changes_and_restarts_always_match_a_rebuild" classname="anvay-index::follow" timestamp="2026-12-26T21:08:01.845+00:00" time="10.353" />
+    </testsuite>
+    <testsuite name="anvay-index::generation" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="a_damaged_byte_in_the_small_files_is_always_noticed" classname="anvay-index::generation" timestamp="2026-12-26T21:08:03.484+00:00" time="0.275" />
+        <testcase name="a_long_query_keeps_its_first_words_in_any_script" classname="anvay-index::generation" timestamp="2026-12-26T21:08:03.759+00:00" time="0.060" />
+        <testcase name="a_missing_or_damaged_file_is_noticed_when_opening" classname="anvay-index::generation" timestamp="2026-12-26T21:08:03.819+00:00" time="0.085" />
+        <testcase name="better_then_newer_then_higher_ids_come_first" classname="anvay-index::generation" timestamp="2026-12-26T21:08:03.905+00:00" time="0.073" />
+        <testcase name="other_scopes_and_tenants_change_neither_results_nor_order" classname="anvay-index::generation" timestamp="2026-12-26T21:08:03.977+00:00" time="0.329" />
+        <testcase name="updates_replace_and_remove_and_can_be_repeated" classname="anvay-index::generation" timestamp="2026-12-26T21:08:08.338+00:00" time="0.251" />
+        <testcase name="v05a_01_ids_punctuation_english_and_hindi_are_found_as_plain_words" classname="anvay-index::generation" timestamp="2026-12-26T21:08:08.589+00:00" time="0.064" />
+        <testcase name="v05a_12_word_forms_are_found_after_the_word_as_written" classname="anvay-index::generation" timestamp="2026-12-26T21:08:08.654+00:00" time="0.063" />
+        <testcase name="the_order_does_not_depend_on_how_the_index_is_divided" classname="anvay-index::generation" timestamp="2026-12-26T21:08:04.307+00:00" time="7.755" />
+    </testsuite>
+    <testsuite name="anvay-recall" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="merge::tests::the_newest_change_that_either_ranking_saw_is_kept" classname="anvay-recall" timestamp="2026-12-26T21:08:08.717+00:00" time="0.011" />
+        <testcase name="merge::tests::v09b_01_rankings_merge_by_reciprocal_rank_then_by_the_highest_id" classname="anvay-recall" timestamp="2026-12-26T21:08:08.728+00:00" time="0.025" />
+    </testsuite>
+    <testsuite name="anvay-recall::beliefs" tests="10" skipped="0" errors="0" failures="0">
+        <testcase name="a_question_for_nothing_reads_nothing" classname="anvay-recall::beliefs" timestamp="2026-12-26T21:08:08.754+00:00" time="0.258" />
+        <testcase name="beliefs_take_at_most_a_quarter_of_the_text" classname="anvay-recall::beliefs" timestamp="2026-12-26T21:08:09.011+00:00" time="0.257" />
+        <testcase name="all_texts_together_stay_within_the_budget" classname="anvay-recall::beliefs" timestamp="2026-12-26T21:08:08.997+00:00" time="0.443" />
+        <testcase name="beliefs_that_apply_are_found_behind_many_that_do_not" classname="anvay-recall::beliefs" timestamp="2026-12-26T21:08:09.269+00:00" time="0.328" />
+        <testcase name="v08a_02_beliefs_with_the_clearest_votes_come_first_and_both_sides_are_told" classname="anvay-recall::beliefs" timestamp="2026-12-26T21:08:09.440+00:00" time="0.286" />
+        <testcase name="v08a_05_a_lesson_is_returned_only_where_it_applies" classname="anvay-recall::beliefs" timestamp="2026-12-26T21:08:09.597+00:00" time="0.305" />
+        <testcase name="v08a_06_an_erased_or_new_belief_that_the_index_has_not_followed_is_never_wrong" classname="anvay-recall::beliefs" timestamp="2026-12-26T21:08:09.727+00:00" time="0.286" />
+        <testcase name="v08a_17_a_recall_returns_the_episodes_of_the_events_it_found" classname="anvay-recall::beliefs" timestamp="2026-12-26T21:08:09.902+00:00" time="0.225" />
+        <testcase name="v08a_22_a_belief_says_that_not_all_of_its_reviews_count" classname="anvay-recall::beliefs" timestamp="2026-12-26T21:08:10.013+00:00" time="0.716" />
+        <testcase name="v08a_22_a_belief_whose_reviews_were_not_all_read_is_not_left_out_silently" classname="anvay-recall::beliefs" timestamp="2026-12-26T21:08:10.127+00:00" time="1.254" />
+    </testsuite>
+    <testsuite name="anvay-recall::facts" tests="10" skipped="0" errors="0" failures="0">
+        <testcase name="a_fact_is_one_line_whatever_its_value_is" classname="anvay-recall::facts" timestamp="2026-12-26T21:08:11.381+00:00" time="0.343" />
+        <testcase name="a_damaged_fact_is_left_out_and_that_is_reported" classname="anvay-recall::facts" timestamp="2026-12-26T21:08:10.729+00:00" time="1.262" />
+        <testcase name="a_verified_value_that_the_index_has_not_seen_is_not_returned" classname="anvay-recall::facts" timestamp="2026-12-26T21:08:11.725+00:00" time="0.323" />
+        <testcase name="facts_left_out_for_the_limit_or_the_budget_are_reported" classname="anvay-recall::facts" timestamp="2026-12-26T21:08:11.991+00:00" time="0.327" />
+        <testcase name="many_large_values_of_one_claim_do_not_end_the_search" classname="anvay-recall::facts" timestamp="2026-12-26T21:08:12.062+00:00" time="0.350" />
+        <testcase name="the_search_goes_on_past_a_few_facts_that_do_not_fit_but_not_past_many" classname="anvay-recall::facts" timestamp="2026-12-26T21:08:12.198+00:00" time="0.411" />
+        <testcase name="v07_10_guesses_neither_stop_the_search_nor_hide_a_fact_until_indexed" classname="anvay-recall::facts" timestamp="2026-12-26T21:08:12.412+00:00" time="0.444" />
+        <testcase name="v07_10_recall_puts_verified_values_first_and_marks_the_others" classname="anvay-recall::facts" timestamp="2026-12-26T21:08:12.610+00:00" time="0.326" />
+        <testcase name="v07_10_guesses_do_not_help_to_end_the_search" classname="anvay-recall::facts" timestamp="2026-12-26T21:08:12.318+00:00" time="0.640" />
+        <testcase name="facts_that_hold_now_are_found_behind_many_that_do_not" classname="anvay-recall::facts" timestamp="2026-12-26T21:08:12.048+00:00" time="1.570" />
+    </testsuite>
+    <testsuite name="anvay-recall::recall" tests="8" skipped="0" errors="0" failures="0">
+        <testcase name="a_scope_with_unsearchable_events_says_so" classname="anvay-recall::recall" timestamp="2026-12-26T21:08:12.857+00:00" time="0.261" />
+        <testcase name="v02b_04_access_that_ends_during_a_batch_denies_only_its_own_scope" classname="anvay-recall::recall" timestamp="2026-12-26T21:08:12.959+00:00" time="0.248" />
+        <testcase name="changes_waiting_in_another_scope_do_not_show" classname="anvay-recall::recall" timestamp="2026-12-26T21:08:12.935+00:00" time="0.351" />
+        <testcase name="v09a_01_the_best_match_is_first_and_ties_go_to_the_newest_then_by_id" classname="anvay-recall::recall" timestamp="2026-12-26T21:08:13.118+00:00" time="0.214" />
+        <testcase name="v09a_06_access_that_ends_after_the_search_stops_delivery" classname="anvay-recall::recall" timestamp="2026-12-26T21:08:13.208+00:00" time="0.284" />
+        <testcase name="v09a_08_events_that_change_after_the_search_are_not_delivered" classname="anvay-recall::recall" timestamp="2026-12-26T21:08:13.333+00:00" time="0.277" />
+        <testcase name="v09a_09_texts_are_cut_to_the_budget_and_marked" classname="anvay-recall::recall" timestamp="2026-12-26T21:08:13.492+00:00" time="0.326" />
+        <testcase name="v09a_07_data_the_caller_cannot_read_changes_nothing" classname="anvay-recall::recall" timestamp="2026-12-26T21:08:13.287+00:00" time="0.634" />
+    </testsuite>
+    <testsuite name="anvay-storage" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="wal::tests::an_emptied_log_is_accepted_only_after_older_ones_that_are_whole" classname="anvay-storage" timestamp="2026-12-26T21:08:13.610+00:00" time="0.012" />
+    </testsuite>
+    <testsuite name="anvay-storage::belief_erasure" tests="14" skipped="0" errors="0" failures="0">
+        <testcase name="v08a_07_20_a_review_that_is_erased_before_it_was_counted_has_replaced_others" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:13.921+00:00" time="1.455" />
+        <testcase name="v08a_07_20_a_review_restored_after_its_replacement_was_erased_does_not_count" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:13.818+00:00" time="1.979" />
+        <testcase name="v08a_07_21_a_damaged_replacement_still_keeps_out_what_it_had_replaced" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:15.376+00:00" time="3.169" />
+        <testcase name="v08a_20_a_damaged_old_event_is_told_only_in_its_own_scope" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:18.545+00:00" time="0.916" />
+        <testcase name="v08a_20_a_repeated_capture_says_whether_a_review_can_count" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:19.460+00:00" time="1.728" />
+        <testcase name="v08a_20_a_restored_review_counts_if_no_review_was_erased_meanwhile" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:21.188+00:00" time="1.518" />
+        <testcase name="v08a_20_after_an_upgrade_that_cannot_read_all_answers_say_so" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:22.707+00:00" time="0.450" />
+        <testcase name="v08a_21_a_damaged_erasure_keeps_what_it_hides_hidden_and_nothing_else" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:23.157+00:00" time="0.383" />
+        <testcase name="v08a_21_damaged_records_do_not_keep_an_erasure_from_its_end" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:23.540+00:00" time="0.877" />
+        <testcase name="v08a_06_a_crash_at_any_write_of_an_erasure_leaves_no_name_in_a_file" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:13.618+00:00" time="13.182" />
+        <testcase name="v08a_22_erased_reviews_and_events_take_no_place_of_those_that_are_left" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:26.800+00:00" time="1.318" />
+        <testcase name="v08a_22_a_belief_behind_very_many_erased_reviews_says_that_there_are_more" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:24.417+00:00" time="10.786" />
+        <testcase name="v08a_07_20_a_crash_of_a_purge_does_not_bring_back_what_an_erased_review_had_replaced" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:13.622+00:00" time="25.794" />
+        <testcase name="v08a_14_a_crash_at_any_write_of_an_erasure_leaves_no_policy_or_link_in_a_file" classname="anvay-storage::belief_erasure" timestamp="2026-12-26T21:08:15.798+00:00" time="31.429" />
+    </testsuite>
+    <testsuite name="anvay-storage::beliefs" tests="11" skipped="0" errors="0" failures="0">
+        <testcase name="v08a_01_02_copies_are_one_vote_and_another_reviewer_is_a_second" classname="anvay-storage::beliefs" timestamp="2026-12-26T21:08:35.203+00:00" time="0.428" />
+        <testcase name="v08a_03_only_the_latest_decision_of_a_reviewer_counts_in_any_order" classname="anvay-storage::beliefs" timestamp="2026-12-26T21:08:35.631+00:00" time="0.560" />
+        <testcase name="v08a_04_22_a_vote_whose_replacement_was_not_looked_for_does_not_count" classname="anvay-storage::beliefs" timestamp="2026-12-26T21:08:36.191+00:00" time="2.666" />
+        <testcase name="v08a_04_a_review_moves_to_a_narrower_campaign_by_its_id" classname="anvay-storage::beliefs" timestamp="2026-12-26T21:08:38.856+00:00" time="0.352" />
+        <testcase name="v08a_06_a_copy_keeps_the_vote_and_without_any_the_names_are_gone_from_all_files" classname="anvay-storage::beliefs" timestamp="2026-12-26T21:08:39.208+00:00" time="0.524" />
+        <testcase name="v08a_07_an_erased_decision_keeps_out_what_it_had_replaced_but_nothing_newer" classname="anvay-storage::beliefs" timestamp="2026-12-26T21:08:39.416+00:00" time="0.638" />
+        <testcase name="v08a_10_a_review_that_cannot_count_is_stored_all_the_same" classname="anvay-storage::beliefs" timestamp="2026-12-26T21:08:40.054+00:00" time="0.306" />
+        <testcase name="v08a_09_after_a_crash_there_is_an_event_with_its_vote_or_neither" classname="anvay-storage::beliefs" timestamp="2026-12-26T21:08:39.733+00:00" time="0.955" />
+        <testcase name="v08a_21_a_damaged_vote_does_not_hide_the_others" classname="anvay-storage::beliefs" timestamp="2026-12-26T21:08:40.688+00:00" time="0.677" />
+        <testcase name="v08a_20_reviews_of_an_earlier_version_get_their_votes_even_if_that_is_interrupted" classname="anvay-storage::beliefs" timestamp="2026-12-26T21:08:40.360+00:00" time="1.142" />
+        <testcase name="v08a_22_of_very_many_reviews_the_newest_count_and_the_answer_says_so" classname="anvay-storage::beliefs" timestamp="2026-12-26T21:08:41.365+00:00" time="1.618" />
+    </testsuite>
+    <testsuite name="anvay-storage::changes" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="a_change_is_remembered_if_a_marker_or_a_location_still_tells_of_it" classname="anvay-storage::changes" timestamp="2026-12-26T21:08:41.502+00:00" time="1.363" />
+        <testcase name="a_gap_in_the_log_is_an_error_and_not_an_end" classname="anvay-storage::changes" timestamp="2026-12-26T21:08:42.866+00:00" time="0.571" />
+        <testcase name="a_tenant_whose_newest_changes_cannot_be_found_stays_behind_after_later_writes" classname="anvay-storage::changes" timestamp="2026-12-26T21:08:42.984+00:00" time="1.139" />
+        <testcase name="every_change_is_logged_once_in_order_with_the_state_it_describes" classname="anvay-storage::changes" timestamp="2026-12-26T21:08:44.123+00:00" time="0.428" />
+        <testcase name="newest_changes_are_searched_for_once_even_beside_a_tenant_that_is_damaged" classname="anvay-storage::changes" timestamp="2026-12-26T21:08:44.551+00:00" time="1.245" />
+        <testcase name="stores_from_before_newest_changes_were_kept_by_scope_get_them_when_opened" classname="anvay-storage::changes" timestamp="2026-12-26T21:08:45.796+00:00" time="1.043" />
+        <testcase name="damage_to_one_event_changes_what_is_known_about_no_scope" classname="anvay-storage::changes" timestamp="2026-12-26T21:08:43.437+00:00" time="4.788" />
+    </testsuite>
+    <testsuite name="anvay-storage::damaged_jobs" tests="6" skipped="0" errors="0" failures="0">
+        <testcase name="a_location_without_its_event_is_damage_and_not_a_removal" classname="anvay-storage::damaged_jobs" timestamp="2026-12-26T21:08:48.224+00:00" time="0.664" />
+        <testcase name="a_job_the_disk_cannot_return_is_set_aside_and_others_go_on" classname="anvay-storage::damaged_jobs" timestamp="2026-12-26T21:08:47.227+00:00" time="1.772" />
+        <testcase name="a_damaged_record_fails_its_own_job_and_no_other" classname="anvay-storage::damaged_jobs" timestamp="2026-12-26T21:08:46.840+00:00" time="2.257" />
+        <testcase name="work_dated_by_a_clock_that_ran_fast_is_not_stuck" classname="anvay-storage::damaged_jobs" timestamp="2026-12-26T21:08:49.097+00:00" time="0.175" />
+        <testcase name="a_result_reported_after_the_clock_was_set_back_is_kept" classname="anvay-storage::damaged_jobs" timestamp="2026-12-26T21:08:48.999+00:00" time="0.329" />
+        <testcase name="a_record_damaged_during_a_lease_does_not_hold_up_other_outcomes" classname="anvay-storage::damaged_jobs" timestamp="2026-12-26T21:08:48.888+00:00" time="1.564" />
+    </testsuite>
+    <testsuite name="anvay-storage::episodes" tests="4" skipped="0" errors="0" failures="0">
+        <testcase name="v08a_16_nobody_else_learns_of_a_belief_or_an_episode" classname="anvay-storage::episodes" timestamp="2026-12-26T21:08:49.328+00:00" time="0.368" />
+        <testcase name="v08a_17_an_episode_has_the_events_that_are_left_in_order_and_feedback_first" classname="anvay-storage::episodes" timestamp="2026-12-26T21:08:49.696+00:00" time="0.640" />
+        <testcase name="v08a_20_events_of_an_earlier_version_are_in_their_episodes" classname="anvay-storage::episodes" timestamp="2026-12-26T21:08:50.336+00:00" time="0.960" />
+        <testcase name="v08a_08_no_answer_after_an_erasure_has_a_vote_of_it" classname="anvay-storage::episodes" timestamp="2026-12-26T21:08:49.272+00:00" time="14.636" />
+    </testsuite>
+    <testsuite name="anvay-storage::erasure" tests="12" skipped="0" errors="0" failures="0">
+        <testcase name="a_damaged_tenant_record_does_not_keep_the_store_from_opening" classname="anvay-storage::erasure" timestamp="2026-12-26T21:08:50.453+00:00" time="0.811" />
+        <testcase name="v10a_02_04_a_value_with_only_an_erased_source_is_gone_at_once_and_nothing_replaces_it" classname="anvay-storage::erasure" timestamp="2026-12-26T21:08:51.263+00:00" time="0.459" />
+        <testcase name="v10a_02_a_search_for_an_erased_value_does_not_find_what_else_the_claim_has" classname="anvay-storage::erasure" timestamp="2026-12-26T21:08:51.296+00:00" time="0.458" />
+        <testcase name="v10a_02_nor_does_a_search_for_an_erased_unverified_value" classname="anvay-storage::erasure" timestamp="2026-12-26T21:08:51.723+00:00" time="0.322" />
+        <testcase name="v10a_03_05_what_has_another_source_stays_and_guesses_change_no_revision" classname="anvay-storage::erasure" timestamp="2026-12-26T21:08:51.754+00:00" time="0.485" />
+        <testcase name="v10a_06_nor_does_an_erased_value_that_was_withdrawn" classname="anvay-storage::erasure" timestamp="2026-12-26T21:08:52.239+00:00" time="0.699" />
+        <testcase name="v10a_06_what_is_hidden_conflicts_with_nothing_and_cannot_be_corrected" classname="anvay-storage::erasure" timestamp="2026-12-26T21:08:52.938+00:00" time="0.344" />
+        <testcase name="v10a_06_an_erased_value_does_not_decide_how_many_there_can_be" classname="anvay-storage::erasure" timestamp="2026-12-26T21:08:52.045+00:00" time="1.385" />
+        <testcase name="v10a_07_a_late_retry_brings_nothing_back" classname="anvay-storage::erasure" timestamp="2026-12-26T21:08:53.283+00:00" time="0.481" />
+        <testcase name="v10a_08_no_job_of_an_erased_event_is_left_or_can_finish" classname="anvay-storage::erasure" timestamp="2026-12-26T21:08:53.431+00:00" time="0.646" />
+        <testcase name="v10a_14_15_16_17_only_known_events_of_the_scope_are_erased_and_the_ledger_has_no_content" classname="anvay-storage::erasure" timestamp="2026-12-26T21:08:53.764+00:00" time="0.651" />
+        <testcase name="v10a_19_a_damaged_fact_holds_up_only_its_own_erasure" classname="anvay-storage::erasure" timestamp="2026-12-26T21:08:54.077+00:00" time="1.095" />
+    </testsuite>
+    <testsuite name="anvay-storage::erasure_files" tests="6" skipped="0" errors="0" failures="0">
+        <testcase name="erased_bytes_leave_every_file_of_the_database" classname="anvay-storage::erasure_files" timestamp="2026-12-26T21:08:54.415+00:00" time="1.869" />
+        <testcase name="v10a_10_18_so_do_those_that_an_earlier_version_dropped" classname="anvay-storage::erasure_files" timestamp="2026-12-26T21:08:55.172+00:00" time="1.308" />
+        <testcase name="v10a_10_vectors_of_a_dropped_set_leave_the_files_too" classname="anvay-storage::erasure_files" timestamp="2026-12-26T21:08:56.479+00:00" time="1.261" />
+        <testcase name="v10a_10_an_erasure_waits_for_a_replaced_file_but_not_for_a_later_one" classname="anvay-storage::erasure_files" timestamp="2026-12-26T21:08:56.284+00:00" time="1.894" />
+        <testcase name="v10a_13_writes_go_on_while_files_are_rewritten" classname="anvay-storage::erasure_files" timestamp="2026-12-26T21:08:58.177+00:00" time="7.299" />
+        <testcase name="v10a_11_an_acknowledged_erasure_survives_a_crash_at_every_write" classname="anvay-storage::erasure_files" timestamp="2026-12-26T21:08:57.741+00:00" time="35.181" />
+    </testsuite>
+    <testsuite name="anvay-storage::erasure_upgrade" tests="5" skipped="0" errors="0" failures="0">
+        <testcase name="v10a_18_19_a_damaged_claim_does_not_hide_the_sources_of_its_old_keys" classname="anvay-storage::erasure_upgrade" timestamp="2026-12-26T21:09:05.477+00:00" time="1.187" />
+        <testcase name="v10a_18_19_no_erasure_completes_beside_an_old_fact_whose_sources_are_unknown" classname="anvay-storage::erasure_upgrade" timestamp="2026-12-26T21:09:06.664+00:00" time="1.318" />
+        <testcase name="v10a_18_19_one_damaged_copy_of_an_old_version_does_not_hide_its_source" classname="anvay-storage::erasure_upgrade" timestamp="2026-12-26T21:09:07.982+00:00" time="0.925" />
+        <testcase name="v10a_18_facts_of_an_earlier_version_and_their_keys_are_found_by_their_sources" classname="anvay-storage::erasure_upgrade" timestamp="2026-12-26T21:09:08.907+00:00" time="0.962" />
+        <testcase name="v10a_18_what_an_old_correction_left_of_a_value_does_not_lend_it_its_sources" classname="anvay-storage::erasure_upgrade" timestamp="2026-12-26T21:09:09.870+00:00" time="0.716" />
+    </testsuite>
+    <testsuite name="anvay-storage::fact_limits" tests="10" skipped="0" errors="0" failures="0">
+        <testcase name="a_claim_has_at_most_200_verified_spans" classname="anvay-storage::fact_limits" timestamp="2026-12-26T21:09:10.586+00:00" time="1.563" />
+        <testcase name="a_correction_needs_a_revision_that_existed" classname="anvay-storage::fact_limits" timestamp="2026-12-26T21:09:12.149+00:00" time="0.325" />
+        <testcase name="a_damaged_claim_hides_no_other_and_is_reported" classname="anvay-storage::fact_limits" timestamp="2026-12-26T21:09:12.474+00:00" time="1.332" />
+        <testcase name="looking_through_histories_counts_as_reading" classname="anvay-storage::fact_limits" timestamp="2026-12-26T21:09:13.806+00:00" time="2.375" />
+        <testcase name="v07_08_a_withdrawal_tells_who_made_it_and_why" classname="anvay-storage::fact_limits" timestamp="2026-12-26T21:09:25.813+00:00" time="0.154" />
+        <testcase name="many_claims_end_an_answer_but_a_named_one_is_always_found" classname="anvay-storage::fact_limits" timestamp="2026-12-26T21:09:16.182+00:00" time="9.971" />
+        <testcase name="v07_09_whole_numbers_are_one_value_however_they_are_written" classname="anvay-storage::fact_limits" timestamp="2026-12-26T21:09:25.968+00:00" time="0.192" />
+        <testcase name="v07_10_a_repeated_unverified_value_is_there_once" classname="anvay-storage::fact_limits" timestamp="2026-12-26T21:09:26.153+00:00" time="0.175" />
+        <testcase name="a_long_history_does_not_keep_old_answers_from_being_found" classname="anvay-storage::fact_limits" timestamp="2026-12-26T21:09:13.261+00:00" time="13.571" />
+        <testcase name="v07_10_unverified_values_never_get_in_the_way_of_verified_ones" classname="anvay-storage::fact_limits" timestamp="2026-12-26T21:09:26.160+00:00" time="1.424" />
+    </testsuite>
+    <testsuite name="anvay-storage::belief_model" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="v08a_00_five_thousand_changes_match_a_model_that_forgets_nothing" classname="anvay-storage::belief_model" timestamp="2026-12-26T21:08:28.118+00:00" time="45.143" />
+    </testsuite>
+    <testsuite name="anvay-storage::erasure_model" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="v10a_21_five_thousand_changes_match_a_model_that_deletes_nothing" classname="anvay-storage::erasure_model" timestamp="2026-12-26T21:09:03.909+00:00" time="21.904" />
+    </testsuite>
+    <testsuite name="anvay-storage::facts" tests="11" skipped="0" errors="0" failures="0">
+        <testcase name="v07_05_a_late_value_answers_for_its_own_span_only" classname="anvay-storage::facts" timestamp="2026-12-26T21:09:26.832+00:00" time="0.190" />
+        <testcase name="v07_06_of_simultaneous_corrections_exactly_one_succeeds" classname="anvay-storage::facts" timestamp="2026-12-26T21:09:27.022+00:00" time="0.343" />
+        <testcase name="v07_07_another_verified_value_is_refused_unless_it_corrects" classname="anvay-storage::facts" timestamp="2026-12-26T21:09:27.365+00:00" time="0.572" />
+        <testcase name="v07_08_every_earlier_answer_is_preserved" classname="anvay-storage::facts" timestamp="2026-12-26T21:09:27.584+00:00" time="0.753" />
+        <testcase name="v07_09_many_values_overlap_and_one_can_be_corrected" classname="anvay-storage::facts" timestamp="2026-12-26T21:09:27.937+00:00" time="0.489" />
+        <testcase name="v07_11_nothing_is_recorded_after_the_last_time_that_can_be_shown" classname="anvay-storage::facts" timestamp="2026-12-26T21:09:28.337+00:00" time="0.439" />
+        <testcase name="v07_11_recorded_times_rise_when_the_clock_is_set_back" classname="anvay-storage::facts" timestamp="2026-12-26T21:09:28.426+00:00" time="0.587" />
+        <testcase name="v07_12_a_repeated_request_makes_one_change" classname="anvay-storage::facts" timestamp="2026-12-26T21:09:28.776+00:00" time="0.790" />
+        <testcase name="v07_14_sources_that_cannot_be_used_are_refused_alike" classname="anvay-storage::facts" timestamp="2026-12-26T21:09:29.566+00:00" time="0.592" />
+        <testcase name="v07_13_a_correction_is_there_completely_or_not_at_all" classname="anvay-storage::facts" timestamp="2026-12-26T21:09:29.014+00:00" time="1.382" />
+        <testcase name="v07_15_without_permission_nothing_is_told_or_changed" classname="anvay-storage::facts" timestamp="2026-12-26T21:09:30.159+00:00" time="0.609" />
+    </testsuite>
+    <testsuite name="anvay-storage::jobs" tests="13" skipped="0" errors="0" failures="0">
+        <testcase name="a_job_whose_workers_keep_disappearing_fails_in_the_end" classname="anvay-storage::jobs" timestamp="2026-12-26T21:09:30.767+00:00" time="0.613" />
+        <testcase name="a_released_job_is_due_at_once_and_keeps_its_attempts" classname="anvay-storage::jobs" timestamp="2026-12-26T21:09:31.380+00:00" time="0.572" />
+        <testcase name="failed_jobs_are_listed_in_pages" classname="anvay-storage::jobs" timestamp="2026-12-26T21:09:31.952+00:00" time="0.541" />
+        <testcase name="queue_statistics_tell_the_states_apart" classname="anvay-storage::jobs" timestamp="2026-12-26T21:09:32.494+00:00" time="0.645" />
+        <testcase name="v04_02_a_lost_workers_job_waits_for_its_lease_and_then_completes_once" classname="anvay-storage::jobs" timestamp="2026-12-26T21:09:32.922+00:00" time="0.711" />
+        <testcase name="v04_03_a_completion_after_the_lease_expired_changes_nothing" classname="anvay-storage::jobs" timestamp="2026-12-26T21:09:33.139+00:00" time="0.928" />
+        <testcase name="v04_04_a_completion_for_an_earlier_claim_changes_nothing" classname="anvay-storage::jobs" timestamp="2026-12-26T21:09:33.632+00:00" time="0.923" />
+        <testcase name="v04_05_only_the_owners_first_completion_counts" classname="anvay-storage::jobs" timestamp="2026-12-26T21:09:34.067+00:00" time="1.154" />
+        <testcase name="v04_06_work_on_outdated_input_changes_nothing" classname="anvay-storage::jobs" timestamp="2026-12-26T21:09:34.556+00:00" time="3.797" />
+        <testcase name="v04_11_concurrent_workers_never_share_a_job" classname="anvay-storage::jobs" timestamp="2026-12-26T21:09:38.353+00:00" time="0.916" />
+        <testcase name="v04_10_a_kill_around_a_commit_leaves_a_whole_change_or_none" classname="anvay-storage::jobs" timestamp="2026-12-26T21:09:35.222+00:00" time="4.454" />
+        <testcase name="v04_12_a_large_backlog_does_not_hold_up_another_tenant" classname="anvay-storage::jobs" timestamp="2026-12-26T21:09:39.269+00:00" time="0.632" />
+        <testcase name="a_due_job_is_always_found_whatever_happened_before" classname="anvay-storage::jobs" timestamp="2026-12-26T21:09:30.396+00:00" time="19.111" />
+    </testsuite>
+    <testsuite name="anvay-storage::policy" tests="4" skipped="0" errors="0" failures="0">
+        <testcase name="credential_and_grant_are_checked_at_the_same_moment" classname="anvay-storage::policy" timestamp="2026-12-26T21:09:39.676+00:00" time="1.208" />
+        <testcase name="v02a_02_07_a_grant_covers_only_its_own_scope_and_action" classname="anvay-storage::policy" timestamp="2026-12-26T21:09:40.884+00:00" time="0.439" />
+        <testcase name="v02a_03_department_access_does_not_reach_a_restricted_hr_scope" classname="anvay-storage::policy" timestamp="2026-12-26T21:09:41.323+00:00" time="0.556" />
+        <testcase name="ten_thousand_decisions_match_the_reference_policy" classname="anvay-storage::policy" timestamp="2026-12-26T21:09:39.901+00:00" time="14.052" />
+    </testsuite>
+    <testsuite name="anvay-storage::promotion" tests="9" skipped="0" errors="0" failures="0">
+        <testcase name="v08a_11_only_a_person_with_both_permissions_promotes" classname="anvay-storage::promotion" timestamp="2026-12-26T21:09:41.878+00:00" time="0.633" />
+        <testcase name="v08a_12_a_belief_without_a_majority_is_not_promoted" classname="anvay-storage::promotion" timestamp="2026-12-26T21:09:42.511+00:00" time="0.650" />
+        <testcase name="v08a_12_a_majority_among_only_some_of_the_reviews_is_not_enough" classname="anvay-storage::promotion" timestamp="2026-12-26T21:09:43.161+00:00" time="2.634" />
+        <testcase name="v08a_12_a_policy_can_follow_one_whose_erasure_is_not_purged" classname="anvay-storage::promotion" timestamp="2026-12-26T21:09:45.795+00:00" time="0.490" />
+        <testcase name="v08a_13_a_policy_tells_nothing_about_its_reviews" classname="anvay-storage::promotion" timestamp="2026-12-26T21:09:46.286+00:00" time="0.545" />
+        <testcase name="v08a_14_a_policy_goes_with_the_last_review_behind_it" classname="anvay-storage::promotion" timestamp="2026-12-26T21:09:46.831+00:00" time="0.897" />
+        <testcase name="v08a_14_a_policy_outlives_a_change_of_mind_and_can_be_erased_alone" classname="anvay-storage::promotion" timestamp="2026-12-26T21:09:47.728+00:00" time="0.403" />
+        <testcase name="v08a_15_a_key_promotes_once_and_never_again_after_an_erasure" classname="anvay-storage::promotion" timestamp="2026-12-26T21:09:48.131+00:00" time="0.792" />
+        <testcase name="v08a_15_promotions_that_race_with_an_erasure_leave_no_policy_without_a_review" classname="anvay-storage::promotion" timestamp="2026-12-26T21:09:48.923+00:00" time="0.788" />
+    </testsuite>
+    <testsuite name="anvay-storage::recovery" tests="10" skipped="0" errors="0" failures="0">
+        <testcase name="a_damaged_log_stops_startup_instead_of_dropping_events" classname="anvay-storage::recovery" timestamp="2026-12-26T21:09:49.507+00:00" time="0.486" />
+        <testcase name="a_damaged_record_length_stops_startup_instead_of_dropping_events" classname="anvay-storage::recovery" timestamp="2026-12-26T21:09:49.711+00:00" time="0.668" />
+        <testcase name="a_log_spanning_many_blocks_reopens_and_still_detects_damage" classname="anvay-storage::recovery" timestamp="2026-12-26T21:09:50.379+00:00" time="1.913" />
+        <testcase name="a_missing_live_log_stops_startup_even_if_an_older_one_remains" classname="anvay-storage::recovery" timestamp="2026-12-26T21:09:52.292+00:00" time="1.261" />
+        <testcase name="a_torn_log_followed_by_a_newer_log_with_events_is_damage" classname="anvay-storage::recovery" timestamp="2026-12-26T21:09:53.953+00:00" time="0.549" />
+        <testcase name="a_torn_final_record_does_not_stop_startup" classname="anvay-storage::recovery" timestamp="2026-12-26T21:09:53.553+00:00" time="1.042" />
+        <testcase name="counts_taken_during_captures_agree_with_each_other" classname="anvay-storage::recovery" timestamp="2026-12-26T21:09:54.503+00:00" time="0.984" />
+        <testcase name="times_that_could_not_be_read_back_are_refused_before_storing" classname="anvay-storage::recovery" timestamp="2026-12-26T21:09:55.486+00:00" time="0.437" />
+        <testcase name="a_log_lost_while_running_stops_acknowledgements_of_writes_and_retries" classname="anvay-storage::recovery" timestamp="2026-12-26T21:09:49.993+00:00" time="9.852" />
+        <testcase name="the_required_log_moves_on_when_the_database_starts_a_new_one" classname="anvay-storage::recovery" timestamp="2026-12-26T21:09:54.596+00:00" time="30.393" />
+    </testsuite>
+    <testsuite name="anvay-storage::shared_writes" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="a_waiting_claim_costs_no_write_of_its_own" classname="anvay-storage::shared_writes" timestamp="2026-12-26T21:09:55.923+00:00" time="1.098" />
+        <testcase name="v04_10_a_kill_around_a_shared_commit_leaves_both_changes_or_neither" classname="anvay-storage::shared_writes" timestamp="2026-12-26T21:09:57.021+00:00" time="6.652" />
+    </testsuite>
+    <testsuite name="anvay-storage::store" tests="27" skipped="0" errors="0" failures="0">
+        <testcase name="a_changed_payload_conflicts_and_changes_nothing" classname="anvay-storage::store" timestamp="2026-12-26T21:09:59.845+00:00" time="0.652" />
+        <testcase name="a_database_without_its_format_file_is_refused" classname="anvay-storage::store" timestamp="2026-12-26T21:10:00.497+00:00" time="0.566" />
+        <testcase name="a_key_used_by_one_actor_is_refused_for_another_without_side_effects" classname="anvay-storage::store" timestamp="2026-12-26T21:10:01.063+00:00" time="0.564" />
+        <testcase name="a_lookup_reads_the_time_only_once_it_can_check_access" classname="anvay-storage::store" timestamp="2026-12-26T21:10:01.627+00:00" time="0.485" />
+        <testcase name="a_lost_database_is_never_recreated_empty" classname="anvay-storage::store" timestamp="2026-12-26T21:10:02.112+00:00" time="0.610" />
+        <testcase name="a_nested_data_directory_is_created" classname="anvay-storage::store" timestamp="2026-12-26T21:10:02.722+00:00" time="0.556" />
+        <testcase name="a_second_open_is_refused_while_the_first_serves" classname="anvay-storage::store" timestamp="2026-12-26T21:10:03.278+00:00" time="0.403" />
+        <testcase name="access_that_expires_while_waiting_for_the_lock_is_denied" classname="anvay-storage::store" timestamp="2026-12-26T21:10:03.673+00:00" time="0.423" />
+        <testcase name="an_identity_from_another_store_is_denied" classname="anvay-storage::store" timestamp="2026-12-26T21:10:03.682+00:00" time="0.926" />
+        <testcase name="an_injected_write_failure_is_not_acknowledged_and_stops_writes" classname="anvay-storage::store" timestamp="2026-12-26T21:10:04.096+00:00" time="0.757" />
+        <testcase name="concurrent_first_starts_agree_on_one_store" classname="anvay-storage::store" timestamp="2026-12-26T21:10:04.854+00:00" time="0.703" />
+        <testcase name="an_interrupted_first_start_can_finish" classname="anvay-storage::store" timestamp="2026-12-26T21:10:04.608+00:00" time="1.292" />
+        <testcase name="crash_child" classname="anvay-storage::store" timestamp="2026-12-26T21:10:05.900+00:00" time="0.026" />
+        <testcase name="concurrent_provisioning_leaves_one_live_credential" classname="anvay-storage::store" timestamp="2026-12-26T21:10:05.557+00:00" time="0.391" />
+        <testcase name="provisioning_restores_missing_grants_and_is_otherwise_a_no_op" classname="anvay-storage::store" timestamp="2026-12-26T21:10:05.948+00:00" time="0.313" />
+        <testcase name="every_column_family_uses_lz4" classname="anvay-storage::store" timestamp="2026-12-26T21:10:05.926+00:00" time="0.487" />
+        <testcase name="the_last_of_several_provisioned_grants_for_one_key_wins" classname="anvay-storage::store" timestamp="2026-12-26T21:10:06.413+00:00" time="0.448" />
+        <testcase name="stored_data_is_private_to_the_server_user" classname="anvay-storage::store" timestamp="2026-12-26T21:10:06.261+00:00" time="0.937" />
+        <testcase name="v01a_05_newer_format_is_refused_without_touching_files" classname="anvay-storage::store" timestamp="2026-12-26T21:10:06.862+00:00" time="0.571" />
+        <testcase name="v02a_01_v03a_07_tenants_with_equal_names_are_disjoint" classname="anvay-storage::store" timestamp="2026-12-26T21:10:07.198+00:00" time="0.750" />
+        <testcase name="v02a_05_06_revocation_and_expiry_apply_to_an_existing_identity" classname="anvay-storage::store" timestamp="2026-12-26T21:10:07.433+00:00" time="0.517" />
+        <testcase name="v02a_10_each_access_change_advances_the_control_sequence_once" classname="anvay-storage::store" timestamp="2026-12-26T21:10:07.948+00:00" time="0.591" />
+        <testcase name="v03a_02_12_replay_and_lookup_survive_reopen" classname="anvay-storage::store" timestamp="2026-12-26T21:10:07.951+00:00" time="0.763" />
+        <testcase name="v03a_03_concurrent_retries_store_one_of_each" classname="anvay-storage::store" timestamp="2026-12-26T21:10:08.540+00:00" time="0.885" />
+        <testcase name="v03a_05_kill_before_commit_leaves_nothing" classname="anvay-storage::store" timestamp="2026-12-26T21:10:08.714+00:00" time="2.063" />
+        <testcase name="v03a_10_reordered_json_is_a_replay_of_the_same_payload" classname="anvay-storage::store" timestamp="2026-12-26T21:10:10.777+00:00" time="0.846" />
+        <testcase name="v03a_06_kill_after_commit_keeps_the_event" classname="anvay-storage::store" timestamp="2026-12-26T21:10:09.425+00:00" time="2.505" />
+    </testsuite>
+    <testsuite name="anvay-storage::text_to_capture" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="v08b_05_a_text_to_capture_needs_both_permissions_at_the_same_moment" classname="anvay-storage::text_to_capture" timestamp="2026-12-26T21:10:11.622+00:00" time="0.502" />
+    </testsuite>
+    <testsuite name="anvay-storage::torn_writes" tests="10" skipped="0" errors="0" failures="0">
+        <testcase name="a_log_that_held_a_confirmed_write_must_still_hold_one" classname="anvay-storage::torn_writes" timestamp="2026-12-26T21:10:12.125+00:00" time="0.750" />
+        <testcase name="a_lost_page_or_changed_byte_before_the_final_write_is_still_damage" classname="anvay-storage::torn_writes" timestamp="2026-12-26T21:10:12.875+00:00" time="1.722" />
+        <testcase name="a_repair_that_a_second_power_loss_cuts_short_is_finished_by_the_next_start" classname="anvay-storage::torn_writes" timestamp="2026-12-26T21:10:14.597+00:00" time="2.531" />
+        <testcase name="a_torn_write_beside_others_is_dropped_only_if_they_are_all_still_there" classname="anvay-storage::torn_writes" timestamp="2026-12-26T21:10:17.128+00:00" time="0.901" />
+        <testcase name="a_torn_write_within_one_block_does_not_stop_startup" classname="anvay-storage::torn_writes" timestamp="2026-12-26T21:10:18.030+00:00" time="1.689" />
+        <testcase name="anything_after_the_last_piece_shows_that_a_large_write_was_finished" classname="anvay-storage::torn_writes" timestamp="2026-12-26T21:10:24.989+00:00" time="0.862" />
+        <testcase name="an_unfinished_first_write_since_a_start_is_dropped_whatever_is_missing" classname="anvay-storage::torn_writes" timestamp="2026-12-26T21:10:19.719+00:00" time="7.682" />
+        <testcase name="a_final_write_with_a_page_that_never_reached_the_disk_is_dropped" classname="anvay-storage::torn_writes" timestamp="2026-12-26T21:10:11.930+00:00" time="15.520" />
+        <testcase name="startup_stops_if_a_lost_page_may_have_held_other_confirmed_writes" classname="anvay-storage::torn_writes" timestamp="2026-12-26T21:10:27.401+00:00" time="0.615" />
+        <testcase name="no_single_lost_page_ever_drops_more_than_the_last_write" classname="anvay-storage::torn_writes" timestamp="2026-12-26T21:10:25.851+00:00" time="8.203" />
+    </testsuite>
+    <testsuite name="anvay-storage::vectors" tests="7" skipped="0" errors="0" failures="0">
+        <testcase name="a_dropped_set_never_becomes_another_one" classname="anvay-storage::vectors" timestamp="2026-12-26T21:10:27.450+00:00" time="0.950" />
+        <testcase name="a_skipped_event_is_reported_and_a_wrong_dimension_stores_nothing" classname="anvay-storage::vectors" timestamp="2026-12-26T21:10:28.016+00:00" time="0.456" />
+        <testcase name="only_vectors_with_a_direction_are_accepted" classname="anvay-storage::vectors" timestamp="2026-12-26T21:10:28.472+00:00" time="0.027" />
+        <testcase name="an_event_has_at_most_one_vector_and_only_of_its_present_content" classname="anvay-storage::vectors" timestamp="2026-12-26T21:10:28.400+00:00" time="0.242" />
+        <testcase name="v06a_03_neighbours_in_other_tenants_scopes_and_sets_are_never_found" classname="anvay-storage::vectors" timestamp="2026-12-26T21:10:28.642+00:00" time="0.282" />
+        <testcase name="v06a_02_search_equals_an_independent_one_over_all_vectors" classname="anvay-storage::vectors" timestamp="2026-12-26T21:10:28.499+00:00" time="0.493" />
+        <testcase name="vectors_can_be_added_to_an_old_store_and_dropped_by_set" classname="anvay-storage::vectors" timestamp="2026-12-26T21:10:28.925+00:00" time="0.403" />
+    </testsuite>
+    <testsuite name="anvay-worker::worker" tests="4" skipped="0" errors="0" failures="0">
+        <testcase name="stopping_releases_jobs_that_do_not_finish_in_time" classname="anvay-worker::worker" timestamp="2026-12-26T21:10:29.327+00:00" time="0.370" />
+        <testcase name="a_backlog_of_slow_jobs_keeps_every_place_busy" classname="anvay-worker::worker" timestamp="2026-12-26T21:10:28.992+00:00" time="1.927" />
+        <testcase name="v04_15_a_panic_or_a_hang_costs_one_attempt_and_stops_nothing_else" classname="anvay-worker::worker" timestamp="2026-12-26T21:10:30.480+00:00" time="0.797" />
+        <testcase name="v04_14_ten_thousand_jobs_drain_despite_failures_and_lost_workers" classname="anvay-worker::worker" timestamp="2026-12-26T21:10:29.697+00:00" time="26.020" />
+    </testsuite>
+    <testsuite name="anvay-storage::fact_oracle" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="v07_00_ten_thousand_changes_match_an_oracle_without_intervals" classname="anvay-storage::fact_oracle" timestamp="2026-12-26T21:09:26.327+00:00" time="64.153" />
+    </testsuite>
+    <testsuite name="capture-bench::failure" tests="1" skipped="0" errors="0" failures="0">
+        <testcase name="a_failed_run_still_writes_a_report_and_exits_with_an_error" classname="capture-bench::failure" timestamp="2026-12-26T21:10:30.919+00:00" time="0.028" />
+    </testsuite>
+    <testsuite name="capture-bench::bin/capture-bench" tests="2" skipped="0" errors="0" failures="0">
+        <testcase name="tests::an_acknowledged_event_missing_from_the_store_fails_the_run" classname="capture-bench::bin/capture-bench" timestamp="2026-12-26T21:10:30.948+00:00" time="0.255" />
+        <testcase name="tests::replies_must_pair_each_request_with_one_event" classname="capture-bench::bin/capture-bench" timestamp="2026-12-26T21:10:31.203+00:00" time="0.012" />
+    </testsuite>
+    <testsuite name="recall-bench::bin/recall-bench" tests="5" skipped="0" errors="0" failures="0">
+        <testcase name="frozen::tests::recall_counts_wanted_events_among_the_first_ten" classname="recall-bench::bin/recall-bench" timestamp="2026-12-26T21:10:31.215+00:00" time="0.013" />
+        <testcase name="learned::tests::a_change_is_that_of_the_shares_and_wider_than_nothing" classname="recall-bench::bin/recall-bench" timestamp="2026-12-26T21:10:31.278+00:00" time="0.013" />
+        <testcase name="split::tests::the_rule_treats_events_and_beliefs_alike" classname="recall-bench::bin/recall-bench" timestamp="2026-12-26T21:10:31.291+00:00" time="0.013" />
+        <testcase name="split::tests::v08a_05_the_split_is_the_one_that_was_frozen" classname="recall-bench::bin/recall-bench" timestamp="2026-12-26T21:10:31.304+00:00" time="1.939" />
+        <testcase name="frozen::tests::v09b_11_text_search_still_gives_the_frozen_results" classname="recall-bench::bin/recall-bench" timestamp="2026-12-26T21:10:31.228+00:00" time="17.079" />
+    </testsuite>
+</testsuites>

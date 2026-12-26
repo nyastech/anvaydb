@@ -16,6 +16,8 @@ from ._client import (
     Promoted,
     Recorded,
     ReviewOutcome,
+    Suggestion,
+    Suggestions,
     Version,
 )
 from ._errors import (
@@ -54,6 +56,8 @@ __all__ = [
     "Recorded",
     "RequestTimeout",
     "ReviewOutcome",
+    "Suggestion",
+    "Suggestions",
     "Unavailable",
     "Version",
 ]

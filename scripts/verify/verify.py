@@ -723,6 +723,24 @@ def check_beliefs(workload: dict, runs: list, decided: list, frozen: str, shares
     })
 
 
+def check_suggestions(workload: dict, answers: list, metrics: dict) -> list[str]:
+    """Each answer of the stand-in holds how many suggestions it had, how many were
+    accepted, whether that was wrong, and how many of those had no quote."""
+    fits = lambda proposed, accepted, wrong, unsupported: (
+        0 <= accepted <= min(proposed, 8) and wrong in (0, 1) and 0 <= unsupported <= accepted
+    )
+    if not all(len(answer) == 4 and all(type(number) is int for number in answer) and fits(*answer) for answer in answers):
+        return ["raw report holds an unusable answer"]
+    proposed, accepted = (sum(answer[place] for answer in answers) for place in (0, 1))
+    if len(answers) != workload["answers"] or not len(answers) < accepted < proposed:
+        return ["raw report did not measure the workload"]
+    return unlike(metrics, {
+        "answers": len(answers),
+        "answer_mismatches": sum(wrong for *_, wrong, _ in answers),
+        "unsupported_suggestions": sum(unsupported for *_, unsupported in answers),
+    })
+
+
 def nearest_rank(values: list, percent: int) -> float:
     return sorted(values)[math.ceil(len(values) * percent / 100) - 1]
 
@@ -735,7 +753,7 @@ def check_raw(
     index, visibility, recalls, starts = [], [], [], []
     batches, vectors, hybrid, quality = [], [], [], None
     facts, changes, erasures, model = [], [], [], []
-    beliefs, decided = [], []
+    beliefs, decided, answers = [], [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -761,6 +779,7 @@ def check_raw(
         model += report.get("model", [])
         beliefs += report.get("beliefs", [])
         decided += report.get("decided", [])
+        answers += report.get("answers", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
@@ -779,6 +798,8 @@ def check_raw(
     if "split_queries" in workload:
         frozen = show(ref, "benchmarks/recall/frozen/campaign-split.jsonl").decode()
         return check_beliefs(workload, beliefs, decided, frozen, model, metrics)
+    if "answers" in workload:
+        return check_suggestions(workload, answers, metrics)
     if "erasures" in workload:
         return check_erasures(workload, erasures, model, metrics)
     if "backlog" in workload:
