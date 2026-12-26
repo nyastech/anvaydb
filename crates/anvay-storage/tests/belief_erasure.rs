@@ -401,3 +401,85 @@ fn v08a_07_20_a_review_that_is_erased_before_it_was_counted_has_replaced_others(
     let found = belief(&open(dir.path()), &caller, &rejection()).unwrap();
     assert_eq!((found.votes.len(), found.votes[0].counts, found.unreadable), (1, false, false));
 }
+
+#[test]
+fn v08a_07_20_a_crash_of_a_purge_does_not_bring_back_what_an_erased_review_had_replaced() {
+    for commits in 0..100 {
+        let dir = tempfile::tempdir().unwrap();
+        let later = json!({ "decision": "approve", "decided_at": "2026-01-09T00:00:00Z" });
+        let (caller, [later, _], event) = upgraded(dir.path(), later);
+        let store = open(dir.path());
+        erase(&store, &caller, &[later]);
+        drop(store);
+        let store = Store::open(dir.path(), failing_after(commits)).unwrap();
+        let ended = finish(&store).is_ok();
+        drop(store);
+        restore(dir.path(), "events", event);
+        let store = open(dir.path());
+        for _ in 0..2 {
+            let found = belief(&store, &caller, &rejection()).unwrap();
+            assert_eq!((found.votes.len(), found.votes[0].counts), (1, false), "{commits}");
+            finish(&store).unwrap();
+        }
+        if ended {
+            assert!(commits > 2);
+            return;
+        }
+    }
+    unreachable!("it never ended");
+}
+
+#[test]
+fn v08a_20_a_repeated_capture_does_not_say_that_a_review_counts_which_waits() {
+    const EVENT: u8 = 5;
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = agent(&store);
+    let review = review_request(&rejection(), Some("k"));
+    let send = |store: &Store| {
+        let captured = store.capture(&caller, &review, || NOW).unwrap();
+        (captured.replayed, captured.counted)
+    };
+    assert_eq!((send(&store), send(&store)), ((false, true), (true, true)));
+    // It took two changes, of which the second added the belief.
+    let first = store.newest_change(caller.tenant()).unwrap() - 1;
+    drop(store);
+    let event = damage(dir.path(), "events", EVENT, &first.to_be_bytes());
+    let mut old = database(dir.path());
+    old.delete_cf(old.cf_handle("meta").unwrap(), b"votes_listed").unwrap();
+    old.drop_cf("beliefs").unwrap();
+    drop(old);
+    assert_eq!(send(&open(dir.path())), (true, false));
+    restore(dir.path(), "events", event);
+    assert_eq!(send(&open(dir.path())), (true, true));
+}
+
+#[test]
+fn v08a_22_a_belief_behind_very_many_erased_reviews_says_that_there_are_more() {
+    const ERASED: u8 = 26;
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = agent(&store);
+    send_review(&store, &caller, &rejection());
+    let ben = with(rejection(), json!({ "reviewer": "user:ben" }));
+    let gone = send_review(&store, &caller, &ben);
+    erase(&store, &caller, &[gone]);
+    drop(store);
+    // As if as many as one answer reads had been erased, all newer.
+    let raw = database(dir.path());
+    let copies: Vec<_> = (0..20_000).map(|_| Uuid::now_v7()).collect();
+    for (family, kind) in [("beliefs", VOTE), ("erasures", ERASED)] {
+        let family = raw.cf_handle(family).unwrap();
+        let mut entries = raw.iterator_cf(family, IteratorMode::Start).map(Result::unwrap);
+        let is_it = |key: &[u8]| key[0] == kind && key.ends_with(gone.as_bytes());
+        let (key, value) = entries.find(|(key, _)| is_it(key)).unwrap();
+        for copy in &copies {
+            let key = [&key[..key.len() - 16], copy.as_bytes()].concat();
+            raw.put_cf(family, key, &value).unwrap();
+        }
+    }
+    drop(raw);
+    let store = open(dir.path());
+    let found = belief(&store, &caller, &rejection()).unwrap();
+    assert_eq!((found.votes.len(), found.more), (0, true));
+}

@@ -305,3 +305,20 @@ fn v08a_22_a_belief_says_that_not_all_of_its_reviews_count() {
     assert_eq!((found.more_reviews, found.rejections), (true, 1));
     assert_eq!(found.rejected_by.len(), 16);
 }
+
+#[test]
+fn v08a_22_a_belief_whose_reviews_were_not_all_read_is_not_left_out_silently() {
+    let fixture = Fixture::new();
+    fixture.review("directories", &[], "ben", "reject");
+    let moved = |subject: &str, observed: i64| {
+        let review = json!({ "subject": subject, "reviewer": "user:asha", "decision": "reject",
+            "id": "r1" });
+        let content = Content::Json { data: json!({ "review": review }) };
+        fixture.capture(content, Modality::Feedback, observed, "x");
+    };
+    // As many as are read of one belief. The last review of this ID is about another one.
+    (0..1_000).for_each(|_| moved("directories", 500));
+    moved("brokers", 600);
+    let pack = fixture.beliefs("directories", &[], 5);
+    assert_eq!((texts(&pack), pack.more_beliefs), (vec![], true));
+}

@@ -3,6 +3,7 @@
 
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anvay_core::{Action, CaptureRequest};
 use anvay_storage::{Erased, FactRequest, Identity, Store, StoreError};
@@ -70,4 +71,13 @@ pub fn left_in_files(dir: &Path, words: &[&[u8]]) -> Vec<String> {
 
 pub fn from(source: Uuid, fact: FactRequest) -> FactRequest {
     FactRequest { sources: vec![source], reason: Some("r7Gy5Nd2".into()), ..fact }
+}
+
+/// Ends the threads that look at it, also when an assertion fails.
+pub struct StopOnDrop<'a>(pub &'a AtomicBool);
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
 }

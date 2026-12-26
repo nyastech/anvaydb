@@ -180,6 +180,12 @@ impl Store {
         self.commit(batch)
     }
 
+    /// Whether the review in an event has been counted, now or by an earlier start.
+    pub(crate) fn has_vote(&self, tenant: Uuid, event_id: Uuid) -> Result<bool, StoreError> {
+        let key = placed_key(tenant, event_id);
+        Ok(self.db.get_pinned_cf(self.family(BELIEFS)?, key)?.is_some())
+    }
+
     /// The review in an event, unless it was counted before an interruption. Its vote may
     /// have changed since.
     fn uncounted(&self, tenant: Uuid, event: &Event) -> Result<Option<Review>, StoreError> {

@@ -14,6 +14,9 @@ pub struct Captured {
     pub event_id: Uuid,
     /// True when an earlier identical request already stored this event.
     pub replayed: bool,
+    /// Whether a review in it has a vote. One that an earlier version stored may still
+    /// wait for it.
+    pub counted: bool,
 }
 
 pub fn event_key(tenant: Uuid, scope: &ScopePath, sequence: u64) -> Vec<u8> {
@@ -46,11 +49,12 @@ impl Store {
         let now = clock();
         now.to_rfc3339().map_err(|_| StoreError::Inconsistent("the clock is out of range"))?;
         self.check_access(identity, &request.scope, Action::Capture, || now)?;
-        if let Some(captured) = self.replay(identity, request, fingerprint)? {
-            self.confirm_durable()?;
-            return Ok(captured);
-        }
         let tenant = identity.tenant();
+        if let Some(event_id) = self.replay(identity, request, fingerprint)? {
+            self.confirm_durable()?;
+            let counted = self.has_vote(tenant, event_id)?;
+            return Ok(Captured { event_id, replayed: true, counted });
+        }
         // One that cannot count is no reason to refuse the event.
         let review = Review::read(request, identity.principal()).unwrap_or_default();
         let is_new = review.as_ref().map(|new| self.is_new_belief(tenant, &request.scope, new));
@@ -64,6 +68,7 @@ impl Store {
             actor: identity.principal().clone(),
             request: request.clone(),
         };
+        let counted = review.is_some();
         let queued = self.add_event(&mut batch, tenant, &event, fingerprint)?;
         if let Some(review) = review {
             self.add_vote(&mut batch, tenant, &event, &review, false, is_new.then_some(last))?;
@@ -71,12 +76,12 @@ impl Store {
         self.commit(batch)?;
         self.requeue([queued]);
         self.arrive(aboard);
-        Ok(Captured { event_id: event.event_id, replayed: false })
+        Ok(Captured { event_id: event.event_id, replayed: false, counted })
     }
 
     fn replay(
         &self, identity: &Identity, request: &CaptureRequest, fingerprint: Fingerprint,
-    ) -> Result<Option<Captured>, StoreError> {
+    ) -> Result<Option<Uuid>, StoreError> {
         let Some(key) = &request.idempotency_key else { return Ok(None) };
         match self.get::<Receipt>(EVENTS, &receipt_key(identity.tenant(), &request.scope, key))? {
             None => Ok(None),
@@ -85,9 +90,7 @@ impl Store {
             Some(receipt) if self.is_erased(identity.tenant(), receipt.event_id)? => {
                 Err(StoreError::Erased)
             }
-            Some(receipt) if receipt.fingerprint == Some(fingerprint) => {
-                Ok(Some(Captured { event_id: receipt.event_id, replayed: true }))
-            }
+            Some(receipt) if receipt.fingerprint == Some(fingerprint) => Ok(Some(receipt.event_id)),
             Some(receipt) => {
                 Err(StoreError::PayloadMismatch { existing_event_id: receipt.event_id })
             }

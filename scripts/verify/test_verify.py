@@ -462,6 +462,8 @@ class GateTest(unittest.TestCase):
         self.assertIn("unusable", check(runs, shares=[[5, 0], [5, -1]])[0])
         self.assertIn("each question", check(runs, decided=decided[1:])[0])
         self.assertIn("unusable decision", check(runs, decided=decided[1:] + [{"by_events": 1, "by_beliefs": True}])[0])
+        avoided = [each | {"by_beliefs": False} for each in decided]
+        self.assertIn("that was proposed", check(runs, decided=avoided)[0])
         flipped = decided[:3] + [{"by_events": True, "by_beliefs": True}]
         self.assertIn("wrongly_avoided", check(runs, decided=flipped)[-1])
 

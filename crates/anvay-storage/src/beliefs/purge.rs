@@ -14,7 +14,7 @@ use crate::records::{Event, EventLocation, decode};
 use crate::{Store, StoreError};
 
 /// What is known of the vote of an erased event.
-struct Gone {
+pub struct Gone {
     thread: Option<Uuid>,
     /// Nothing if an earlier try has purged it.
     cast: Option<Cast>,
@@ -22,14 +22,16 @@ struct Gone {
 
 type AllGone = BTreeMap<Uuid, Gone>;
 
+/// The votes of erased events, by belief.
+type ErasedVotes = BTreeMap<Uuid, AllGone>;
+
 impl Store {
-    /// Purges the votes of these events, given with their numbers, which an erasure with this first change covers.
-    /// Returns whether there were any, also when it is repeated after a failure.
-    pub(crate) fn purge_votes_of(
-        &self, tenant: Uuid, scope: &ScopePath, change: u64,
-        events: impl Iterator<Item = (Uuid, u64)>,
-    ) -> Result<bool, StoreError> {
-        let mut beliefs: BTreeMap<Uuid, AllGone> = BTreeMap::new();
+    /// The votes of these erased events, given with their numbers. Finds them also when it
+    /// is repeated after a failure.
+    pub(crate) fn votes_of(
+        &self, tenant: Uuid, scope: &ScopePath, events: impl Iterator<Item = (Uuid, u64)>,
+    ) -> Result<ErasedVotes, StoreError> {
+        let mut beliefs = ErasedVotes::new();
         let all_listed = self.are_votes_listed(tenant, scope)?;
         for (event_id, sequence) in events {
             let placed: Option<Placed> = self.get(BELIEFS, &placed_key(tenant, event_id))?;
@@ -51,10 +53,17 @@ impl Store {
                 beliefs.entry(belief_id).or_default().insert(event_id, Gone { thread, cast });
             }
         }
-        for (belief_id, erased) in &beliefs {
+        Ok(beliefs)
+    }
+
+    /// Purges votes that an erasure with this first change covers.
+    pub(crate) fn purge_votes(
+        &self, tenant: Uuid, scope: &ScopePath, change: u64, votes: &ErasedVotes,
+    ) -> Result<(), StoreError> {
+        for (belief_id, erased) in votes {
             self.purge_belief(Space { tenant, scope }, *belief_id, change, erased)?;
         }
-        Ok(!beliefs.is_empty())
+        Ok(())
     }
 
     /// The vote and its belief, as the event tells them. Without it, a decision that it had replaced would

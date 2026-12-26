@@ -60,14 +60,27 @@ impl Store {
         let ids = || hidden.iter().map(|hidden| hidden.event_id);
         erasure.had_facts |= self.purge_claims_of(tenant, &erasure.scope, ids())?;
         let events = hidden.iter().map(|hidden| (hidden.event_id, hidden.sequence));
-        erasure.had_reviews |=
-            self.purge_votes_of(tenant, &erasure.scope, erasure.first_change, events)?;
+        let votes = self.votes_of(tenant, &erasure.scope, events)?;
+        if !votes.is_empty() && !erasure.had_reviews {
+            // Before any of them is gone. After a crash, nothing else tells that a review
+            // which is counted only then may have been replaced.
+            erasure.had_reviews = true;
+            self.put_erasure(tenant, id, &erasure)?;
+        }
+        self.purge_votes(tenant, &erasure.scope, erasure.first_change, &votes)?;
         erasure.had_votes |= erasure.had_reviews;
         let labels = hidden.iter().flat_map(|hidden| &hidden.labels);
         erasure.had_votes |= labels.map(String::as_str).any(is_episode);
         erasure.had_votes |= self.had_support(tenant, ids())?;
         let last = purged_to + hidden.len() as u64;
         self.purge_records(tenant, id, erasure, &hidden, last)
+    }
+
+    fn put_erasure(&self, tenant: Uuid, id: Uuid, erasure: &Erasure) -> Result<(), StoreError> {
+        let _guard = self.begin_last()?;
+        let mut batch = WriteBatch::default();
+        self.put(&mut batch, ERASURES, &erasure_key(tenant, id), erasure)?;
+        self.commit(batch)
     }
 
     fn hidden(

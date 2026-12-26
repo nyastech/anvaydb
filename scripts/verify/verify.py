@@ -698,6 +698,8 @@ def check_beliefs(workload: dict, runs: list, decided: list, frozen: str, shares
     answers = [(each["by_events"], each["by_beliefs"]) for each in decided]
     if any(type(answer) is not bool for pair in answers for answer in pair):
         return ["raw report holds an unusable decision"]
+    if not all(any(column) for column in zip(*answers)):
+        return ["raw report has no subject that was proposed"]
     pairs = [(question["workspace"], question["rejected"], pair) for question, pair in zip(questions, answers)]
     return unlike(metrics, {
         "model_changes": sum(changes for changes, _ in shares),

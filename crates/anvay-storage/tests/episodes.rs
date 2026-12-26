@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anvay_core::{Action, CaptureRequest, Decision, Modality};
 use anvay_storage::{Episode, Identity, Store, StoreError};
 use serde_json::json;
-use support::erasures::{erase, eraser, left_in_files, purge, rewrite};
+use support::erasures::{StopOnDrop, erase, eraser, left_in_files, purge, rewrite};
 use support::facts::{at, scope};
 use support::reviews::{agent, belief, rejection, send_review, tally, topic, with};
 use support::{NOW, SCOPE, database, grant, open, request};
@@ -145,6 +145,8 @@ fn v08a_08_no_answer_after_an_erasure_has_a_vote_of_it() {
     let caller = agent(&store);
     let stop = AtomicBool::new(false);
     std::thread::scope(|threads| {
+        // Also if an assertion fails, or the others would never end.
+        let _stop = StopOnDrop(&stop);
         threads.spawn(|| {
             let ben = with(rejection(), json!({ "reviewer": "user:ben" }));
             while !stop.load(Ordering::Relaxed) {
@@ -165,7 +167,6 @@ fn v08a_08_no_answer_after_an_erasure_has_a_vote_of_it() {
             let votes = found.iter().flat_map(|belief| &belief.votes);
             assert!(votes.into_iter().all(|vote| vote.reviewer.as_str() == "user:ben"));
         }
-        stop.store(true, Ordering::Relaxed);
     });
     assert_eq!(tally(&store, &caller, &rejection()), (0, 1));
 }

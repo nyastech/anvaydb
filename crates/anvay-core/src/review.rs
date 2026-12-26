@@ -16,11 +16,24 @@ const FIELD: &str = "review";
 const MAX_ID_BYTES: usize = 256;
 const MAX_REASON_BYTES: usize = 8 * 1024;
 
+// Derived decoding of an enum also accepts a map such as `{"reject": null}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", try_from = "String")]
 pub enum Decision {
     Approve,
     Reject,
+}
+
+impl TryFrom<String> for Decision {
+    type Error = InvalidInput;
+
+    fn try_from(raw: String) -> Result<Self, Self::Error> {
+        match raw.as_str() {
+            "approve" => Ok(Self::Approve),
+            "reject" => Ok(Self::Reject),
+            _ => Err(InvalidInput::new("decision", "must be approve or reject")),
+        }
+    }
 }
 
 /// What was judged, and in which campaigns this holds.
@@ -122,7 +135,9 @@ impl Review {
         review: &Value, observed_at: Timestamp, captured_by: &Principal,
     ) -> Result<Self, InvalidInput> {
         let form = "must be an object with a subject, a decision, and only the known fields";
-        let raw = Raw::deserialize(review).map_err(|_| InvalidInput::new("review", form))?;
+        // An array of the fields in order could be decoded too.
+        let raw = Some(review).filter(|review| review.is_object()).map(Raw::deserialize);
+        let raw = raw.and_then(Result::ok).ok_or_else(|| InvalidInput::new("review", form))?;
         let topic = Topic::new(&raw.subject, &raw.campaign)?;
         let reviewer = match &raw.reviewer {
             Some(reviewer) => Principal::parse(reviewer)

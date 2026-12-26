@@ -45,6 +45,9 @@ fn v08a_10_only_a_well_formed_review_of_a_known_reviewer_counts() {
     };
     assert_eq!(changed("campain", json!({})), Err("review"), "a misspelt field");
     assert_eq!(changed("decision", json!("maybe")), Err("review"));
+    assert_eq!(changed("decision", json!({ "reject": null })), Err("review"));
+    let in_order = json!(["directories", "reject", {}, "user:asha", null, null, null]);
+    assert_eq!(read(&in_order, "agent:scout"), Err("review"), "not an object");
     assert_eq!(changed("subject", json!(" ")), Err("subject"));
     assert_eq!(changed("subject", json!("two\nlines")), Err("subject"));
     assert_eq!(changed("campaign", json!({ "a": "x", "A": "y" })), Err("campaign"));

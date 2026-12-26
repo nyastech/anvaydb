@@ -128,7 +128,9 @@ impl Recall {
                 }
                 let found = FoundBelief::new(belief);
                 if found.approvals + found.rejections == 0 {
-                    // Whoever judged it has changed their mind since.
+                    // Whoever judged it has changed their mind since. Older reviews that
+                    // were not read may still count.
+                    left_out |= found.more_reviews;
                     return true;
                 }
                 if beliefs.bytes + found.text.len() > budget {

@@ -364,12 +364,15 @@ fn summarize(run: usize, workload: &Workload, copies: usize, done: Vec<Done>) ->
 async fn wait_followed(server: &Server) -> Result<()> {
     for workspace in 0..WORKSPACES {
         let body = json!({ "scope": data::scope(workspace), "query": "vendors" });
-        for _ in 0..600 {
+        for tries in 0.. {
             let answer = recall(server, workspace, &body).await;
             if answer
                 .is_some_and(|answer| answer.pointer("/index/up_to_date") == Some(&true.into()))
             {
                 break;
+            }
+            if tries == 600 {
+                return Err("the index does not catch up".into());
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }

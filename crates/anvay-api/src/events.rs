@@ -2,9 +2,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anvay_core::{
-    CaptureRequest, Content, Modality, Principal, Review, ScopePath, Timestamp, not_null,
+    CaptureRequest, Content, InvalidInput, Modality, Principal, Review, ScopePath, Timestamp,
+    not_null,
 };
-use anvay_storage::{EventText, Identity};
+use anvay_storage::EventText;
 use anvay_worker::now;
 use axum::Json;
 use axum::body::Bytes;
@@ -123,10 +124,17 @@ pub async fn write_slot(state: &AppState) -> Result<OwnedSemaphorePermit, ApiErr
         .map_err(|_| ApiError::unavailable())
 }
 
-/// What became of the review in an event, if it has one.
-fn review(request: &CaptureRequest, identity: &Identity) -> Value {
-    match Review::read(request, identity.principal()) {
+/// What became of the review in an event, if it has one. `counted` says whether a usable
+/// one has its vote.
+fn said_of(
+    read: Result<Option<Review>, InvalidInput>, request: &CaptureRequest, counted: bool,
+) -> Value {
+    match read {
         Ok(None) => Value::Null,
+        Ok(Some(_)) if !counted => {
+            let reason = "an earlier version stored it, and it could not be read for counting yet";
+            json!({ "counts": false, "reason": reason })
+        }
         Ok(Some(review)) => {
             json!({ "counts": true, "belief_id": review.topic.id(&request.scope) })
         }
@@ -149,12 +157,13 @@ pub async fn capture(
     let (slot, request) =
         spawn_blocking(move || (slot, parse(&bytes))).await.map_err(|_| ApiError::unavailable())?;
     let request = request?;
-    let said = review(&request, &identity);
-    let captured = state
+    let (captured, said) = state
         .storage(move |store| {
             // Held with the payload, even if the client disconnects.
             let _slot = slot;
-            store.capture(&identity, &request, now)
+            let review = Review::read(&request, identity.principal());
+            let captured = store.capture(&identity, &request, now)?;
+            Ok((captured, said_of(review, &request, captured.counted)))
         })
         .await?;
     let body = json!({

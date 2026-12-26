@@ -217,7 +217,8 @@ impl Store {
                 left.push((event_id, cast));
             }
         }
-        if left.is_empty() && !found.damaged_left {
+        // Behind very many erased ones there can be others.
+        if left.is_empty() && !found.damaged_left && !found.more {
             return Ok(None);
         }
         let vote = |(event_id, cast): (Uuid, Cast)| {
