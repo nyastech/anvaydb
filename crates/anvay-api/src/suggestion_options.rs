@@ -47,6 +47,8 @@ impl SuggestionOptions {
         };
         let timeout = Duration::from_secs(self.timeout);
         let settings = SuggestionSettings { url, key: key(KEY)?, model, timeout };
-        Ok(Some(Suggester::new(settings)?))
+        let suggester =
+            Suggester::new(settings).map_err(|error| format!("suggestions: {error}"))?;
+        Ok(Some(suggester))
     }
 }

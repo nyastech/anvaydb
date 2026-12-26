@@ -8,13 +8,14 @@ use anvay_storage::{Identity, Store, StoreError};
 use anvay_worker::now;
 use axum::Json;
 use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Request, State};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::AppState;
 use crate::auth::Caller;
 use crate::error::ApiError;
+use crate::events::skip_body;
 use crate::jobs::event_id;
 use crate::limits::Limits;
 use crate::replies::Replies;
@@ -90,10 +91,11 @@ fn body(suggestion: &Suggestion) -> SuggestionBody<'_> {
 
 pub async fn suggest(
     State(state): State<AppState>, Caller(identity): Caller,
-    path: Result<Path<String>, PathRejection>,
+    path: Result<Path<String>, PathRejection>, request: Request,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let suggester = state.suggester.as_ref().ok_or_else(ApiError::suggestions_off)?;
     let id = event_id(path)?;
+    skip_body(request).await?;
     // Before the event is read, so that waiting requests hold no text.
     let _place = state.suggestions.reserve(&identity, 1).await?;
     let caller = identity.clone();

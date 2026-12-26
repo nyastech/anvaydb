@@ -1,13 +1,13 @@
 //! Asks a model how a review in plain words could be written as structured ones. What it
 //! says is checked and never stored. See `docs/decisions/0012-suggested-reviews.md`.
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use anvay_core::{Decision, Topic};
+use anvay_core::{Decision, Topic, UniqueMap};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::json;
+use serde_json::value::RawValue;
 
 use crate::endpoint::{Endpoint, ProviderError, SettingsError};
 
@@ -16,6 +16,8 @@ const MAX_TEXT_BYTES: usize = 16 * 1024;
 /// Far more than 8 proposals take. A model can go on without end.
 const MAX_ANSWER_BYTES: usize = 256 * 1024;
 const MOST_SUGGESTIONS: usize = 8;
+/// Looking for a quote takes a while, so the rest of a very long list is only counted.
+const MOST_CHECKED: usize = 64;
 const MAX_QUOTE_BYTES: usize = 1024;
 const NOT_A_LIST: ProviderError = ProviderError::Unusable("it is not a list of suggestions");
 
@@ -87,7 +89,6 @@ pub struct Suggester {
 struct Body<'a> {
     model: &'a str,
     messages: [Message<'a>; 2],
-    response_format: Value,
 }
 
 #[derive(Serialize)]
@@ -112,8 +113,10 @@ struct Reply {
 }
 
 #[derive(Deserialize)]
-struct List {
-    suggestions: Vec<Value>,
+struct List<'a> {
+    /// Not as values, which would hide a repeated field.
+    #[serde(borrow)]
+    suggestions: Vec<&'a RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -121,13 +124,18 @@ struct List {
 struct Raw {
     subject: String,
     decision: Decision,
-    campaign: BTreeMap<String, String>,
+    campaign: UniqueMap,
     quote: String,
 }
 
-fn check(text: &str, proposal: &Value) -> Option<Suggestion> {
-    let raw = Raw::deserialize(proposal).ok()?;
-    let topic = Topic::new(&raw.subject, &raw.campaign).ok()?;
+/// Decodes an object. An array of the fields in order could be decoded too.
+fn object<'a, T: Deserialize<'a>>(json: &'a str) -> Option<T> {
+    json.trim_start().starts_with('{').then(|| serde_json::from_str(json).ok())?
+}
+
+fn check(text: &str, proposal: &RawValue) -> Option<Suggestion> {
+    let raw: Raw = object(proposal.get())?;
+    let topic = Topic::new(&raw.subject, &raw.campaign.0).ok()?;
     if raw.quote.trim().is_empty() || raw.quote.len() > MAX_QUOTE_BYTES {
         return None;
     }
@@ -147,9 +155,10 @@ pub fn read_answer(text: &str, answer: &str) -> Result<Proposals, ProviderError>
     let answer = answer.trim();
     let block = answer.strip_prefix("```").and_then(|block| block.strip_suffix("```"));
     let answer = block.map_or(answer, |block| block.strip_prefix("json").unwrap_or(block));
-    let list: List = serde_json::from_str(answer).map_err(|_| NOT_A_LIST)?;
+    let list: List<'_> = object(answer).ok_or(NOT_A_LIST)?;
     let mut suggestions: Vec<Suggestion> = Vec::new();
-    for suggestion in list.suggestions.iter().filter_map(|proposal| check(text, proposal)) {
+    let proposals = list.suggestions.iter().take(MOST_CHECKED);
+    for suggestion in proposals.filter_map(|proposal| check(text, proposal)) {
         let same = |other: &Suggestion| {
             (&other.topic, other.decision) == (&suggestion.topic, suggestion.decision)
         };
@@ -212,8 +221,8 @@ impl Suggester {
             Message { role: "system", content: INSTRUCTIONS },
             Message { role: "user", content: &data },
         ];
-        let response_format = json!({ "type": "json_object" });
-        let body = Body { model: &self.model, messages, response_format };
+        // No `response_format`, since servers differ in what they accept there.
+        let body = Body { model: &self.model, messages };
         let answer = self.endpoint.ask(&body, MAX_ANSWER_BYTES).await?;
         let completion: Completion = serde_json::from_slice(&answer)
             .map_err(|_| ProviderError::Unusable("it does not have the expected form"))?;

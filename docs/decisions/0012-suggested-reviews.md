@@ -20,7 +20,8 @@ what it says is only ever a proposal.
 - Without `--suggestion-url` and `--suggestion-model`, the answer is 501
   `SUGGESTIONS_OFF`, and nothing is sent anywhere.
 - One kind of endpoint is supported: the widely used `POST /chat/completions` with `model`
-  and `messages`, hosted or local. It has its own address, model and key, since it is
+  and `messages`, hosted or local. Nothing else is sent, since servers differ in what else
+  they accept. It has its own address, model and key, since it is
   often another service than the one for embeddings. The same rules apply: TLS unless it is
   on this machine, no redirects, and the key only from the environment
   (`ANVAY_SUGGESTION_KEY`), never logged or returned.
@@ -48,7 +49,7 @@ answer is data that is checked, and nothing in it is carried out.
 - Subject and campaign follow the rules of decision 0011, and are returned in the form in
   which they would count.
 - A proposal that breaks a rule is left out. Repeated ones appear once, and at most 8 are
-  returned. The answer says how many were left out in all.
+  returned. Of a very long list, only the first 64 are looked at. The answer says how many were left out in all.
 - A model is not asked who the reviewer is, or when they decided. The person or agent that
   captures the review says so.
 - A model that leaves out the campaign proposes a lesson that holds everywhere. Whether
@@ -59,7 +60,7 @@ answer is data that is checked, and nothing in it is carried out.
   says so, since a request without a reply is closed after 60. It is made once and never
   repeated by the server.
 - Afterwards the event is read again under the caller's access. If it was erased
-  meanwhile, or access was revoked, the answer is the one that a new request would get.
+  meanwhile, or access was revoked, the answer says nothing of the event or the proposals.
 - At most 8 such calls run at once, and 2 for one caller. Others wait up to 5 seconds and
   then get 503 `SERVER_BUSY`. Captures and recalls do not share these places.
 - If the model cannot be reached, refuses or answers with something unusable, the reply is

@@ -3,7 +3,8 @@
 use std::collections::BTreeMap;
 
 use anvay_core::{
-    Basis, Cardinality, Claim, Correction, Principal, ScopePath, Span, Timestamp, Version, not_null,
+    Basis, Cardinality, Claim, Correction, Principal, ScopePath, Span, Timestamp, UniqueMap,
+    Version, not_null,
 };
 use anvay_storage::{Answer, ClaimState, FactChange, FactRequest, Question, Recorded};
 use anvay_worker::now;
@@ -22,7 +23,6 @@ use crate::error::ApiError;
 use crate::events::{is_json, read_body, write_slot};
 use crate::jobs::time;
 use crate::object::Object;
-use crate::unique::UniqueMap;
 use crate::{AppState, numbers};
 
 const MAX_CLAIMS: usize = 100;

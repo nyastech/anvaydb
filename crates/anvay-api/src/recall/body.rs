@@ -1,12 +1,11 @@
 use std::collections::{BTreeMap, HashSet};
 
-use anvay_core::{ScopePath, Topic};
+use anvay_core::{ScopePath, Topic, UniqueMap};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::error::ApiError;
 use crate::object::Object;
-use crate::unique::UniqueMap;
 
 /// Leaves room for 4,000 characters of any script.
 const MAX_QUERY_BYTES: usize = 16 * 1024;

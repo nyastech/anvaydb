@@ -81,7 +81,7 @@ fn proposal(random: &mut Random, text: &[char]) -> (Value, Option<Expected>) {
         4 => proposal["subject"] = json!("two\nlines"),
         5 => drop(proposal.as_object_mut().unwrap().remove("campaign")),
         6 => proposal["campaign"] = json!({ "country": "US", "COUNTRY": "UK" }),
-        7 => proposal = json!(["not", "an", "object"]),
+        7 => proposal = json!([subject, decision, campaign, words]),
         _ => {}
     }
     let expected = Expected {
@@ -165,16 +165,47 @@ fn v08b_00_what_is_accepted_equals_an_independent_check() {
 
 #[test]
 fn an_answer_that_is_not_a_list_is_a_failure_and_an_empty_list_is_not() {
-    for answer in ["", "I cannot help with that.", "[]", "{}", r#"{"suggestions": {}}"#, "```"] {
+    for answer in
+        ["", "I cannot help with that.", "[]", "[[]]", "{}", r#"{"suggestions": {}}"#, "```"]
+    {
         read_answer("text", answer).unwrap_err();
     }
-    let deep = format!(r#"{{"suggestions": {}{}}}"#, "[".repeat(100_000), "]".repeat(100_000));
-    read_answer("text", &deep).unwrap_err();
+    // Neither may use up the stack.
+    for (open, close) in [("[", "]"), (r#"{"campaign":"#, "}")] {
+        let deep = format!("{}0{}", open.repeat(20_000), close.repeat(20_000));
+        let found = read_answer("text", &format!(r#"{{"suggestions": [{deep}]}}"#)).unwrap();
+        assert_eq!((found.suggestions.len(), found.left_out), (0, 1));
+    }
     assert_eq!(read_answer("text", r#"{"suggestions": []}"#).unwrap().left_out, 0);
     let long = "a".repeat(2_000);
     let proposal = json!({ "subject": "a", "decision": "reject", "campaign": {}, "quote": long });
     let answer = json!({ "suggestions": [proposal] }).to_string();
     assert_eq!(read_answer(&long, &answer).unwrap().left_out, 1, "a quote of the whole text");
+}
+
+#[test]
+fn a_proposal_that_contradicts_itself_is_left_out() {
+    for proposal in [
+        r#"{"subject":"a","decision":"approve","decision":"reject","campaign":{},"quote":"text"}"#,
+        r#"{"subject":"a","decision":"reject","campaign":{"c":"US","c":"UK"},"quote":"text"}"#,
+        r#"{"subject":"a","decision":{"reject":null},"campaign":{},"quote":"text"}"#,
+    ] {
+        let answer = format!(r#"{{"suggestions": [{proposal}]}}"#);
+        let found = read_answer("text", &answer).unwrap();
+        assert_eq!((found.suggestions.len(), found.left_out), (0, 1), "{proposal}");
+    }
+}
+
+#[test]
+fn of_a_very_long_list_only_the_beginning_is_checked() {
+    let of = |subject: &str, quote: &str| json!({ "subject": subject, "decision": "reject", "campaign": {}, "quote": quote });
+    for (before, accepted) in [(63, 1), (64, 0)] {
+        let mut proposals = vec![of("a", "invented"); before];
+        proposals.push(of("b", "text"));
+        let answer = json!({ "suggestions": proposals }).to_string();
+        let found = read_answer("text", &answer).unwrap();
+        assert_eq!((found.suggestions.len(), found.left_out), (accepted, before + 1 - accepted));
+    }
 }
 
 #[test]
