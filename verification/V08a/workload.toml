@@ -37,8 +37,8 @@ metric = "capture_p95_ms"
 max = 20
 
 [[gate]]
-metric = "counted_max_s"
-max = 10
+metric = "stale_answers"
+max = 0
 
 [[gate]]
 metric = "belief_errors"

@@ -6,7 +6,7 @@
 - With 100,000 events in 100 scopes, 20,000 of them reviews, while 5 reviews per second are
   captured and 20 recalls per second ask for events, facts, beliefs and episodes:
   - The median of run-level p95 of a recall is at most 100 ms, and of a capture 20 ms.
-  - A captured review counts after at most 10 seconds.
+  - The first answer about a belief after a review is acknowledged has its vote.
   - No request fails.
 - **Does it help?** On a frozen split, lessons come from earlier campaigns and 2,000 questions
   from later ones. A fixed rule, the same for both, decides from what a recall returned

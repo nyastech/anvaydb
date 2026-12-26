@@ -16,9 +16,13 @@ A review is an event of modality `feedback` whose JSON content has a `review`:
 | `reason` | Optional. The reviewer's own words, which are never changed |
 
 - A review is read by fixed rules, without a model. One that does not follow this form
-  is stored as an event as before, but counts for nothing. The status of the event says so.
-- Capture does not wait for this. The event's job does it, and stores what it found with
-  the job's result in one write. A job whose event was erased meanwhile stores nothing.
+  is stored as an event as before, but counts for nothing. The reply to the capture says so,
+  and why. An unknown field is refused as well: a misspelt campaign would otherwise turn a
+  narrow lesson into one that holds everywhere.
+- The vote is stored in the same write as its event. So a review counts as soon as it is
+  acknowledged, and there is no moment in which only one of them exists. Reading a review
+  takes microseconds, and other events pay nothing for it. Finding a belief by its words
+  takes until the index has followed, as with events.
 - Letter case and repeated spaces in the subject and campaign make no difference.
 - What a model reads out of free text comes later, behind a flag and in its own change. It
   will be a suggestion that never counts as a vote.
@@ -37,6 +41,8 @@ reviewers for and against, and names the events behind each.
   a probability.
 - The server cannot check that an agent names the true reviewer. A vote therefore also shows
   who captured it, and no number of votes makes a policy by itself.
+- An agent that passes on an old review should send its `decided_at`. Otherwise the review
+  counts as decided when the agent observed it, and can replace a later one.
 - Counts are not stored. They are computed from the votes at each question, so they cannot
   disagree with them. At most 1,000 reviews of one belief are read. Beyond that, the newest
   count and the answer says so.
@@ -67,7 +73,7 @@ approves it.
   policy without that can record a fact.
 - In one write, the target gets an event with the statement, the person and the reason, and
   a verified fact that rests on it. It is corrected and withdrawn like any other.
-- **Once all reviews behind a policy are erased, it is erased as well,** in the same write
+- **Once all reviews behind a policy at its approval are erased, it is erased as well,** in the same write
   that hides them. While one is left, it stays. If reviewers only change their minds, it also
   stays, since a person decided it.
 
@@ -75,8 +81,10 @@ approves it.
 - Its vote is gone at once. A copy that is left keeps the vote.
 - An erased review does not bring back an earlier decision that it replaced, as with facts.
 - A belief without any review left disappears with its names.
+- The erasure of a policy that goes with its reviews is not named in the reply, since the
+  caller may not know the scope it was in. Its files are rewritten like those of any other.
 
 ## Stores of an earlier version
-Reviews captured before are read in the background after the first start. Votes and
+Reviews captured before are read once, at the first start. Votes and
 promotions are in a new column family, `beliefs`. Opening a store with this version adds
 it, and older servers can no longer open the store. They would not erase what is in it.
