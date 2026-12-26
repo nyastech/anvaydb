@@ -14,7 +14,8 @@ use crate::{Identity, Store, StoreError};
 
 /// Reviews of one belief that are read, and also of the threads that they are in.
 const MAX_VOTES: usize = 1_000;
-/// What one recall may read. It ends after the belief that goes beyond this.
+/// What one recall may read. It ends after the belief that goes beyond this. Of a single
+/// belief, no more are read either, counting erased reviews that are not purged.
 const MAX_READS: usize = 20_000;
 
 /// One review of a belief.
@@ -97,7 +98,8 @@ pub struct BeliefText {
 
 /// The newest entries under a prefix that ends in an event ID.
 struct Newest<T> {
-    entries: Vec<(Uuid, T)>,
+    /// Each with the first change of its erasure, if it is erased.
+    entries: Vec<(Uuid, T, Option<u64>)>,
     more: bool,
     unreadable: bool,
 }
@@ -128,24 +130,29 @@ struct Look<'a> {
 
 impl Store {
     fn newest<T: serde::de::DeserializeOwned>(
-        &self, view: &Snapshot<'_>, prefix: Key,
+        &self, look: &Look<'_>, prefix: Key,
     ) -> Result<Newest<T>, StoreError> {
         let last = prefix.clone().fixed(Uuid::max().as_bytes()).into_bytes();
         let prefix = prefix.into_bytes();
-        let mode = IteratorMode::From(&last, Direction::Reverse);
+        let start = IteratorMode::From(&last, Direction::Reverse);
         let mut newest = Newest { entries: Vec::new(), more: false, unreadable: false };
-        for (count, entry) in view.iterator_cf(self.family(BELIEFS)?, mode).enumerate() {
+        let mut left = 0;
+        for (count, entry) in look.view.iterator_cf(self.family(BELIEFS)?, start).enumerate() {
             let (key, value) = entry?;
             let Some(id) = key.strip_prefix(prefix.as_slice()) else { break };
-            if count == MAX_VOTES {
+            let event_id = Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)?;
+            let erased =
+                if look.erasing { self.erased_by(look.view, look.tenant, event_id)? } else { None };
+            // Erased ones take no place of others, or a purge would change the answer.
+            if count == MAX_READS || (erased.is_none() && left == MAX_VOTES) {
                 newest.more = true;
                 break;
             }
-            let event_id = Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)?;
+            left += usize::from(erased.is_none());
             // One damaged review must not hide the others.
             if let Ok(entry) = decode(&value) {
-                newest.entries.push((event_id, entry));
-            } else {
+                newest.entries.push((event_id, entry, erased));
+            } else if erased.is_none() {
                 tracing::error!(%event_id, "a vote cannot be read, so it does not count");
                 newest.unreadable = true;
             }
@@ -153,20 +160,15 @@ impl Store {
         Ok(newest)
     }
 
-    fn rival(&self, look: &Look<'_>, event_id: Uuid, post: Post) -> Result<Rival, StoreError> {
-        let Look { view, tenant, erasing } = *look;
-        let erased = if erasing { self.erased_by(view, tenant, event_id)? } else { None };
-        Ok(Rival { post, erased })
-    }
-
     /// The reviews of each thread that these are in. Also returns whether some were left
     /// out, and whether some could not be read.
     fn threads(
-        &self, look: &Look<'_>, space: Space<'_>, casts: &[(Uuid, Cast)], reads: &mut usize,
+        &self, look: &Look<'_>, space: Space<'_>, casts: &[(Uuid, Cast, Option<u64>)],
+        reads: &mut usize,
     ) -> Result<(Threads, bool, bool), StoreError> {
         let mut threads = Threads::new();
         let (mut posts, mut more, mut unreadable) = (0, false, false);
-        for thread in casts.iter().filter_map(|(_, cast)| cast.thread) {
+        for thread in casts.iter().filter_map(|(_, cast, _)| cast.thread) {
             if threads.contains_key(&thread) {
                 continue;
             }
@@ -174,13 +176,13 @@ impl Store {
                 more = true;
                 break;
             }
-            let found = self.newest::<Post>(look.view, space.posts(thread))?;
+            let found = self.newest::<Post>(look, space.posts(thread))?;
             posts += found.entries.len();
             more |= found.more;
             unreadable |= found.unreadable;
             let rivals = threads.entry(thread).or_default();
-            for (event_id, post) in found.entries {
-                add_rival(rivals, self.rival(look, event_id, post)?);
+            for (_, post, erased) in found.entries {
+                add_rival(rivals, Rival { post, erased });
             }
         }
         *reads += posts;
@@ -195,20 +197,20 @@ impl Store {
         let Head { scope, topic, .. } = head;
         let space = Space { tenant, scope: &scope };
         let look = Look { view, tenant, erasing: self.is_erasing_at(view, tenant, &scope)? };
-        let found = self.newest::<Cast>(view, space.votes(belief_id))?;
+        let found = self.newest::<Cast>(&look, space.votes(belief_id))?;
         *reads += found.entries.len();
         let (threads, unread, damaged) = self.threads(&look, space, &found.entries, reads)?;
         let (more, unreadable) = (found.more || unread, found.unreadable || damaged);
         let mut own: BTreeMap<Principal, Vec<Rival>> = BTreeMap::new();
         let mut left = Vec::with_capacity(found.entries.len());
-        for (event_id, cast) in found.entries {
-            let rival = self.rival(&look, event_id, cast.post(belief_id))?;
+        for (event_id, cast, erased) in found.entries {
+            let rival = Rival { post: cast.post(belief_id), erased };
             add_rival(own.entry(cast.reviewer.clone()).or_default(), rival);
-            if rival.erased.is_none() {
+            if erased.is_none() {
                 left.push((event_id, cast));
             }
         }
-        if left.is_empty() && !unreadable {
+        if left.is_empty() && !found.unreadable {
             return Ok(None);
         }
         let vote = |(event_id, cast): (Uuid, Cast)| {
@@ -221,6 +223,7 @@ impl Store {
             Vote { event_id, decision, reviewer, captured_by, decided_at, counts }
         };
         let votes = left.into_iter().map(vote).collect();
+        let unreadable = unreadable || !self.are_votes_listed()?;
         Ok(Some(Belief { belief_id, scope, topic, votes, more, unreadable }))
     }
 
@@ -260,6 +263,7 @@ impl Store {
         self.check_access_at(&view, identity, scope, Action::Recall, clock)?;
         let tenant = identity.tenant();
         let mut recalled = COMPLETE;
+        recalled.unreadable = !self.are_votes_listed()?;
         let mut reads = 0;
         for (belief_id, sequence) in candidates {
             if reads > MAX_READS {

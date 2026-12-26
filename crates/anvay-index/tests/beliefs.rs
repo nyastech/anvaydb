@@ -64,42 +64,36 @@ fn find_beliefs(index: &TextIndex, caller: &Identity, words: &str) -> usize {
     index.search_beliefs(caller.tenant(), &scope, words, 1_000).unwrap().len()
 }
 
-#[test]
-fn v08a_18_beliefs_do_not_change_what_events_are_found_or_their_order() {
+/// The numbers of the events that each query finds, in their order. With `kind` for the
+/// last ones, which has as many letters and is in no query.
+fn found_with(kind: &str) -> (usize, Vec<Vec<usize>>) {
     let dir = tempdir().unwrap();
     let store = open(dir.path());
     let caller = reviewer(&store);
+    let mut events = Vec::new();
     for number in 0..60 {
         let words = "door ".repeat(number % 7) + &"green ".repeat(number % 5) + "colour";
-        capture(&store, &caller, &words);
+        events.push(capture(&store, &caller, &words));
     }
-    // The events of the reviews are there in both cases, but only some are beliefs.
-    let add = |kind: &str| {
-        for number in 0..40 {
-            say(&store, &caller, kind, &format!("green door {number}"));
-        }
-    };
+    let number = |number| format!("green door {number}");
+    events.extend((0..40).map(|n| say(&store, &caller, kind, &number(n))));
     let index = TextIndex::open(Arc::clone(&store), dir.path());
-    let queries = ["door", "green", "green door", "colour green"];
-    let old = |events: &[Uuid]| {
-        queries.map(|query| {
-            let found = find(&index, &caller, query);
-            found.into_iter().filter(|id| events.contains(id)).collect::<Vec<_>>()
-        })
-    };
-    add("remark");
-    catch_up(&index);
-    assert_eq!(find_beliefs(&index, &caller, "green"), 0);
-    let events = find(&index, &caller, "colour door green");
-    let before = old(&events);
-    add("review");
     assert_matches_rebuild(&store, &index);
-    assert_eq!(find_beliefs(&index, &caller, "green"), 40);
-    // Each review is an event too, so only the order of the others can be compared.
-    for (before, after) in before.iter().zip(old(&events)) {
-        assert_eq!(before.len(), after.len());
-    }
-    assert_eq!(find(&index, &caller, "door").iter().filter(|id| events.contains(id)).count(), 91);
+    let queries = ["door", "green", "green door", "colour green"];
+    let found = queries.map(|query| {
+        let found = find(&index, &caller, query).into_iter();
+        found.map(|id| events.iter().position(|event| *event == id).unwrap()).collect()
+    });
+    (find_beliefs(&index, &caller, "green"), found.into())
+}
+
+#[test]
+fn v08a_18_beliefs_do_not_change_what_events_are_found_or_their_order() {
+    let (none, before) = found_with("remark");
+    let (all, after) = found_with("review");
+    assert_eq!((none, all), (0, 40));
+    assert!(before.iter().all(|found| found.len() > 40));
+    assert_eq!(before, after);
 }
 
 #[test]

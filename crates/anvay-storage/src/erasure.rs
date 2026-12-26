@@ -51,7 +51,7 @@ pub struct Erasure {
     events_to: u64,
     /// Whether a claim rested on them.
     had_facts: bool,
-    /// Whether one of them had a vote or belonged to an episode. Older versions did not store it.
+    /// Whether one of them had a vote, belonged to an episode or was behind a policy. Older versions did not store it.
     #[serde(default)]
     had_votes: bool,
 }
@@ -284,16 +284,23 @@ impl Store {
         Ok(view.get_pinned_cf(self.family(ERASURES)?, key)?.is_some())
     }
 
-    /// The first change of the erasure that covers an event, if there is one.
+    /// The first change of the erasure that covers an event, if there is one. If that is
+    /// damaged, it is as if the erasure came last, so that no replaced decision returns.
     pub(crate) fn erased_by(
         &self, view: &Snapshot<'_>, tenant: Uuid, event_id: Uuid,
     ) -> Result<Option<u64>, StoreError> {
-        let entry: Option<ErasedEvent> =
-            self.get_at(view, ERASURES, &erased_key(tenant, event_id))?;
-        let Some(entry) = entry else { return Ok(None) };
-        let erasure: Option<Erasure> =
-            self.get_at(view, ERASURES, &erasure_key(tenant, entry.erasure))?;
-        Ok(Some(erasure.ok_or(StoreError::Corrupt)?.first_change))
+        let first = || -> Result<Option<u64>, StoreError> {
+            let entry: Option<ErasedEvent> =
+                self.get_at(view, ERASURES, &erased_key(tenant, event_id))?;
+            let Some(entry) = entry else { return Ok(None) };
+            let erasure: Option<Erasure> =
+                self.get_at(view, ERASURES, &erasure_key(tenant, entry.erasure))?;
+            Ok(Some(erasure.ok_or(StoreError::Corrupt)?.first_change))
+        };
+        match first() {
+            Err(error) if error.is_damage() => Ok(Some(u64::MAX)),
+            first => first,
+        }
     }
 
     /// How many erasures of the scope are not purged.

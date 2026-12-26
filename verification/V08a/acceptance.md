@@ -12,8 +12,8 @@
   from later ones. A fixed rule, the same for both, decides from what a recall returned
   whether to propose a subject. Recalls of events only are compared with recalls of beliefs, with
   the same number of bytes:
-  - Repeated rejection rate: the share of proposed subjects that the reviewers had rejected
-    for such a campaign. The upper end of the 95% interval of the change is at most 0.
+  - Repeated rejection rate: the share of proposed subjects whose hidden verdict is a
+    rejection in such a campaign. Reviewers mostly know this verdict, but sometimes err. The upper end of the 95% interval of the change is at most 0.
   - Wrongly avoided subjects, such as directories in a search for suppliers: the upper end
     is at most one percentage point.
   - The rule also applies the campaign to events, so beliefs gain nothing from that. It counts
@@ -28,7 +28,8 @@
   events that the caller can look up.
 - Unsupported policies are 0: none is made without a majority of votes, and none is left
   whose reviews are all erased.
-- No model is called, so the inference cost is 0.
+- The inference cost is 0. This is not measured: no model is configured, and nothing here uses
+  one.
 - These limits were chosen before the code was written. The source plan sets the budgets of
   100 ms and 20 ms.
 - Report throughput, p95 and peak memory of capture and recall against phase 6a, naming any

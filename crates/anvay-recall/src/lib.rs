@@ -251,11 +251,12 @@ impl Recall {
                 permitted(found.and_then(|found| {
                     let beliefs = self.beliefs(identity, &scope, question, share / 4, &clock)?;
                     // Before events, as they are short and never cut.
-                    let most = if question.limit == 0 { share } else { share / 2 };
-                    let facts = self.facts(identity, &scope, question, most, &clock)?;
                     // Kept free, since only the events tell which episodes there are.
                     let aside = if question.episodes > 0 { share / 8 } else { 0 };
-                    let left = share - (facts.bytes + beliefs.bytes + aside).min(share);
+                    let left = share - beliefs.bytes - aside;
+                    let most = if question.limit == 0 { left } else { share / 2 };
+                    let facts = self.facts(identity, &scope, question, most, &clock)?;
+                    let left = left - facts.bytes;
                     let mut pack = self.deliver(identity, found, left, &clock)?;
                     pack.episodes =
                         self.episodes(identity, &scope, question, &pack.events, aside, &clock)?;

@@ -10,9 +10,6 @@ use crate::error::ApiError;
 use crate::facts::{VersionBody, version};
 use crate::jobs::time;
 
-/// Events that a belief names for each side.
-const MAX_SOURCES: usize = 16;
-
 #[derive(Serialize)]
 struct Context<'a> {
     observed_at: String,
@@ -73,25 +70,27 @@ struct BeliefItem<'a> {
     decision: Option<Decision>,
     approvals: u32,
     rejections: u32,
+    /// Older ones were not counted.
+    more_reviews: bool,
     score: f64,
     /// The newest events behind the votes on each side.
-    approved_by: Vec<Uuid>,
-    rejected_by: Vec<Uuid>,
+    approved_by: &'a [Uuid],
+    rejected_by: &'a [Uuid],
 }
 
 fn belief(found: &FoundBelief) -> BeliefItem<'_> {
-    let newest = |decision| found.belief.sources(decision).take(MAX_SOURCES).collect();
     BeliefItem {
-        id: found.belief.belief_id,
+        id: found.belief_id,
         text: &found.text,
-        subject: &found.belief.topic.subject,
-        campaign: &found.belief.topic.campaign,
+        subject: &found.topic.subject,
+        campaign: &found.topic.campaign,
         decision: found.decision,
         approvals: found.approvals,
         rejections: found.rejections,
+        more_reviews: found.more_reviews,
         score: found.score(),
-        approved_by: newest(Decision::Approve),
-        rejected_by: newest(Decision::Reject),
+        approved_by: &found.approved_by,
+        rejected_by: &found.rejected_by,
     }
 }
 

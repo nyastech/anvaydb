@@ -144,6 +144,8 @@ class Belief:
     #: Reviewers on each side, not copies of their reviews.
     approvals: int
     rejections: int
+    #: There are older reviews that were not counted.
+    more_reviews: bool
     #: Only orders beliefs. It is not a probability.
     score: float
     #: The newest events behind each side.
@@ -279,6 +281,7 @@ def _belief(item: Mapping[str, Any]) -> Belief:
         decision=item["decision"],
         approvals=item["approvals"],
         rejections=item["rejections"],
+        more_reviews=item["more_reviews"],
         score=item["score"],
         approved_by=tuple(item["approved_by"]),
         rejected_by=tuple(item["rejected_by"]),

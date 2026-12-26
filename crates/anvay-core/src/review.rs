@@ -145,6 +145,11 @@ impl Review {
             Timestamp::parse_rfc3339(time)
                 .map_err(|_| InvalidInput::new("decided_at", "must be an RFC 3339 time"))
         })?;
+        // Such a mistake would keep out all that the reviewer decides later.
+        if decided_at > observed_at {
+            let reason = "must not be after the event was observed";
+            return Err(InvalidInput::new("decided_at", reason));
+        }
         let (decision, id, reason) = (raw.decision, raw.id, raw.reason);
         Ok(Self { topic, decision, reviewer, id, decided_at, reason })
     }

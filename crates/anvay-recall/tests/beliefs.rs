@@ -5,11 +5,12 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anvay_core::{
-    Action, CaptureRequest, Content, Decision, Grant, Modality, Principal, ScopePath, Timestamp,
+    Action, CaptureRequest, Cardinality, Claim, Content, Grant, Modality, Principal, ScopePath,
+    Span, Timestamp,
 };
 use anvay_index::{Progress, TextIndex};
 use anvay_recall::{Pack, Question, Recall};
-use anvay_storage::{Identity, Options, Store};
+use anvay_storage::{FactChange, FactRequest, Identity, Options, Store};
 use serde_json::json;
 use tempfile::{TempDir, tempdir};
 use uuid::Uuid;
@@ -40,13 +41,14 @@ impl Fixture {
         let dir = tempdir().unwrap();
         let store = Arc::new(Store::open(dir.path(), Options::default()).unwrap());
         let actor = Principal::parse("agent:one").unwrap();
-        let grants = [Action::Capture, Action::Recall, Action::Erase].map(|action| Grant {
-            principal: actor.clone(),
-            scope: ScopePath::parse(SCOPE).unwrap(),
-            action,
-            expires_at: None,
-            revoked: false,
-        });
+        let grants =
+            [Action::Capture, Action::Recall, Action::Erase, Action::Assert].map(|action| Grant {
+                principal: actor.clone(),
+                scope: ScopePath::parse(SCOPE).unwrap(),
+                action,
+                expires_at: None,
+                revoked: false,
+            });
         store.provision(Uuid::now_v7(), &actor, "token", &grants).unwrap();
         let caller = store.authenticate("token", NOW).unwrap();
         let index = Arc::new(TextIndex::open(Arc::clone(&store), dir.path()));
@@ -152,7 +154,7 @@ fn v08a_02_beliefs_with_the_clearest_votes_come_first_and_both_sides_are_told() 
     ];
     assert_eq!(texts(&pack), expected);
     assert_eq!(pack.beliefs[2].decision, None);
-    assert_eq!(pack.beliefs[1].belief.sources(Decision::Approve).count(), 1);
+    assert_eq!(pack.beliefs[1].approved_by.len(), 1);
     let scores = pack.beliefs.iter().map(|belief| (belief.score() * 100.0).round());
     assert_eq!(scores.collect::<Vec<_>>(), [80.0, 60.0, 50.0]);
     let pack = f.beliefs("pages", &[], 2);
@@ -184,7 +186,7 @@ fn v08a_06_an_erased_or_new_belief_that_the_index_has_not_followed_is_never_wron
     f.review("other pages", &[], "ben", "reject");
     let pack = ask();
     assert_eq!((pack.beliefs.len(), pack.up_to_date), (1, false));
-    let ids: Vec<_> = pack.beliefs[0].belief.sources(Decision::Reject).chain([review]).collect();
+    let ids: Vec<_> = pack.beliefs[0].rejected_by.iter().copied().chain([review]).collect();
     f.erase(&ids);
     assert_eq!(ask().beliefs, []);
     assert_eq!(f.beliefs("pages", &[], 5).beliefs.len(), 1);
@@ -243,4 +245,63 @@ fn a_question_for_nothing_reads_nothing() {
     f.catch_up();
     let pack = f.ask(&Question::new("pages"), 10_000);
     assert!(pack.events.is_empty() && pack.beliefs.is_empty() && pack.episodes.is_empty());
+}
+
+#[test]
+fn all_texts_together_stay_within_the_budget() {
+    let f = Fixture::new();
+    let scope = ScopePath::parse(SCOPE).unwrap();
+    let claim = |number: usize| Claim {
+        subject: format!("pages {number}"),
+        predicate: "colour".into(),
+        qualifiers: [].into(),
+    };
+    for number in 0..20 {
+        f.review(&format!("pages {number}"), &[], "asha", "reject");
+        f.say("pages of a run", Modality::Observation, number, "run:1");
+        let change = FactChange::Record {
+            value: json!("green"),
+            valid: Span { from: at(0), to: None },
+            verified: false,
+            cardinality: Cardinality::One,
+        };
+        let request = FactRequest {
+            scope: scope.clone(),
+            claim: claim(usize::try_from(number).unwrap()),
+            change,
+            sources: vec![],
+            reason: None,
+            idempotency_key: None,
+        };
+        f.store.change_fact(&f.caller, &request, || NOW).unwrap();
+    }
+    f.catch_up();
+    for limit in [0, 10] {
+        for budget in [0, 100, 400, 1_000] {
+            let all =
+                Question { limit, facts: 20, beliefs: 20, episodes: 5, ..Question::new("pages") };
+            let pack = f.ask(&all, budget);
+            let facts: usize = pack.facts.iter().map(|fact| fact.text.len()).sum();
+            let events: usize = pack.events.iter().map(|event| event.text.len()).sum();
+            let episodes: usize = pack.episodes.iter().map(|episode| episode.text.len()).sum();
+            let beliefs: usize = texts(&pack).iter().map(|text| text.len()).sum();
+            assert!(facts + events + episodes + beliefs <= budget, "{limit} {budget}");
+            assert!(budget < 400 || (facts > 0 && beliefs > 0 && episodes > 0));
+        }
+    }
+}
+
+#[test]
+fn v08a_22_a_belief_says_that_not_all_of_its_reviews_count() {
+    let f = Fixture::new();
+    f.review("pages", &[], "ben", "reject");
+    f.catch_up();
+    let ask = || f.ask(&Question { beliefs: 5, ..Question::new("pages") }, 10_000);
+    assert!(!ask().beliefs[0].more_reviews);
+    for _ in 0..1_000 {
+        f.review("pages", &[], "asha", "reject");
+    }
+    let found = ask().beliefs.remove(0);
+    assert_eq!((found.more_reviews, found.rejections), (true, 1));
+    assert_eq!(found.rejected_by.len(), 16);
 }

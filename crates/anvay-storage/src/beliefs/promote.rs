@@ -6,7 +6,7 @@ use anvay_core::{
     Action, CaptureRequest, Cardinality, Claim, Content, Decision, Fingerprint, InvalidInput,
     Modality, ScopePath, Span, Timestamp,
 };
-use rocksdb::WriteBatch;
+use rocksdb::{Direction, IteratorMode, WriteBatch};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -203,8 +203,7 @@ impl Store {
     ) -> Result<BTreeMap<ScopePath, Vec<(Uuid, u64)>>, StoreError> {
         let mut policies = BTreeSet::new();
         for event_id in erased {
-            let prefix = policies_of(tenant, *event_id).into_bytes();
-            for (key, _) in self.scan::<bool>(BELIEFS, &prefix)? {
+            for key in self.links(tenant, *event_id)? {
                 policies.insert(Uuid::from_bytes(*key.last_chunk().ok_or(StoreError::Corrupt)?));
             }
         }
@@ -240,15 +239,53 @@ impl Store {
         Ok(false)
     }
 
-    /// If this event approved a policy, drops what that rested on.
+    /// Whether one of these events approved a policy, or was a review behind one.
+    pub(crate) fn had_support(
+        &self, tenant: Uuid, event_ids: impl Iterator<Item = Uuid>,
+    ) -> Result<bool, StoreError> {
+        let family = self.family(BELIEFS)?;
+        for event_id in event_ids {
+            if self.db.get_pinned_cf(family, support_key(tenant, event_id))?.is_some()
+                || !self.links(tenant, event_id)?.is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// The keys that say which policies a review is behind.
+    fn links(&self, tenant: Uuid, review: Uuid) -> Result<Vec<Box<[u8]>>, StoreError> {
+        let prefix = policies_of(tenant, review).into_bytes();
+        let start = IteratorMode::From(&prefix, Direction::Forward);
+        let mut links = Vec::new();
+        for entry in self.db.iterator_cf(self.family(BELIEFS)?, start) {
+            let (key, _) = entry?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            links.push(key);
+        }
+        Ok(links)
+    }
+
+    /// Drops what a policy rested on if this event approved it, and which policies it was
+    /// behind if it was a review. That is only needed until it is erased.
     pub(crate) fn forget_support(
         &self, batch: &mut WriteBatch, tenant: Uuid, event_id: Uuid,
     ) -> Result<(), StoreError> {
+        for link in self.links(tenant, event_id)? {
+            self.delete(batch, BELIEFS, &link)?;
+        }
         let key = support_key(tenant, event_id);
-        let Some(support) = self.get::<Support>(BELIEFS, &key)? else { return Ok(()) };
-        for review in support.reviews {
-            let policy = policies_of(tenant, review).fixed(event_id.as_bytes()).into_bytes();
-            self.delete(batch, BELIEFS, &policy)?;
+        let support = match self.get::<Support>(BELIEFS, &key) {
+            // The links go with the reviews.
+            Err(error) if error.is_damage() => None,
+            support => support?,
+        };
+        for review in support.into_iter().flat_map(|support| support.reviews) {
+            let link = policies_of(tenant, review).fixed(event_id.as_bytes()).into_bytes();
+            self.delete(batch, BELIEFS, &link)?;
         }
         self.delete(batch, BELIEFS, &key)
     }

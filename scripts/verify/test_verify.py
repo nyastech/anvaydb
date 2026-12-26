@@ -432,7 +432,7 @@ class GateTest(unittest.TestCase):
         metrics = {
             "model_changes": 10, "model_mismatches": 0, "belief_runs": 2, "belief_recall_p95_ms": 2.0,
             "capture_p95_ms": 2.0, "stale_answers": 0, "belief_errors": 0, "unsupported_claims": 0,
-            "unsupported_policies": 0, "split_queries": 4, "repeated_rejection_change_upper": -1 / 3,
+            "unsupported_policies": 0, "split_queries": 4, "model_calls": 0, "repeated_rejection_change_upper": -1 / 3,
             "wrongly_avoided_change_upper": -0.5 + 1.96 * 0.5,
         }
         check = lambda runs, metrics=metrics, shares=shares, decided=decided: verify.check_beliefs(

@@ -612,11 +612,11 @@ components:
         campaign: { $ref: "#/components/schemas/Campaign" }
         reviewer: { type: string, description: "Whose review this is, such as user:asha. Needed unless a user captures it. Each reviewer has one vote" }
         id: { type: string, description: A later review of the same reviewer with this ID replaces it }
-        decided_at: { type: string, format: date-time, description: When it was decided, or else when the event was observed }
+        decided_at: { type: string, format: date-time, description: "When it was decided, or else when the event was observed. It cannot be later than that" }
         reason: { type: string }
     FoundBelief:
       type: object
-      required: [id, text, subject, campaign, decision, approvals, rejections, score, approved_by, rejected_by]
+      required: [id, text, subject, campaign, decision, approvals, rejections, more_reviews, score, approved_by, rejected_by]
       properties:
         id: { type: string, format: uuid }
         text: { type: string, description: "All of it in one line, such as directories: rejected, 1 for and 3 against (country: us)" }
@@ -625,6 +625,7 @@ components:
         decision: { enum: [approve, reject, null], description: Null if as many are for it as against it }
         approvals: { type: integer, description: Reviewers, however often their reviews were copied }
         rejections: { type: integer }
+        more_reviews: { type: boolean, description: "There are more reviews than are read, and only the newest 1,000 count" }
         score: { type: number, description: "(1 + support) / (2 + support + opposition). It orders beliefs, and is not a probability" }
         approved_by: { type: array, maxItems: 16, description: The newest events behind these votes, items: { type: string, format: uuid } }
         rejected_by: { type: array, maxItems: 16, items: { type: string, format: uuid } }

@@ -16,22 +16,31 @@ use crate::{Store, StoreError};
 /// Events in one write.
 const EVENTS_PER_WRITE: usize = 500;
 
+/// Their contents may be large, so also at most so many bytes, and the event beyond them.
+const BYTES_PER_WRITE: usize = 8 * 1024 * 1024;
+
 /// An event with its tenant, and its review if that still has to be counted.
 type Earlier = (Uuid, Event, Option<Review>);
 
 impl Store {
+    /// False if not all reviews of an earlier version could be read.
+    pub(crate) fn are_votes_listed(&self) -> Result<bool, StoreError> {
+        Ok(self.get::<bool>(META, VOTES_LISTED)?.is_some())
+    }
+
     /// If it is interrupted, the next start repeats it, which changes no vote.
     pub(crate) fn list_votes(&self) -> Result<(), StoreError> {
-        if self.get::<bool>(META, VOTES_LISTED)?.is_some() {
+        if self.are_votes_listed()? {
             return Ok(());
         }
         let prefix = Key::global(Kind::Event).into_bytes();
         let mode = IteratorMode::From(&prefix, Direction::Forward);
-        let mut found = Vec::new();
+        let (mut found, mut bytes) = (Vec::new(), 0);
         for entry in self.db.iterator_cf(self.family(EVENTS)?, mode) {
             let entry = match entry.map_err(StoreError::from) {
                 Err(error) if error.is_damage() => {
-                    // Tried again at the next start. All else can go on.
+                    // Tried again at the next start. Until then, answers about beliefs
+                    // say that something could not be read. All else can go on.
                     tracing::error!(%error, "not all earlier reviews can be read");
                     return self.count_reviews(&found);
                 }
@@ -49,9 +58,11 @@ impl Store {
             let tenant = Uuid::from_bytes(*tenant);
             let review = self.uncounted(tenant, &event)?;
             if review.is_some() || event.request.labels.iter().any(|label| is_episode(label)) {
+                bytes += value.len();
                 found.push((tenant, event, review));
             }
-            if found.len() == EVENTS_PER_WRITE {
+            if found.len() == EVENTS_PER_WRITE || bytes >= BYTES_PER_WRITE {
+                bytes = 0;
                 self.count_reviews(&std::mem::take(&mut found))?;
             }
         }

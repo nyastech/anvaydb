@@ -9,8 +9,9 @@ use crate::keys::{BELIEFS, Key, Kind};
 use crate::records::{Event, decode};
 use crate::{Identity, Store, StoreError};
 
-/// Events of one episode that are looked at.
+/// Events of one episode that are looked at, and with erased ones that are not purged.
 const MAX_MEMBERS: usize = 1_000;
+const MAX_READS: usize = 20_000;
 
 /// What is known about an event of an episode without reading it.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
@@ -77,20 +78,28 @@ impl Store {
         let hiding = self.is_erasing_at(view, tenant, scope)?;
         let mut found = Vec::new();
         let start = IteratorMode::From(&prefix, Direction::Forward);
+        let mut left = 0;
         for (count, entry) in view.iterator_cf(self.family(BELIEFS)?, start).enumerate() {
             let (key, value) = entry?;
             let Some(id) = key.strip_prefix(prefix.as_slice()) else { break };
-            if count == MAX_MEMBERS {
+            let event_id = Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)?;
+            if count == MAX_READS {
                 return Ok((found, true));
             }
-            let event_id = Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)?;
-            // One damaged record must not hide the others.
-            let Ok(member) = decode(&value) else {
-                tracing::error!(%event_id, "an event of an episode cannot be read");
+            // Erased ones take no place of others, or a purge would change the answer.
+            if hiding && self.is_erased_at(view, tenant, event_id)? {
                 continue;
-            };
-            if !hiding || !self.is_erased_at(view, tenant, event_id)? {
-                found.push((event_id, member));
+            }
+            if left == MAX_MEMBERS {
+                return Ok((found, true));
+            }
+            left += 1;
+            // One damaged record must not hide the others.
+            match decode(&value) {
+                Ok(member) => found.push((event_id, member)),
+                Err(error) => {
+                    tracing::error!(%event_id, %error, "an event of an episode cannot be read");
+                }
             }
         }
         Ok((found, false))

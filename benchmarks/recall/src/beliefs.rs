@@ -310,7 +310,9 @@ async fn count_unsupported(server: &Server, workspace: usize, known: &Known) -> 
                 (count("approvals"), count("rejections")) == (Some(tally.0), Some(tally.1));
             for (side, decision) in [("approved_by", "approve"), ("rejected_by", "reject")] {
                 let sources = belief.get(side).and_then(Value::as_array).ok_or("no sources")?;
-                if let Some(id) = sources.last().and_then(Value::as_str) {
+                let votes = if side == "approved_by" { tally.0 } else { tally.1 };
+                right &= sources.is_empty() == (votes == 0);
+                for id in sources.iter().filter_map(Value::as_str) {
                     right &= supports(server, workspace, id, topic, decision).await?;
                 }
             }
@@ -495,6 +497,7 @@ pub fn metrics(runs: &[Measurement], decided: &[Decided]) -> Value {
         "split_queries": decided.len(),
         "repeated_rejection_change_upper": repeated.upper,
         "wrongly_avoided_change_upper": avoided.upper,
+        // By construction: the server is started without a provider, and has no other model.
         "model_calls": 0,
     })
 }

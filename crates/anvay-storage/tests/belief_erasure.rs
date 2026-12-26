@@ -1,0 +1,239 @@
+//! V08a: votes and policies through erasures that crash, and past damaged records.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+mod support;
+
+use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use anvay_core::{CaptureRequest, Content, Decision};
+use anvay_storage::{Options, Store, StoreError};
+use rocksdb::IteratorMode;
+use serde_json::json;
+use support::erasures::{erase, purge, rewrite};
+use support::facts::scope;
+use support::reviews::{
+    agent, belief, person, promotion, rejection, review_request, send_review, tally, topic, with,
+};
+use support::{NOW, SCOPE, database, open, request};
+use uuid::Uuid;
+
+const VOTE: u8 = 33;
+const THREAD: u8 = 35;
+const PROMOTION: u8 = 38;
+const ERASURE: u8 = 25;
+
+/// Which of these words any file of the database has.
+fn left_in_files(dir: &Path, words: &[&[u8]]) -> Vec<String> {
+    let files = std::fs::read_dir(dir.join("db")).unwrap();
+    let files: Vec<_> = files.map(|file| std::fs::read(file.unwrap().path()).unwrap()).collect();
+    let is_left = |word: &&&[u8]| {
+        files.iter().any(|file| file.windows(word.len()).any(|part| part == **word))
+    };
+    words.iter().filter(is_left).map(|word| format!("{word:?}")).collect()
+}
+
+/// Damages all records of one kind whose key ends like this.
+fn damage(dir: &Path, family: &str, kind: u8, end: &[u8]) {
+    let database = database(dir);
+    let family = database.cf_handle(family).unwrap();
+    let entries = database.iterator_cf(family, IteratorMode::Start).map(Result::unwrap);
+    let keys: Vec<_> =
+        entries.map(|(key, _)| key).filter(|key| key[0] == kind && key.ends_with(end)).collect();
+    assert_ne!(keys, []);
+    for key in keys {
+        database.put_cf(family, key, b"\x01{").unwrap();
+    }
+}
+
+fn failing_after(commits: usize) -> Options {
+    let count = Arc::new(AtomicUsize::new(0));
+    let fault = move |_| {
+        if count.fetch_add(1, Ordering::Relaxed) >= commits {
+            return Err(StoreError::Inconsistent("the power is gone"));
+        }
+        Ok(())
+    };
+    Options { fault: Some(Box::new(fault)), ..Options::default() }
+}
+
+fn finish(store: &Store) -> Result<(), StoreError> {
+    for unfinished in store.unfinished_erasures()? {
+        while store.purge_step(unfinished.tenant, unfinished.id)? {}
+    }
+    let purged = store.unfinished_erasures()?;
+    if !purged.is_empty() {
+        assert!(rewrite(store)?);
+    }
+    store.complete_erasures(&purged, || NOW)
+}
+
+#[test]
+fn v08a_06_a_crash_at_any_write_of_an_erasure_leaves_no_name_in_a_file() {
+    crash_at_every_write(false);
+}
+
+#[test]
+fn v08a_14_a_crash_at_any_write_of_an_erasure_leaves_no_policy_or_link_in_a_file() {
+    crash_at_every_write(true);
+}
+
+fn crash_at_every_write(with_policy: bool) {
+    let secret = with(rejection(), json!({ "subject": "q4zk9 vendor", "reviewer": "user:x7wq2" }));
+    for commits in 0..100 {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(dir.path());
+        let caller = agent(&store);
+        let lena = person(&store, &caller);
+        // So few are purged in one step, and more could tell a later step what to rewrite.
+        let count = if with_policy { 70 } else { 3 };
+        let reviews: Vec<_> = (0..count).map(|_| send_review(&store, &caller, &secret)).collect();
+        let belief_id = topic(&secret).id(&scope(SCOPE));
+        let promote = || store.promote(&lena, &promotion(belief_id), || NOW).unwrap().event_id;
+        // Without one, nothing but the votes tells which files to rewrite.
+        let policy = if with_policy { promote() } else { Uuid::nil() };
+        // Opening it again writes what is in the log to other files.
+        drop(store);
+        let store = Store::open(dir.path(), failing_after(commits)).unwrap();
+        let sent = store.erase_events(&caller, &scope(SCOPE), &reviews, || NOW).is_ok();
+        let ended = sent && finish(&store).is_ok();
+        drop(store);
+        let store = open(dir.path());
+        if store.event(&caller, reviews[0], || NOW).unwrap().is_some() {
+            assert!(!sent);
+            assert_eq!(tally(&store, &caller, &secret), (0, 1));
+            continue;
+        }
+        assert_eq!(belief(&store, &caller, &secret), None);
+        finish(&store).unwrap();
+        assert!(store.event(&lena, policy, || NOW).unwrap().is_none());
+        // The keys of the promotion hold these IDs one after the other.
+        let link = [reviews[0].as_bytes().as_slice(), policy.as_bytes()].concat();
+        let words: [&[u8]; 3] = [b"q4zk9", b"x7wq2", &link];
+        assert_eq!(left_in_files(dir.path(), &words), Vec::<String>::new(), "{commits}");
+        if ended {
+            assert!(commits > 3);
+            return;
+        }
+    }
+    unreachable!("it never ended");
+}
+
+#[test]
+fn v08a_22_erased_reviews_and_events_take_no_place_of_those_that_are_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = agent(&store);
+    let labelled =
+        CaptureRequest { labels: vec!["run:1".into()], ..review_request(&rejection(), None) };
+    let send = || store.capture(&caller, &labelled, || NOW).unwrap().event_id;
+    let ids: Vec<Uuid> = (0..1_010).map(|_| send()).collect();
+    let episode = || store.episode(&caller, &scope(SCOPE), "run:1", 8, || NOW).unwrap();
+    assert!(episode().unwrap().more);
+    // The newest votes are read first, and the oldest events of an episode.
+    erase(&store, &caller, &ids[..5]);
+    erase(&store, &caller, &ids[10..]);
+    for _ in 0..2 {
+        let found = belief(&store, &caller, &rejection()).unwrap();
+        assert_eq!((found.votes.len(), found.more), (5, false));
+        let found = episode().unwrap();
+        assert_eq!((found.count, found.more, found.events[0].event_id), (5, false, ids[5]));
+        purge(&store);
+    }
+}
+
+#[test]
+fn v08a_21_damaged_records_do_not_keep_an_erasure_from_its_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = agent(&store);
+    let lena = person(&store, &caller);
+    let threaded = with(rejection(), json!({ "id": "r1" }));
+    let reviews = [&threaded, &threaded].map(|review| send_review(&store, &caller, review));
+    let belief_id = topic(&threaded).id(&scope(SCOPE));
+    let policy = store.promote(&lena, &promotion(belief_id), || NOW).unwrap().event_id;
+    drop(store);
+    damage(dir.path(), "beliefs", PROMOTION, policy.as_bytes());
+    damage(dir.path(), "beliefs", THREAD, reviews[1].as_bytes());
+    damage(dir.path(), "beliefs", VOTE, reviews[1].as_bytes());
+    let store = open(dir.path());
+    erase(&store, &caller, &reviews[..1]);
+    // Better no policy than one that nothing may support.
+    assert!(store.event(&lena, policy, || NOW).unwrap().is_none());
+    finish(&store).unwrap();
+    assert_eq!(store.unfinished_erasures().unwrap(), []);
+    let found = belief(&store, &caller, &threaded).unwrap();
+    assert_eq!((found.votes.len(), found.unreadable), (0, true));
+    erase(&store, &caller, &reviews[1..]);
+    // Not its names either, also before the purge.
+    assert_eq!(belief(&store, &caller, &threaded), None);
+    finish(&store).unwrap();
+    assert_eq!(belief(&store, &caller, &threaded), None);
+}
+
+#[test]
+fn v08a_21_a_damaged_erasure_keeps_what_it_hides_hidden_and_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = agent(&store);
+    send_review(&store, &caller, &rejection());
+    let later = json!({ "decision": "approve", "decided_at": "2026-01-09T00:00:00Z" });
+    let later = send_review(&store, &caller, &with(rejection(), later));
+    send_review(&store, &caller, &with(rejection(), json!({ "reviewer": "user:ben" })));
+    let id = *erase(&store, &caller, &[later]).erasures.first().unwrap();
+    drop(store);
+    damage(dir.path(), "erasures", ERASURE, id.as_bytes());
+    let store = open(dir.path());
+    // Asha's first decision does not come back.
+    assert_eq!(tally(&store, &caller, &rejection()), (0, 1));
+}
+
+/// Changes one byte next to this text in the file that has it.
+fn damage_block(dir: &Path, text: &[u8]) {
+    for entry in std::fs::read_dir(dir.join("db")).unwrap() {
+        let path = entry.unwrap().path();
+        let mut bytes = std::fs::read(&path).unwrap();
+        let place = bytes.windows(text.len()).position(|part| part == text);
+        if let Some(place) = place.filter(|_| path.extension().is_some_and(|end| end == "sst")) {
+            bytes[place] ^= 1;
+            std::fs::write(&path, bytes).unwrap();
+            return;
+        }
+    }
+    unreachable!("no file has the text");
+}
+
+#[test]
+fn v08a_20_after_an_upgrade_that_cannot_read_all_answers_say_so() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = agent(&store);
+    send_review(&store, &caller, &rejection());
+    // The first one fills the block of the review, so that the second has its own.
+    for word in ["first", "k5vq"] {
+        let text = format!("{word} {}", "z".repeat(20_000));
+        let filler = CaptureRequest {
+            content: Content::Text { text },
+            idempotency_key: None,
+            ..request(word)
+        };
+        store.capture(&caller, &filler, || NOW).unwrap();
+    }
+    send_review(&store, &caller, &with(rejection(), json!({ "reviewer": "user:ben" })));
+    assert!(!belief(&store, &caller, &rejection()).unwrap().unreadable);
+    drop(store);
+    let mut old = database(dir.path());
+    old.delete_cf(old.cf_handle("meta").unwrap(), b"votes_listed").unwrap();
+    old.drop_cf("beliefs").unwrap();
+    drop(old);
+    damage_block(dir.path(), b"k5vq");
+    let store = open(dir.path());
+    let found = belief(&store, &caller, &rejection()).unwrap();
+    assert_eq!((found.reviewers(Decision::Reject), found.unreadable), (1, true));
+    let hits = [(found.belief_id, store.newest_change(caller.tenant()).unwrap())];
+    let campaign = topic(&rejection()).campaign;
+    let recalled =
+        store.recall_beliefs(&caller, &scope(SCOPE), hits, &campaign, || NOW, |_| true).unwrap();
+    assert!(recalled.unreadable);
+}

@@ -85,7 +85,7 @@ async fn v08a_01_05_17_a_review_is_returned_as_a_belief_and_in_its_episode() {
     let expected = json!({
         "id": id, "subject": "company directories", "campaign": { "country": "us" },
         "text": "company directories: rejected, 0 for and 1 against (country: us)",
-        "decision": "reject", "approvals": 0, "rejections": 1, "score": 2.0 / 3.0,
+        "decision": "reject", "approvals": 0, "rejections": 1, "more_reviews": false, "score": 2.0 / 3.0,
         "approved_by": [], "rejected_by": [copy["event_id"], first["event_id"]],
     });
     assert_eq!(*one, expected);

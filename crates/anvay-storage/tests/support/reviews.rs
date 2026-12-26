@@ -2,7 +2,8 @@
 #![allow(dead_code)] // Each test file uses its own part of these helpers.
 
 use anvay_core::{
-    Action, CaptureRequest, Cardinality, Claim, Content, Decision, Principal, ScopePath, Topic,
+    Action, CaptureRequest, Cardinality, Claim, Content, Decision, Principal, ScopePath, Timestamp,
+    Topic,
 };
 use anvay_storage::{Belief, Identity, Promotion, Store};
 use serde_json::{Value, json};
@@ -50,7 +51,13 @@ pub fn with(mut review: Value, changes: Value) -> Value {
 
 pub fn review_request(review: &Value, key: Option<&str>) -> CaptureRequest {
     let content = Content::Json { data: json!({ "review": review }) };
-    CaptureRequest { content, idempotency_key: key.map(str::to_owned), ..request("") }
+    CaptureRequest {
+        content,
+        // After all that the tests decide.
+        observed_at: Timestamp::parse_rfc3339("2026-06-01T00:00:00Z").unwrap(),
+        idempotency_key: key.map(str::to_owned),
+        ..request("")
+    }
 }
 
 pub fn send_review(store: &Store, caller: &Identity, review: &Value) -> Uuid {

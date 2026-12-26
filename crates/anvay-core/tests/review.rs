@@ -52,6 +52,8 @@ fn v08a_10_only_a_well_formed_review_of_a_known_reviewer_counts() {
     assert_eq!(changed("reviewer", Value::Null), Err("reviewer"), "nobody knows whose it is");
     assert_eq!(changed("id", json!("")), Err("id"));
     assert_eq!(changed("decided_at", json!("yesterday")), Err("decided_at"));
+    let later = json!("1970-01-01T00:00:00.000008Z");
+    assert_eq!(changed("decided_at", later), Err("decided_at"), "after it was observed");
     assert_eq!(changed("reason", json!("x".repeat(8193))), Err("reason"));
 
     let own = json!({ "subject": "directories", "decision": "approve" });

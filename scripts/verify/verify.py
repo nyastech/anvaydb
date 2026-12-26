@@ -710,6 +710,8 @@ def check_beliefs(workload: dict, runs: list, decided: list, frozen: str, shares
         "unsupported_claims": sum(run["unsupported_claims"] for run in runs),
         "unsupported_policies": sum(run["unsupported_policies"] for run in runs),
         "split_queries": len(decided),
+        # Not measured: the benchmark configures no model.
+        "model_calls": 0,
         "repeated_rejection_change_upper": ratio_change(
             [(group, *((proposed, rejected) for proposed in pair)) for group, rejected, pair in pairs]
         ),

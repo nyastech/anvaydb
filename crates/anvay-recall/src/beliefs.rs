@@ -1,22 +1,32 @@
 //! Beliefs of one scope that match a query and apply to its campaign.
 
-use anvay_core::{Decision, ScopePath, Timestamp, score};
+use anvay_core::{Decision, ScopePath, Timestamp, Topic, score};
 use anvay_index::Unavailable;
 use anvay_storage::{Belief, Identity};
+use uuid::Uuid;
 
 use crate::{Question, Recall, RecallError, SPARE};
 
 /// Candidates that are read if too few of the first apply to the campaign.
 const MOST_CANDIDATES: usize = 1_000;
 
+/// Events that a belief names for each side.
+const MAX_SOURCES: usize = 16;
+
 /// What reviewers think of one thing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FoundBelief {
-    pub belief: Belief,
+    pub belief_id: Uuid,
+    pub topic: Topic,
     /// Nothing if as many are for it as against it.
     pub decision: Option<Decision>,
     pub approvals: u32,
     pub rejections: u32,
+    /// There are older reviews that were not counted.
+    pub more_reviews: bool,
+    /// The newest events behind the votes on each side.
+    pub approved_by: Vec<Uuid>,
+    pub rejected_by: Vec<Uuid>,
     /// All of it in one line.
     pub text: String,
 }
@@ -32,6 +42,7 @@ pub struct Beliefs {
 }
 
 impl FoundBelief {
+    /// Leaves the votes behind, of which there can be many.
     fn new(belief: Belief) -> Self {
         let approvals = belief.reviewers(Decision::Approve);
         let rejections = belief.reviewers(Decision::Reject);
@@ -46,7 +57,20 @@ impl FoundBelief {
         let end = if names.is_empty() { String::new() } else { format!(" ({})", names.join(", ")) };
         let subject = &belief.topic.subject;
         let text = format!("{subject}: {says}, {approvals} for and {rejections} against{end}");
-        Self { belief, decision, approvals, rejections, text }
+        let newest = |decision| belief.sources(decision).take(MAX_SOURCES).collect();
+        let (approved_by, rejected_by) = (newest(Decision::Approve), newest(Decision::Reject));
+        let Belief { belief_id, topic, more: more_reviews, .. } = belief;
+        Self {
+            belief_id,
+            topic,
+            decision,
+            approvals,
+            rejections,
+            more_reviews,
+            approved_by,
+            rejected_by,
+            text,
+        }
     }
 
     /// Only orders beliefs. It is not a probability.

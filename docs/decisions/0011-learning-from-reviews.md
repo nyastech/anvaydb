@@ -12,7 +12,7 @@ A review is an event of modality `feedback` whose JSON content has a `review`:
 | `campaign` | Up to 8 names with values, such as `country: US`. Without any, it holds everywhere in the scope |
 | `reviewer` | Who judged. Needed unless a `user:` captured the event |
 | `id` | Optional. A later review of the same reviewer with this ID replaces it |
-| `decided_at` | Optional. When it was judged, or else when it was observed |
+| `decided_at` | Optional. When it was judged, or else when it was observed. It cannot be later than that |
 | `reason` | Optional. The reviewer's own words, which are never changed |
 
 - A review is read by fixed rules, without a model. One that does not follow this form
@@ -86,6 +86,7 @@ approves it.
   caller may not know the scope it was in. Its files are rewritten like those of any other.
 
 ## Stores of an earlier version
-Reviews captured before are read once, at the first start. Votes and
+Reviews captured before are read once, at the first start. If some of them cannot be read,
+answers about beliefs say so, and each later start tries again. Votes and
 promotions are in a new column family, `beliefs`. Opening a store with this version adds
 it, and older servers can no longer open the store. They would not erase what is in it.

@@ -244,7 +244,9 @@ impl Store {
                 let under = |kind| Key::tenant(kind, tenant).text(scope.as_str());
                 let kinds = [Kind::Vote, Kind::Thread, Kind::Member];
                 ranges.extend(kinds.map(|kind| Range::all(BELIEFS, under(kind))));
-                ranges.push(Range::all(BELIEFS, Key::tenant(Kind::Belief, tenant)));
+                let of_tenant = [Kind::Belief, Kind::EventVote, Kind::Promotion, Kind::PromotedBy];
+                let all = |kind| Range::all(BELIEFS, Key::tenant(kind, tenant));
+                ranges.extend(of_tenant.map(all));
             }
         }
         Ok(ranges)

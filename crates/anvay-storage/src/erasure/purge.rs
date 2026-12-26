@@ -63,6 +63,7 @@ impl Store {
             self.purge_votes_of(tenant, &erasure.scope, erasure.first_change, ids())?;
         let labels = hidden.iter().flat_map(|hidden| &hidden.labels);
         erasure.had_votes |= labels.map(String::as_str).any(is_episode);
+        erasure.had_votes |= self.had_support(tenant, ids())?;
         let last = purged_to + hidden.len() as u64;
         self.purge_records(tenant, id, erasure, &hidden, last)
     }
@@ -107,6 +108,8 @@ impl Store {
             self.forget_dependents(&mut batch, tenant, scope, *event_id)?;
             self.delete_member(&mut batch, tenant, scope, labels, *event_id)?;
             self.forget_support(&mut batch, tenant, *event_id)?;
+            // Only here, so that a repeated step still learns that there was a vote.
+            self.forget_place(&mut batch, tenant, *event_id)?;
         }
         let more = purged_to < erasure.last_change;
         if more {
