@@ -102,23 +102,25 @@ struct Newest<T> {
     entries: Vec<(Uuid, T, Option<u64>)>,
     more: bool,
     unreadable: bool,
+    /// Whether one that cannot be read is not erased.
+    damaged_left: bool,
 }
 
-/// Of the reviews that are left, only the latest of each decision matters.
-fn add_rival(rivals: &mut Vec<Rival>, rival: Rival) {
-    let same = |old: &&mut Rival| {
-        let (old, new) = (&old.post, &rival.post);
-        (old.belief_id, old.decision) == (new.belief_id, new.decision)
-    };
-    let mut left = rivals.iter_mut().filter(|old| old.erased.is_none() && rival.erased.is_none());
-    match left.find(same) {
-        Some(old) if old.post.when < rival.post.when => *old = rival,
-        Some(_) => {}
-        None => rivals.push(rival),
+/// By belief, whether it is a rejection, and the erasure.
+type Rivals = BTreeMap<(Uuid, bool, Option<u64>), Rival>;
+
+/// Of those that would replace the same reviews, only the latest matters. There can be
+/// very many, so they are not searched.
+fn add_rival(rivals: &mut Rivals, rival: Rival) {
+    let Post { belief_id, decision, when } = rival.post;
+    let key = (belief_id, decision == Decision::Reject, rival.erased);
+    let latest = rivals.entry(key).or_insert(rival);
+    if latest.post.when < when {
+        *latest = rival;
     }
 }
 
-type Threads = BTreeMap<Uuid, Vec<Rival>>;
+type Threads = BTreeMap<Uuid, Rivals>;
 
 /// What one answer looks at.
 struct Look<'a> {
@@ -135,7 +137,8 @@ impl Store {
         let last = prefix.clone().fixed(Uuid::max().as_bytes()).into_bytes();
         let prefix = prefix.into_bytes();
         let start = IteratorMode::From(&last, Direction::Reverse);
-        let mut newest = Newest { entries: Vec::new(), more: false, unreadable: false };
+        let mut newest =
+            Newest { entries: Vec::new(), more: false, unreadable: false, damaged_left: false };
         let mut left = 0;
         for (count, entry) in look.view.iterator_cf(self.family(BELIEFS)?, start).enumerate() {
             let (key, value) = entry?;
@@ -152,9 +155,11 @@ impl Store {
             // One damaged review must not hide the others.
             if let Ok(entry) = decode(&value) {
                 newest.entries.push((event_id, entry, erased));
-            } else if erased.is_none() {
+            } else {
+                // An erased one may have replaced others, which the purge finds out.
                 tracing::error!(%event_id, "a vote cannot be read, so it does not count");
                 newest.unreadable = true;
+                newest.damaged_left |= erased.is_none();
             }
         }
         Ok(newest)
@@ -203,7 +208,7 @@ impl Store {
         *reads += found.entries.len();
         let (threads, unread, damaged) = self.threads(&look, space, &found.entries, reads)?;
         let (more, unreadable) = (found.more || unread, found.unreadable || damaged);
-        let mut own: BTreeMap<Principal, Vec<Rival>> = BTreeMap::new();
+        let mut own: BTreeMap<Principal, Rivals> = BTreeMap::new();
         let mut left = Vec::with_capacity(found.entries.len());
         for (event_id, cast, erased) in found.entries {
             let rival = Rival { post: cast.post(belief_id), erased };
@@ -212,13 +217,14 @@ impl Store {
                 left.push((event_id, cast));
             }
         }
-        if left.is_empty() && !found.unreadable {
+        if left.is_empty() && !found.damaged_left {
             return Ok(None);
         }
         let vote = |(event_id, cast): (Uuid, Cast)| {
             let post = cast.post(belief_id);
             let others = cast.thread.and_then(|thread| threads.get(&thread));
-            let mut rivals = own.get(&cast.reviewer).into_iter().chain(others).flatten();
+            let mut rivals =
+                own.get(&cast.reviewer).into_iter().chain(others).flat_map(BTreeMap::values);
             // Without its thread, it is not known whether something replaced it.
             let known = cast.thread.is_none_or(|thread| threads.contains_key(&thread));
             let counts = known && !cast.replaced && !rivals.any(|rival| rival.replaces(&post));

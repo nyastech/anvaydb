@@ -22,34 +22,70 @@ const BYTES_PER_WRITE: usize = 8 * 1024 * 1024;
 /// An event with its tenant, and its review if that still has to be counted.
 type Earlier = (Uuid, Event, Option<Review>);
 
+/// The key of the same event under another kind.
+fn with_kind(kind: Kind, key: &[u8]) -> Vec<u8> {
+    [&[kind as u8], key.get(1..).unwrap_or_default()].concat()
+}
+
+fn tenant_of(key: &[u8]) -> Result<Uuid, StoreError> {
+    let tenant = key.get(1..).and_then(<[u8]>::first_chunk).ok_or(StoreError::Corrupt)?;
+    Ok(Uuid::from_bytes(*tenant))
+}
+
 impl Store {
     /// False if the scope may have reviews of an earlier version that could not be read.
     pub(crate) fn are_votes_listed(
         &self, tenant: Uuid, scope: &ScopePath,
     ) -> Result<bool, StoreError> {
         let unlisted = Space { tenant, scope }.under(Kind::UnlistedVotes).into_bytes();
-        let beliefs = self.family(BELIEFS)?;
-        Ok(self.are_all_listed()? && self.db.get_pinned_cf(beliefs, unlisted)?.is_none())
+        let start = IteratorMode::From(&unlisted, Direction::Forward);
+        let next = self.db.iterator_cf(self.family(BELIEFS)?, start).next().transpose()?;
+        Ok(self.are_all_listed()? && next.is_none_or(|(key, _)| !key.starts_with(&unlisted)))
     }
 
     fn are_all_listed(&self) -> Result<bool, StoreError> {
         Ok(self.get::<bool>(META, VOTES_LISTED)?.is_some())
     }
 
-    /// Notes the scope of an event that cannot be read, by the event's key.
-    fn note_unlisted(&self, event: &[u8]) -> Result<(), StoreError> {
-        tracing::error!("an earlier event cannot be read, and may be a review");
-        // The key has the kind, the tenant and the scope, and ends in the sequence.
-        let scope = event.get(1..event.len().saturating_sub(8)).ok_or(StoreError::Corrupt)?;
-        let key = [&[Kind::UnlistedVotes as u8], scope].concat();
-        self.note(BELIEFS, &key)
+    /// Looks again at the events that could not be read. They may have been restored.
+    fn list_unlisted(&self) -> Result<(), StoreError> {
+        let prefix = Key::global(Kind::UnlistedVotes).into_bytes();
+        let start = IteratorMode::From(&prefix, Direction::Forward);
+        for entry in self.db.iterator_cf(self.family(BELIEFS)?, start) {
+            let (key, _) = entry?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            match self.get::<Event>(EVENTS, &with_kind(Kind::Event, &key)) {
+                Err(error) if error.is_damage() => {
+                    tracing::error!(%error, "an earlier event cannot be read, and may be a review");
+                    continue;
+                }
+                event => {
+                    if let Some(event) = event? {
+                        let tenant = tenant_of(&key)?;
+                        let review = self.uncounted(tenant, &event)?;
+                        self.count_reviews(&[(tenant, event, review)])?;
+                    }
+                }
+            }
+            let _guard = self.begin()?;
+            let mut batch = WriteBatch::default();
+            self.delete(&mut batch, BELIEFS, &key)?;
+            self.commit(batch)?;
+        }
+        Ok(())
     }
 
     /// If it is interrupted, the next start repeats it, which changes no vote.
     pub(crate) fn list_votes(&self) -> Result<(), StoreError> {
-        if self.are_all_listed()? {
-            return Ok(());
+        if !self.are_all_listed()? {
+            self.list_all()?;
         }
+        self.list_unlisted()
+    }
+
+    fn list_all(&self) -> Result<(), StoreError> {
         let prefix = Key::global(Kind::Event).into_bytes();
         let mode = IteratorMode::From(&prefix, Direction::Forward);
         let (mut found, mut bytes) = (Vec::new(), 0);
@@ -67,15 +103,12 @@ impl Store {
             if !key.starts_with(&prefix) {
                 break;
             }
-            let Some((tenant, _)) = key.get(1..).and_then(<[u8]>::split_first_chunk) else {
-                return Err(StoreError::Corrupt);
-            };
             let Ok(event) = decode::<Event>(&value) else {
-                // Trying again would not help.
-                self.note_unlisted(&key)?;
+                // Its scope says so, and each start looks at it again.
+                self.note(BELIEFS, &with_kind(Kind::UnlistedVotes, &key))?;
                 continue;
             };
-            let tenant = Uuid::from_bytes(*tenant);
+            let tenant = tenant_of(&key)?;
             let review = self.uncounted(tenant, &event)?;
             if review.is_some() || event.request.labels.iter().any(|label| is_episode(label)) {
                 bytes += value.len();

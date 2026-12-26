@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anvay_core::{Principal, ScopePath};
+use anvay_core::{Principal, Review, ScopePath};
 use rocksdb::{Direction, IteratorMode, WriteBatch};
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
@@ -10,26 +10,52 @@ use uuid::Uuid;
 use super::{Cast, Placed, Post, Rival, Space, head_key, placed_key};
 use crate::changes::sequence_key;
 use crate::keys::{BELIEFS, Key};
-use crate::records::decode;
+use crate::records::{Event, EventLocation, decode};
 use crate::{Store, StoreError};
 
+/// What is known of the vote of an erased event.
+struct Gone {
+    thread: Option<Uuid>,
+    /// Nothing if an earlier try has purged it.
+    cast: Option<Cast>,
+}
+
+type AllGone = BTreeMap<Uuid, Gone>;
+
 impl Store {
-    /// Purges the votes of these events, which an erasure with this first change covers.
+    /// Purges the votes of these events, given with their numbers, which an erasure with this first change covers.
     /// Returns whether there were any, also when it is repeated after a failure.
     pub(crate) fn purge_votes_of(
-        &self, tenant: Uuid, scope: &ScopePath, change: u64, event_ids: impl Iterator<Item = Uuid>,
+        &self, tenant: Uuid, scope: &ScopePath, change: u64,
+        events: impl Iterator<Item = (Uuid, u64)>,
     ) -> Result<bool, StoreError> {
-        let mut beliefs: BTreeMap<Uuid, BTreeMap<Uuid, Option<Uuid>>> = BTreeMap::new();
-        for event_id in event_ids {
+        let mut beliefs: BTreeMap<Uuid, AllGone> = BTreeMap::new();
+        for (event_id, sequence) in events {
             let placed: Option<Placed> = self.get(BELIEFS, &placed_key(tenant, event_id))?;
             if let Some(Placed { belief_id, thread }) = placed {
-                beliefs.entry(belief_id).or_default().insert(event_id, thread);
+                let key = Space { tenant, scope }.vote(belief_id, event_id);
+                let cast = match self.get(BELIEFS, &key) {
+                    Err(error) if error.is_damage() => self.cast_again(tenant, scope, sequence)?,
+                    cast => cast?,
+                };
+                beliefs.entry(belief_id).or_default().insert(event_id, Gone { thread, cast });
             }
         }
         for (belief_id, erased) in &beliefs {
             self.purge_belief(Space { tenant, scope }, *belief_id, change, erased)?;
         }
         Ok(!beliefs.is_empty())
+    }
+
+    /// The vote as its event tells it. Without it, a decision that it had replaced would
+    /// count again.
+    fn cast_again(
+        &self, tenant: Uuid, scope: &ScopePath, sequence: u64,
+    ) -> Result<Option<Cast>, StoreError> {
+        let location = EventLocation { scope: scope.clone(), sequence };
+        let Some(event) = self.event_at::<Event>(tenant, &location)? else { return Ok(None) };
+        let review = Review::read(&event.request, &event.actor).unwrap_or_default();
+        Ok(review.map(|review| Cast::new(&event, &review)))
     }
 
     /// Drops where the vote of an event was, once it is purged.
@@ -58,7 +84,7 @@ impl Store {
 
     /// Whether a belief has a review that is not one of these, readable or not.
     fn has_others(
-        &self, space: Space<'_>, belief_id: Uuid, erased: &BTreeMap<Uuid, Option<Uuid>>,
+        &self, space: Space<'_>, belief_id: Uuid, erased: &AllGone,
     ) -> Result<bool, StoreError> {
         let prefix = space.votes(belief_id).into_bytes();
         let start = IteratorMode::From(&prefix, Direction::Forward);
@@ -76,16 +102,20 @@ impl Store {
     /// The reviews that one of the erased ones had replaced, by belief. An erased decision
     /// does not bring back an earlier one.
     fn replaced(
-        &self, space: Space<'_>, belief_id: Uuid, change: u64,
-        erased: &BTreeMap<Uuid, Option<Uuid>>,
+        &self, space: Space<'_>, belief_id: Uuid, change: u64, erased: &AllGone,
     ) -> Result<BTreeSet<(Uuid, Uuid)>, StoreError> {
         let is_gone = |event_id: &Uuid| erased.contains_key(event_id);
-        let rival = |post| Rival { post, erased: Some(change) };
         let mut replaced = BTreeSet::new();
         let casts: Vec<(Uuid, Cast)> = self.readable(space.votes(belief_id))?;
         let mut rivals: BTreeMap<&Principal, Vec<Rival>> = BTreeMap::new();
-        for (_, cast) in casts.iter().filter(|(event_id, _)| is_gone(event_id)) {
-            rivals.entry(&cast.reviewer).or_default().push(rival(cast.post(belief_id)));
+        // The posts tell nothing that these do not, and may be damaged.
+        let mut in_threads: BTreeMap<Uuid, Vec<Rival>> = BTreeMap::new();
+        for cast in erased.values().filter_map(|gone| gone.cast.as_ref()) {
+            let rival = Rival { post: cast.post(belief_id), erased: Some(change) };
+            rivals.entry(&cast.reviewer).or_default().push(rival);
+            if let Some(thread) = cast.thread {
+                in_threads.entry(thread).or_default().push(rival);
+            }
         }
         for (event_id, cast) in casts.iter().filter(|(event_id, _)| !is_gone(event_id)) {
             let post = cast.post(belief_id);
@@ -94,11 +124,8 @@ impl Store {
                 replaced.insert((belief_id, *event_id));
             }
         }
-        let threads: BTreeSet<_> = erased.values().flatten().collect();
-        for thread in threads {
-            let posts: Vec<(Uuid, Post)> = self.readable(space.posts(*thread))?;
-            let gone: Vec<_> =
-                posts.iter().filter(|(id, _)| is_gone(id)).map(|(_, post)| rival(*post)).collect();
+        for (thread, gone) in in_threads {
+            let posts: Vec<(Uuid, Post)> = self.readable(space.posts(thread))?;
             let left = posts.iter().filter(|(event_id, _)| !is_gone(event_id));
             let hit = left.filter(|(_, post)| gone.iter().any(|gone| gone.replaces(post)));
             replaced.extend(hit.map(|(event_id, post)| (post.belief_id, *event_id)));
@@ -106,10 +133,8 @@ impl Store {
         Ok(replaced)
     }
 
-    /// `erased` has the events with the threads that they are in.
     fn purge_belief(
-        &self, space: Space<'_>, belief_id: Uuid, change: u64,
-        erased: &BTreeMap<Uuid, Option<Uuid>>,
+        &self, space: Space<'_>, belief_id: Uuid, change: u64, erased: &AllGone,
     ) -> Result<(), StoreError> {
         // Without the lock, since a belief can have very many reviews. Those that arrive
         // meanwhile are newer than the erasure, so it had not replaced them.
@@ -128,7 +153,7 @@ impl Store {
                 }
             }
         }
-        for (event_id, thread) in erased {
+        for (event_id, Gone { thread, .. }) in erased {
             self.delete(&mut batch, BELIEFS, &space.vote(belief_id, *event_id))?;
             if let Some(thread) = thread {
                 self.delete(&mut batch, BELIEFS, &space.post(*thread, *event_id))?;

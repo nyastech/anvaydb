@@ -91,7 +91,7 @@ pub enum Kind {
     PromotedBy = 39,
     /// An event of a run or conversation.
     Member = 40,
-    /// A scope with an event of an earlier version that cannot be read.
+    /// An event of an earlier version that cannot be read, by its scope and number.
     UnlistedVotes = 41,
 }
 

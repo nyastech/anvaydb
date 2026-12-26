@@ -65,6 +65,17 @@ impl Rival {
 }
 
 impl Cast {
+    fn new(event: &Event, review: &Review) -> Self {
+        Self {
+            decision: review.decision,
+            reviewer: review.reviewer.clone(),
+            captured_by: event.actor.clone(),
+            thread: thread_of(review),
+            when: When { decided_at: review.decided_at, sequence: event.sequence },
+            replaced: false,
+        }
+    }
+
     const fn post(&self, belief_id: Uuid) -> Post {
         Post { belief_id, decision: self.decision, when: self.when }
     }
@@ -154,19 +165,12 @@ impl Store {
         &self, batch: &mut WriteBatch, tenant: Uuid, event: &Event, review: &Review,
         added: Option<u64>,
     ) -> Result<(), StoreError> {
-        let Event { event_id, sequence, .. } = *event;
+        let event_id = event.event_id;
         let scope = &event.request.scope;
         let space = Space { tenant, scope };
         let belief_id = review.topic.id(scope);
-        let thread = thread_of(review);
-        let cast = Cast {
-            decision: review.decision,
-            reviewer: review.reviewer.clone(),
-            captured_by: event.actor.clone(),
-            thread,
-            when: When { decided_at: review.decided_at, sequence },
-            replaced: false,
-        };
+        let cast = Cast::new(event, review);
+        let thread = cast.thread;
         self.put(batch, BELIEFS, &space.vote(belief_id, event_id), &cast)?;
         self.put(batch, BELIEFS, &placed_key(tenant, event_id), &Placed { belief_id, thread })?;
         if let Some(thread) = thread {

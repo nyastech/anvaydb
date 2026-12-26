@@ -34,17 +34,19 @@ fn left_in_files(dir: &Path, words: &[&[u8]]) -> Vec<String> {
     words.iter().filter(is_left).map(|word| format!("{word:?}")).collect()
 }
 
-/// Damages all records of one kind whose key ends like this.
-fn damage(dir: &Path, family: &str, kind: u8, end: &[u8]) {
+type Entry = (Box<[u8]>, Box<[u8]>);
+
+/// Damages all records of one kind whose key ends like this. Returns what they were.
+fn damage(dir: &Path, family: &str, kind: u8, end: &[u8]) -> Vec<Entry> {
     let database = database(dir);
     let family = database.cf_handle(family).unwrap();
     let entries = database.iterator_cf(family, IteratorMode::Start).map(Result::unwrap);
-    let keys: Vec<_> =
-        entries.map(|(key, _)| key).filter(|key| key[0] == kind && key.ends_with(end)).collect();
-    assert_ne!(keys, []);
-    for key in keys {
+    let found: Vec<_> = entries.filter(|(key, _)| key[0] == kind && key.ends_with(end)).collect();
+    assert_ne!(found, []);
+    for (key, _) in &found {
         database.put_cf(family, key, b"\x01{").unwrap();
     }
+    found
 }
 
 fn failing_after(commits: usize) -> Options {
@@ -255,7 +257,7 @@ fn v08a_20_a_damaged_old_event_is_told_only_in_its_own_scope() {
     send_review(&store, &caller, &ben);
     let last = store.newest_change(caller.tenant()).unwrap();
     drop(store);
-    damage(dir.path(), "events", EVENT, &last.to_be_bytes());
+    let intact = damage(dir.path(), "events", EVENT, &last.to_be_bytes());
     let mut old = database(dir.path());
     old.delete_cf(old.cf_handle("meta").unwrap(), b"votes_listed").unwrap();
     old.drop_cf("beliefs").unwrap();
@@ -269,5 +271,46 @@ fn v08a_20_a_damaged_old_event_is_told_only_in_its_own_scope() {
         let (here, there) = (found(SCOPE), found(&other));
         assert_eq!((here.reviewers(Decision::Reject), here.unreadable), (1, true));
         assert_eq!((there.reviewers(Decision::Reject), there.unreadable), (1, false));
+    }
+    // Once the event is restored, its review counts and nothing is missing.
+    let database = database(dir.path());
+    for (key, value) in intact {
+        database.put_cf(database.cf_handle("events").unwrap(), key, value).unwrap();
+    }
+    drop(database);
+    for _ in 0..2 {
+        let found = belief(&open(dir.path()), &caller, &rejection()).unwrap();
+        assert_eq!((found.reviewers(Decision::Reject), found.unreadable), (2, false));
+    }
+}
+
+#[test]
+fn v08a_07_21_a_damaged_replacement_still_keeps_out_what_it_had_replaced() {
+    // It is the vote itself that is damaged, or its place in the thread, or both.
+    for kinds in [&[VOTE][..], &[THREAD], &[VOTE, THREAD]] {
+        for moved in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let store = open(dir.path());
+            let caller = agent(&store);
+            let first = with(rejection(), json!({ "id": "r1" }));
+            send_review(&store, &caller, &first);
+            let later = if moved {
+                json!({ "campaign": { "number": "one" }, "decided_at": "2026-01-09T00:00:00Z" })
+            } else {
+                json!({ "decision": "approve", "decided_at": "2026-01-09T00:00:00Z" })
+            };
+            let later = send_review(&store, &caller, &with(first.clone(), later));
+            drop(store);
+            for kind in kinds {
+                damage(dir.path(), "beliefs", *kind, later.as_bytes());
+            }
+            let store = open(dir.path());
+            erase(&store, &caller, &[later]);
+            let hidden = belief(&store, &caller, &first).unwrap();
+            assert!(hidden.unreadable || hidden.reviewers(Decision::Reject) == 0);
+            finish(&store).unwrap();
+            let found = belief(&store, &caller, &first).unwrap();
+            assert_eq!((found.reviewers(Decision::Reject), found.unreadable), (0, false));
+        }
     }
 }

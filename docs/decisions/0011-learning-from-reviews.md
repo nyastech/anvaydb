@@ -91,6 +91,6 @@ approves it.
 
 ## Stores of an earlier version
 Reviews captured before are read once, at the first start. If some of them cannot be read,
-answers about beliefs say so, and each later start tries again. Votes and
+answers about beliefs in their scope say so, and each later start tries again. Votes and
 promotions are in a new column family, `beliefs`. Opening a store with this version adds
 it, and older servers can no longer open the store. They would not erase what is in it.

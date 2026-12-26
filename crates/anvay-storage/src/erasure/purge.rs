@@ -59,8 +59,9 @@ impl Store {
         }
         let ids = || hidden.iter().map(|hidden| hidden.event_id);
         erasure.had_facts |= self.purge_claims_of(tenant, &erasure.scope, ids())?;
+        let events = hidden.iter().map(|hidden| (hidden.event_id, hidden.sequence));
         erasure.had_votes |=
-            self.purge_votes_of(tenant, &erasure.scope, erasure.first_change, ids())?;
+            self.purge_votes_of(tenant, &erasure.scope, erasure.first_change, events)?;
         let labels = hidden.iter().flat_map(|hidden| &hidden.labels);
         erasure.had_votes |= labels.map(String::as_str).any(is_episode);
         erasure.had_votes |= self.had_support(tenant, ids())?;
