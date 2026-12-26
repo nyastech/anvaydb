@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use std::{io, thread};
 
 use anvay_index::{IndexError, TextIndex};
-use anvay_storage::{ErasureState, Store, StoreError, Unfinished};
+use anvay_storage::{ErasureState, Replaced, Store, StoreError, Unfinished};
 use anvay_worker::now;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
@@ -21,6 +21,8 @@ const LONGEST: Duration = Duration::from_secs(60);
 const LONGEST_PAUSE: Duration = Duration::from_millis(500);
 /// After rewriting files, the disk rests for this many times as long.
 const REST: u32 = 9;
+/// Between looks at whether replaced files are deleted.
+const UNTIL_DELETED: Duration = Duration::from_secs(5);
 /// Rewriting a file can take longer. It is then abandoned, as in a crash.
 const GRACE: Duration = Duration::from_secs(5);
 
@@ -56,22 +58,30 @@ struct Work {
     /// When files may be rewritten again.
     next_rewrite: Instant,
     rewrite_failed: Option<Later>,
+    /// What completes once the files from before are deleted, and when to look again.
+    rewritten: Option<(Vec<Unfinished>, Replaced, Instant)>,
 }
 
 impl Work {
     fn new(store: Arc<Store>, index: Arc<TextIndex>, stopping: Arc<AtomicBool>) -> Self {
         let (failed, damaged) = (HashMap::new(), HashSet::new());
         let next_rewrite = Instant::now();
-        Self { store, index, stopping, failed, damaged, next_rewrite, rewrite_failed: None }
+        let (rewrite_failed, rewritten) = (None, None);
+        Self { store, index, stopping, failed, damaged, next_rewrite, rewrite_failed, rewritten }
     }
 
-    /// Purges every erasure as far as possible, and rewrites files if it is time to.
-    fn round(&mut self) -> Result<(), StoreError> {
+    fn log_damaged(&mut self) -> Result<(), StoreError> {
         for id in self.store.damaged_erasures()? {
             if self.damaged.insert(id) {
                 tracing::error!(%id, "an erasure cannot be read, so it cannot complete");
             }
         }
+        Ok(())
+    }
+
+    /// Purges every erasure as far as possible, and rewrites files if it is time to.
+    fn round(&mut self) -> Result<(), StoreError> {
+        self.log_damaged()?;
         let unfinished = self.store.unfinished_erasures()?;
         self.failed.retain(|id, _| unfinished.iter().any(|unfinished| unfinished.id == *id));
         for Unfinished { tenant, id, .. } in unfinished {
@@ -86,7 +96,11 @@ impl Work {
                 }
             }
         }
-        if Instant::now() < self.next_rewrite || self.stopping.load(Ordering::Relaxed) {
+        self.complete()?;
+        if self.rewritten.is_some()
+            || Instant::now() < self.next_rewrite
+            || self.stopping.load(Ordering::Relaxed)
+        {
             return Ok(());
         }
         let start = Instant::now();
@@ -94,6 +108,7 @@ impl Work {
             Ok(()) => {
                 self.rewrite_failed = None;
                 self.next_rewrite = Instant::now() + start.elapsed() * REST;
+                self.complete()?;
             }
             Err(error) => {
                 tracing::error!(%error, "erased data could not be removed from files");
@@ -118,8 +133,23 @@ impl Work {
         Ok(())
     }
 
+    /// Completes what was rewritten once the files from before are gone. Meanwhile, other
+    /// erasures are purged.
+    fn complete(&mut self) -> Result<(), StoreError> {
+        let Some((erasures, replaced, next)) = &mut self.rewritten else { return Ok(()) };
+        if Instant::now() < *next {
+            return Ok(());
+        }
+        *next = Instant::now() + UNTIL_DELETED;
+        if self.store.replaced_files_gone(replaced)? {
+            self.store.complete_erasures(erasures, now)?;
+            self.rewritten = None;
+        }
+        Ok(())
+    }
+
     /// Rewrites the files for all that is purged, once the text index has followed.
-    fn rewrite(&self) -> Result<(), IndexError> {
+    fn rewrite(&mut self) -> Result<(), IndexError> {
         let mut ready = self.store.unfinished_erasures()?;
         ready.retain(|Unfinished { tenant, erasure, .. }| {
             matches!(erasure.state, ErasureState::Purged { last_change }
@@ -131,10 +161,11 @@ impl Work {
         let start = Instant::now();
         let index = self.index.rewrite()?;
         let index_ms = start.elapsed().as_millis();
-        if index && self.store.rewrite_files(&ready)? {
-            self.store.complete_erasures(&ready, now)?;
+        let erasures = ready.len();
+        if index && let Some(replaced) = self.store.rewrite_files(&ready)? {
+            self.rewritten = Some((ready, replaced, Instant::now()));
         }
-        let (erasures, all_ms) = (ready.len(), start.elapsed().as_millis());
+        let all_ms = start.elapsed().as_millis();
         tracing::info!(erasures, index_ms, all_ms, "rewrote files with erased data");
         Ok(())
     }

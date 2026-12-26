@@ -62,8 +62,8 @@ names the erasures that already cover its events.
   the name of a fact is part of its key. So every flush or compaction starts a new
   manifest, and an erasure is complete only when those from before are gone.
 - RocksDB deletes a replaced file only when no read uses it and no older compaction is
-  still running. An erasure is complete only when those files are gone too. If that takes
-  longer than five minutes, the files are rewritten again later.
+  still running. An erasure is complete only when those files are gone too. Others are
+  purged meanwhile.
 - An erasure that fails is tried again later and later, without holding up the others.
 - Compaction can move RocksDB to a new log between two writes. While files are
   rewritten, and only then, the check of the live log accepts that it is gone if there
@@ -78,7 +78,8 @@ files with vectors.
 ## Limits
 - Whether a claim can have many values is decided by its first verified one. If an
   erased value was verified and no verified one is known now, the next one decides it,
-  even if its history still has others.
+  even if its history still has others. For a value that had already been withdrawn, this
+  holds only once it is purged.
 - The reason given for a version stays while the version does, even if some of its
   sources are erased.
 - The hash of an erased content can stay in old blocks of files with keys until RocksDB

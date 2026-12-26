@@ -125,3 +125,22 @@ fn v10a_18_what_an_old_correction_left_of_a_value_does_not_lend_it_its_sources()
     assert!(matches!(retry(&named), Err(StoreError::Erased)));
     assert!(retry(&unnamed).unwrap().replayed);
 }
+
+#[test]
+fn v10a_18_19_a_damaged_claim_does_not_hide_the_sources_of_its_old_keys() {
+    const CLAIM: u8 = 17;
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = eraser(&store, "t");
+    let source = capture(&store, &caller, "one");
+    let recorded = from(source, record(json!(5), ALWAYS));
+    let recorded = FactRequest { idempotency_key: Some("a".into()), ..recorded };
+    send(&store, &caller, &recorded, 10);
+    send(&store, &caller, &correct(Some(json!(8)), Span { from: at(0), to: None }, 1), 20);
+    drop(store);
+    make_old(dir.path(), Some(CLAIM));
+    let store = open(dir.path());
+    erase(&store, &caller, &[source]);
+    let retry = store.change_fact(&caller, &recorded, || at(40));
+    assert!(matches!(retry, Err(StoreError::Erased)), "{retry:?}");
+}

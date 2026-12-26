@@ -246,7 +246,7 @@ fn run(share: u64) -> usize {
         .iter()
         .any(|unfinished| run.store.purge_step(unfinished.tenant, unfinished.id).unwrap())
     {}
-    assert!(run.store.rewrite_files(&run.store.unfinished_erasures().unwrap()).unwrap());
+    assert!(support::erasures::rewrite(&run.store).unwrap());
     // The store must close before it is opened again.
     let Run { store, caller, random, model, clock, wrong } = run;
     drop(store);

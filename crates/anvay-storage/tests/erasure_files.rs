@@ -14,7 +14,7 @@ use anvay_storage::{
     Embedded, FactRequest, Options, Store, StoreError, UnitVector, VectorSpace, VectorUpdate,
 };
 use serde_json::json;
-use support::erasures::{capture, erase, eraser, from, purge};
+use support::erasures::{capture, erase, eraser, from, purge, rewrite};
 use support::facts::{ALWAYS, correct, guess, record, scope, send, span, values};
 use support::{NOW, SCOPE, open, request};
 use uuid::Uuid;
@@ -75,7 +75,7 @@ fn v10a_11_an_acknowledged_erasure_survives_a_crash_at_every_write() {
                 while store.purge_step(unfinished.tenant, unfinished.id)? {}
             }
             let purged = store.unfinished_erasures()?;
-            assert!(store.rewrite_files(&purged)?);
+            assert!(rewrite(&store)?);
             store.complete_erasures(&purged, || NOW)
         };
         ended = acknowledged && work().is_ok();
@@ -93,7 +93,7 @@ fn v10a_11_an_acknowledged_erasure_survives_a_crash_at_every_write() {
         purge(&store);
         let purged = store.unfinished_erasures().unwrap();
         if !purged.is_empty() {
-            assert!(store.rewrite_files(&purged).unwrap());
+            assert!(rewrite(&store).unwrap());
             store.complete_erasures(&purged, || NOW).unwrap();
         }
         assert_eq!(hidden(&store), expected, "{commits}");
@@ -149,8 +149,7 @@ fn erased_bytes_leave_every_file_of_the_database() {
     }
     erase(&store, &caller, &ids[..1]);
     purge(&store);
-    let purged = store.unfinished_erasures().unwrap();
-    assert!(store.rewrite_files(&purged).unwrap());
+    assert!(rewrite(&store).unwrap());
     for private in private() {
         assert_eq!(left(private), Vec::<String>::new());
     }
@@ -193,7 +192,7 @@ fn v10a_13_writes_go_on_while_files_are_rewritten() {
             erase(&store, &caller, &[next]);
             purge(&store);
             let purged = store.unfinished_erasures().unwrap();
-            assert!(store.rewrite_files(&purged).unwrap());
+            assert!(rewrite(&store).unwrap());
             store.complete_erasures(&purged, || NOW).unwrap();
             next = capture(&store, &caller, &format!("next {round}"));
         }
@@ -248,6 +247,27 @@ fn drop_and_erase(by_earlier_version: bool) {
     assert_ne!(files_with(dir.path(), &numbers), Vec::<String>::new());
     erase(&store, &caller, &[event_id]);
     purge(&store);
-    assert!(store.rewrite_files(&store.unfinished_erasures().unwrap()).unwrap());
+    assert!(rewrite(&store).unwrap());
     assert_eq!(files_with(dir.path(), &numbers), Vec::<String>::new());
+}
+
+#[test]
+fn v10a_10_an_erasure_waits_for_a_replaced_file_but_not_for_a_later_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = eraser(&store, "t");
+    erase(&store, &caller, &[capture(&store, &caller, "one")]);
+    purge(&store);
+    // As if a read still used it.
+    let kept = dir.path().join("db/000001.sst");
+    std::fs::write(&kept, "erased").unwrap();
+    let erasures = store.unfinished_erasures().unwrap();
+    let replaced = store.rewrite_files(&erasures).unwrap().unwrap();
+    assert!(!store.replaced_files_gone(&replaced).unwrap());
+    // One that is made later cannot have anything of it.
+    std::fs::write(dir.path().join("db/000002.sst"), "other").unwrap();
+    std::fs::remove_file(kept).unwrap();
+    assert!(store.replaced_files_gone(&replaced).unwrap());
+    // Writes go on, and the log is still checked.
+    capture(&store, &caller, "two");
 }

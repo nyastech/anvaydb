@@ -22,7 +22,7 @@ mod wal;
 pub use access::Identity;
 pub use capture::Captured;
 pub use changes::LoggedChange;
-pub use erasure::{Erased, Erasure, ErasureState, MAX_ERASED, Unfinished};
+pub use erasure::{Erased, Erasure, ErasureState, MAX_ERASED, Replaced, Unfinished};
 pub use error::StoreError;
 pub use facts::{
     Answer, Change as FactChange, ClaimState, ClaimText, FactRequest, Question, Recalled, Recorded,

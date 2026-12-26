@@ -7,6 +7,7 @@ mod purge;
 use std::collections::BTreeSet;
 
 use anvay_core::{Action, InvalidInput, Principal, ScopePath, Timestamp};
+pub use files::Replaced;
 use rocksdb::{Direction, IteratorMode, Snapshot, WriteBatch};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;

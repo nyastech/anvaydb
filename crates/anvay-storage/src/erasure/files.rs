@@ -19,8 +19,6 @@ use crate::{Store, StoreError, wal};
 
 /// How long to wait for reads that began before, and for the old logs to go.
 const PATIENCE: Duration = Duration::from_secs(60);
-/// Files are deleted only after compactions that began before, which can be long.
-const UNTIL_DELETED: Duration = Duration::from_secs(300);
 /// How long deleting a file takes, once it is under way.
 const SOON: Duration = Duration::from_secs(1);
 const PAUSE: Duration = Duration::from_millis(20);
@@ -54,6 +52,10 @@ fn manifests(database: &Path) -> Result<BTreeSet<u64>, StoreError> {
     numbers(database, "MANIFEST-", "")
 }
 
+/// The numbers of files that were still there after others had taken their place.
+#[derive(Debug)]
+pub struct Replaced(BTreeSet<u64>);
+
 /// Keys of one column family, from the first to the last.
 struct Range {
     family: &'static str,
@@ -76,14 +78,34 @@ fn number(name: &str) -> u64 {
 
 impl Store {
     /// Rewrites every file and removes every log that can have contents of these
-    /// erasures, which must be purged. Returns `false` if some may be left, so that it
-    /// has to be done again. The text index is not covered.
+    /// erasures, which must be purged. Returns nothing if that did not work for some, so
+    /// that it has to be done again. Otherwise, [`Self::replaced_files_gone`] has to be
+    /// asked. The text index is not covered.
     ///
     /// # Errors
     /// Fails if the files cannot be read, or a write is not durable.
-    pub fn rewrite_files(&self, erasures: &[Unfinished]) -> Result<bool, StoreError> {
+    pub fn rewrite_files(&self, erasures: &[Unfinished]) -> Result<Option<Replaced>, StoreError> {
+        self.while_log_moves(|| self.rewrite(erasures))
+    }
+
+    /// Whether the files from before are deleted. This waits only for a moment, but a
+    /// read or a compaction that began before can keep them for long.
+    ///
+    /// # Errors
+    /// Fails if the files cannot be read, or a write is not durable.
+    pub fn replaced_files_gone(&self, replaced: &Replaced) -> Result<bool, StoreError> {
+        let database = self.data_dir().join("db");
+        // While it writes another file, RocksDB leaves deleting to its next job, which may
+        // be hours away. This gives it one.
+        let gone = || Ok(self.unused_files(&database)?.is_disjoint(&replaced.0));
+        self.while_log_moves(|| Ok(self.start_new_manifest(&database)? && wait_until(SOON, gone)?))
+    }
+
+    fn while_log_moves<T>(
+        &self, work: impl FnOnce() -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
         self.let_log_move(true);
-        let rewritten = self.rewrite(erasures);
+        let done = work();
         let settled = self.begin().and_then(|guard| {
             // From here on the live log is again one that was written to.
             let settled = self.commit(self.probe()?);
@@ -91,10 +113,10 @@ impl Store {
             drop(guard);
             settled
         });
-        settled.and(rewritten)
+        settled.and(done)
     }
 
-    fn rewrite(&self, erasures: &[Unfinished]) -> Result<bool, StoreError> {
+    fn rewrite(&self, erasures: &[Unfinished]) -> Result<Option<Replaced>, StoreError> {
         // A read that began before keeps what it can see from being dropped.
         let start = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
         let readers_gone = || {
@@ -102,48 +124,30 @@ impl Store {
             Ok(oldest == 0 || oldest > start)
         };
         if !wait_until(PATIENCE, readers_gone)? {
-            return Ok(false);
+            return Ok(None);
         }
         let database = self.data_dir().join("db");
         let log = self.start_new_log()?;
         if !wait_until(PATIENCE, || Ok(wal::oldest(&database)? >= log))? {
-            return Ok(false);
+            return Ok(None);
         }
         for range in self.together(self.touched(erasures)?)? {
             if !self.compact(&range)? {
-                return Ok(false);
+                return Ok(None);
             }
         }
         self.note_newest_vector_set()?;
-        self.replaced_files_go(&database)
+        Ok(Some(Replaced(self.unused_files(&database)?)))
     }
 
-    /// Waits until the files that are no longer in use are deleted. Returns `false` if
-    /// some may be left.
-    fn replaced_files_go(&self, database: &Path) -> Result<bool, StoreError> {
-        // Those that are only being written cannot be told from replaced ones. They are
-        // either used or deleted in the end.
-        let unused = || {
-            let files = numbers(database, "", ".sst")?;
-            // Read later, so that a file that is used by now is not taken for a replaced one.
-            let used = self.db.live_files()?;
-            let used: BTreeSet<_> = used.iter().map(|file| number(&file.name)).collect();
-            Ok::<BTreeSet<_>, StoreError>(files.difference(&used).copied().collect())
-        };
-        let waiting = unused()?;
-        let gone = || Ok(unused()?.is_disjoint(&waiting));
-        let end = Instant::now() + UNTIL_DELETED;
-        // While it writes another file, RocksDB leaves deleting to its next job, which may
-        // be hours away. This gives it one.
-        while self.start_new_manifest(database)? {
-            if wait_until(SOON, gone)? {
-                return Ok(true);
-            }
-            if Instant::now() > end {
-                break;
-            }
-        }
-        Ok(false)
+    /// The files with data that are replaced but not deleted yet. Those that are only
+    /// being written cannot be told from them, but are used or deleted in the end.
+    fn unused_files(&self, database: &Path) -> Result<BTreeSet<u64>, StoreError> {
+        let files = numbers(database, "", ".sst")?;
+        // Read later, so that a file that is used by now is not taken for a replaced one.
+        let used = self.db.live_files()?;
+        let used: BTreeSet<_> = used.iter().map(|file| number(&file.name)).collect();
+        Ok(files.difference(&used).copied().collect())
     }
 
     /// The present manifest still names the files that were just replaced, with their first

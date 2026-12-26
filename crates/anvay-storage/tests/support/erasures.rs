@@ -2,7 +2,7 @@
 #![allow(dead_code)] // Each test file uses its own part of these helpers.
 
 use anvay_core::{Action, CaptureRequest};
-use anvay_storage::{Erased, FactRequest, Identity, Store};
+use anvay_storage::{Erased, FactRequest, Identity, Store, StoreError};
 use uuid::Uuid;
 
 use super::facts::{decider, scope};
@@ -30,6 +30,19 @@ pub fn purge(store: &Store) {
     for unfinished in store.unfinished_erasures().unwrap() {
         while store.purge_step(unfinished.tenant, unfinished.id).unwrap() {}
     }
+}
+
+/// Returns whether nothing is left in any file.
+pub fn rewrite(store: &Store) -> Result<bool, StoreError> {
+    let Some(replaced) = store.rewrite_files(&store.unfinished_erasures()?)? else {
+        return Ok(false);
+    };
+    for _ in 0..30 {
+        if store.replaced_files_gone(&replaced)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 pub fn from(source: Uuid, fact: FactRequest) -> FactRequest {

@@ -109,6 +109,9 @@ impl Store {
                 tracing::error!("a receipt is damaged, so its sources are unknown");
                 continue;
             };
+            if !receipt.sources.is_empty() {
+                continue;
+            }
             let sources = match self.sources_of(&view, Space { tenant, scope: &scope }, &receipt) {
                 Err(error) if error.is_damage() => {
                     // An erasure of what the damaged version rests on does not complete.
@@ -117,12 +120,12 @@ impl Store {
                 }
                 sources => sources?,
             };
-            if sources.is_empty() || !receipt.sources.is_empty() {
-                continue;
-            }
             for source in &sources {
                 let listed = dependent_keys(tenant, *source).text(named).into_bytes();
                 self.put(&mut batch, KNOWLEDGE, &listed, &named)?;
+            }
+            if sources.is_empty() {
+                continue;
             }
             self.put(&mut batch, KNOWLEDGE, &key, &Receipt { sources, ..receipt })?;
             self.write_listed(&mut batch, LISTED_PER_WRITE)?;
@@ -130,16 +133,29 @@ impl Store {
         self.write_listed(&mut batch, 1)
     }
 
+    /// When the claim first and last changed.
+    fn changed(
+        &self, space: Space<'_>, claim_id: Uuid,
+    ) -> Result<(Timestamp, Timestamp), StoreError> {
+        let place: Option<Place> = self.get(KNOWLEDGE, &place_key(space.tenant, claim_id))?;
+        let place = place.ok_or(StoreError::Corrupt)?;
+        let head = space.head(&place.subject, &place.predicate, claim_id);
+        let head: Head = self.get(KNOWLEDGE, &head)?.ok_or(StoreError::Corrupt)?;
+        Ok((head.created_at, head.recorded_at))
+    }
+
     /// What the change that made this receipt named as its sources.
     fn sources_of(
         &self, view: &Snapshot<'_>, space: Space<'_>, receipt: &Receipt,
     ) -> Result<Vec<Uuid>, StoreError> {
         let Recorded { claim_id, recorded_at: at, .. } = receipt.recorded;
-        let place: Option<Place> = self.get(KNOWLEDGE, &place_key(space.tenant, claim_id))?;
-        let place = place.ok_or(StoreError::Corrupt)?;
-        let head = space.head(&place.subject, &place.predicate, claim_id);
-        let head: Head = self.get(KNOWLEDGE, &head)?.ok_or(StoreError::Corrupt)?;
-        let changed = (head.created_at, head.recorded_at);
+        let changed = match self.changed(space, claim_id) {
+            // An erasure need not notice this damage. It only takes longer to search all.
+            Err(error) if error.is_damage() => {
+                (Timestamp::from_micros(i64::MIN), Timestamp::from_micros(i64::MAX))
+            }
+            changed => changed?,
+        };
         let (mut closing, mut adding) = (None, None);
         if let Some(before) = at.as_micros().checked_sub(1).map(Timestamp::from_micros) {
             self.closed_at(view, space, claim_id, before, changed, |version, _| {
