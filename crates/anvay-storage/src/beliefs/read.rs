@@ -168,16 +168,19 @@ impl Store {
     ) -> Result<(Threads, bool, bool), StoreError> {
         let mut threads = Threads::new();
         let (mut posts, mut more, mut unreadable) = (0, false, false);
-        for thread in casts.iter().filter_map(|(_, cast, _)| cast.thread) {
+        let left = casts.iter().filter(|(.., erased)| erased.is_none());
+        for thread in left.filter_map(|(_, cast, _)| cast.thread) {
             if threads.contains_key(&thread) {
                 continue;
             }
-            if posts >= MAX_VOTES {
+            if posts >= MAX_VOTES || *reads >= 2 * MAX_READS {
                 more = true;
                 break;
             }
             let found = self.newest::<Post>(look, space.posts(thread))?;
-            posts += found.entries.len();
+            // Erased ones take no place of others, or a purge would change the answer.
+            posts += found.entries.iter().filter(|(.., erased)| erased.is_none()).count();
+            *reads += found.entries.len();
             more |= found.more;
             unreadable |= found.unreadable;
             let rivals = threads.entry(thread).or_default();
@@ -185,7 +188,6 @@ impl Store {
                 add_rival(rivals, Rival { post, erased });
             }
         }
-        *reads += posts;
         Ok((threads, more, unreadable))
     }
 
@@ -217,13 +219,15 @@ impl Store {
             let post = cast.post(belief_id);
             let others = cast.thread.and_then(|thread| threads.get(&thread));
             let mut rivals = own.get(&cast.reviewer).into_iter().chain(others).flatten();
-            let counts = !cast.replaced && !rivals.any(|rival| rival.replaces(&post));
+            // Without its thread, it is not known whether something replaced it.
+            let known = cast.thread.is_none_or(|thread| threads.contains_key(&thread));
+            let counts = known && !cast.replaced && !rivals.any(|rival| rival.replaces(&post));
             let Cast { decision, reviewer, captured_by, when, .. } = cast;
             let decided_at = when.decided_at;
             Vote { event_id, decision, reviewer, captured_by, decided_at, counts }
         };
         let votes = left.into_iter().map(vote).collect();
-        let unreadable = unreadable || !self.are_votes_listed()?;
+        let unreadable = unreadable || !self.are_votes_listed(tenant, &scope)?;
         Ok(Some(Belief { belief_id, scope, topic, votes, more, unreadable }))
     }
 
@@ -263,7 +267,7 @@ impl Store {
         self.check_access_at(&view, identity, scope, Action::Recall, clock)?;
         let tenant = identity.tenant();
         let mut recalled = COMPLETE;
-        recalled.unreadable = !self.are_votes_listed()?;
+        recalled.unreadable = !self.are_votes_listed(tenant, scope)?;
         let mut reads = 0;
         for (belief_id, sequence) in candidates {
             if reads > MAX_READS {

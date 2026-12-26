@@ -198,7 +198,7 @@ class Pack:
     facts: tuple[Fact, ...] = ()
     #: Facts that match may have been left out.
     more_facts: bool = False
-    #: Those with the clearest votes first.
+    #: The best matches, and of these the ones with the clearest votes first.
     beliefs: tuple[Belief, ...] = ()
     #: Beliefs that match may have been left out.
     more_beliefs: bool = False

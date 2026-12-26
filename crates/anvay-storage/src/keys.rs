@@ -91,6 +91,8 @@ pub enum Kind {
     PromotedBy = 39,
     /// An event of a run or conversation.
     Member = 40,
+    /// A scope with an event of an earlier version that cannot be read.
+    UnlistedVotes = 41,
 }
 
 #[derive(Clone)]

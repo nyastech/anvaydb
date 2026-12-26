@@ -10,6 +10,7 @@ mod frozen;
 mod hybrid;
 mod index;
 mod learned;
+mod policies;
 mod provider;
 mod quality;
 mod recall;

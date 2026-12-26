@@ -2,11 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use anvay_core::Review;
+use anvay_core::{Review, ScopePath};
 use rocksdb::{Direction, IteratorMode, WriteBatch};
 use uuid::Uuid;
 
-use super::{Placed, placed_key};
+use super::{Placed, Space, placed_key};
 use crate::changes::sequence_key;
 use crate::episodes::is_episode;
 use crate::keys::{BELIEFS, EVENTS, Key, Kind, META, VOTES_LISTED};
@@ -23,14 +23,31 @@ const BYTES_PER_WRITE: usize = 8 * 1024 * 1024;
 type Earlier = (Uuid, Event, Option<Review>);
 
 impl Store {
-    /// False if not all reviews of an earlier version could be read.
-    pub(crate) fn are_votes_listed(&self) -> Result<bool, StoreError> {
+    /// False if the scope may have reviews of an earlier version that could not be read.
+    pub(crate) fn are_votes_listed(
+        &self, tenant: Uuid, scope: &ScopePath,
+    ) -> Result<bool, StoreError> {
+        let unlisted = Space { tenant, scope }.under(Kind::UnlistedVotes).into_bytes();
+        let beliefs = self.family(BELIEFS)?;
+        Ok(self.are_all_listed()? && self.db.get_pinned_cf(beliefs, unlisted)?.is_none())
+    }
+
+    fn are_all_listed(&self) -> Result<bool, StoreError> {
         Ok(self.get::<bool>(META, VOTES_LISTED)?.is_some())
+    }
+
+    /// Notes the scope of an event that cannot be read, by the event's key.
+    fn note_unlisted(&self, event: &[u8]) -> Result<(), StoreError> {
+        tracing::error!("an earlier event cannot be read, and may be a review");
+        // The key has the kind, the tenant and the scope, and ends in the sequence.
+        let scope = event.get(1..event.len().saturating_sub(8)).ok_or(StoreError::Corrupt)?;
+        let key = [&[Kind::UnlistedVotes as u8], scope].concat();
+        self.note(BELIEFS, &key)
     }
 
     /// If it is interrupted, the next start repeats it, which changes no vote.
     pub(crate) fn list_votes(&self) -> Result<(), StoreError> {
-        if self.are_votes_listed()? {
+        if self.are_all_listed()? {
             return Ok(());
         }
         let prefix = Key::global(Kind::Event).into_bytes();
@@ -53,8 +70,11 @@ impl Store {
             let Some((tenant, _)) = key.get(1..).and_then(<[u8]>::split_first_chunk) else {
                 return Err(StoreError::Corrupt);
             };
-            // No answer can show a damaged event either.
-            let Ok(event) = decode::<Event>(&value) else { continue };
+            let Ok(event) = decode::<Event>(&value) else {
+                // Trying again would not help.
+                self.note_unlisted(&key)?;
+                continue;
+            };
             let tenant = Uuid::from_bytes(*tenant);
             let review = self.uncounted(tenant, &event)?;
             if review.is_some() || event.request.labels.iter().any(|label| is_episode(label)) {
@@ -67,9 +87,13 @@ impl Store {
             }
         }
         self.count_reviews(&found)?;
+        self.note(META, VOTES_LISTED)
+    }
+
+    fn note(&self, family: &str, key: &[u8]) -> Result<(), StoreError> {
         let _guard = self.begin()?;
         let mut batch = WriteBatch::default();
-        self.put(&mut batch, META, VOTES_LISTED, &true)?;
+        self.put(&mut batch, family, key, &true)?;
         self.commit(batch)
     }
 

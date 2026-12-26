@@ -144,7 +144,9 @@ impl Store {
         if belief.scope == promotion.target {
             return Err(InvalidInput::new("target", "must be another scope").into());
         }
-        if belief.decision() != Some(promotion.decision) {
+        // Those that were not counted could turn the decision.
+        let incomplete = belief.more || belief.unreadable;
+        if incomplete || belief.decision() != Some(promotion.decision) {
             return Err(StoreError::NoMajority);
         }
         Ok(belief.sources(promotion.decision).collect())

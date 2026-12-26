@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anvay_core::{CaptureRequest, Content, Decision};
+use anvay_core::{Action, CaptureRequest, Content, Decision};
 use anvay_storage::{Options, Store, StoreError};
 use rocksdb::IteratorMode;
 use serde_json::json;
@@ -16,7 +16,7 @@ use support::facts::scope;
 use support::reviews::{
     agent, belief, person, promotion, rejection, review_request, send_review, tally, topic, with,
 };
-use support::{NOW, SCOPE, database, open, request};
+use support::{NOW, SCOPE, database, grant, open, request};
 use uuid::Uuid;
 
 const VOTE: u8 = 33;
@@ -236,4 +236,38 @@ fn v08a_20_after_an_upgrade_that_cannot_read_all_answers_say_so() {
     let recalled =
         store.recall_beliefs(&caller, &scope(SCOPE), hits, &campaign, || NOW, |_| true).unwrap();
     assert!(recalled.unreadable);
+}
+
+#[test]
+fn v08a_20_a_damaged_old_event_is_told_only_in_its_own_scope() {
+    const EVENT: u8 = 5;
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = agent(&store);
+    let other = format!("{SCOPE}/user:a");
+    for action in [Action::Capture, Action::Recall] {
+        store.put_grant(caller.tenant(), &grant("agent:one", &other, action)).unwrap();
+    }
+    send_review(&store, &caller, &rejection());
+    let there = CaptureRequest { scope: scope(&other), ..review_request(&rejection(), None) };
+    store.capture(&caller, &there, || NOW).unwrap();
+    let ben = with(rejection(), json!({ "reviewer": "user:ben" }));
+    send_review(&store, &caller, &ben);
+    let last = store.newest_change(caller.tenant()).unwrap();
+    drop(store);
+    damage(dir.path(), "events", EVENT, &last.to_be_bytes());
+    let mut old = database(dir.path());
+    old.delete_cf(old.cf_handle("meta").unwrap(), b"votes_listed").unwrap();
+    old.drop_cf("beliefs").unwrap();
+    drop(old);
+    for _ in 0..2 {
+        let store = open(dir.path());
+        let found = |name: &str| {
+            let belief_id = topic(&rejection()).id(&scope(name));
+            store.belief(&caller, belief_id, || NOW).unwrap().unwrap()
+        };
+        let (here, there) = (found(SCOPE), found(&other));
+        assert_eq!((here.reviewers(Decision::Reject), here.unreadable), (1, true));
+        assert_eq!((there.reviewers(Decision::Reject), there.unreadable), (1, false));
+    }
 }

@@ -20,7 +20,7 @@ pub enum StoreError {
     FactChanged { revision: u64 },
     #[error("what this idempotency key was used for has been erased")]
     Erased,
-    #[error("the reviews have no majority for this decision")]
+    #[error("the reviews have no majority for this decision, or not all of them can be counted")]
     NoMajority,
     #[error("this job has not failed")]
     JobNotFailed,

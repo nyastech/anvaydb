@@ -37,6 +37,9 @@ reviewers for and against, and names the events behind each.
   for a review that replaces another by its ID, also if it moves to a narrower campaign.
 - **Both sides stay visible.** A belief with votes against it is returned with them. With as
   many for as against, it has no decision.
+- A recall first chooses the beliefs that match its words best, up to its limit, and then
+  puts those with the clearest votes first. If votes chose them, a well-known belief that has
+  little to do with the question would keep out the one that it is about.
 - The score is (1 + support) / (2 + support + opposition). It only orders beliefs. It is not
   a probability.
 - The server cannot check that an agent names the true reviewer. A vote therefore also shows
@@ -69,7 +72,8 @@ approves it.
   The caller must be a `user:`. An agent is refused even with the permission.
 - The person writes the statement that is published. Nothing is copied from the reviews. The
   target learns neither the scope of the belief nor its events.
-- The belief must have more votes for the decision than against it. A person who wants a
+- All reviews of the belief must be readable, at most 1,000, and have more votes for the
+  decision than against it. A person who wants a
   policy without that can record a fact.
 - In one write, the target gets an event with the statement, the person and the reason, and
   a verified fact that rests on it. It is corrected and withdrawn like any other.

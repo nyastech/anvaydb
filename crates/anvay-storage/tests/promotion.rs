@@ -245,3 +245,21 @@ fn v08a_12_a_policy_can_follow_one_whose_erasure_is_not_purged() {
     purge(&store);
     assert_eq!(policies(&store, &lena), [json!("never")]);
 }
+
+#[test]
+fn v08a_12_a_majority_among_only_some_of_the_reviews_is_not_enough() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let agent = agent(&store);
+    let lena = person(&store, &agent);
+    for reviewer in ["user:ben", "user:cleo"] {
+        let other = json!({ "reviewer": reviewer, "decision": "approve" });
+        send_review(&store, &agent, &with(rejection(), other));
+    }
+    let copies: Vec<_> = (0..1_000).map(|_| send_review(&store, &agent, &rejection())).collect();
+    assert!(matches!(approve(&store, &lena, &lesson()), Err(StoreError::NoMajority)));
+    erase(&store, &agent, &copies[..10]);
+    assert!(matches!(approve(&store, &lena, &lesson()), Err(StoreError::NoMajority)));
+    let approval = Promotion { decision: Decision::Approve, ..lesson() };
+    approve(&store, &lena, &approval).unwrap();
+}

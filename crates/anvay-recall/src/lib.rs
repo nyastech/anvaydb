@@ -119,7 +119,7 @@ pub struct Pack {
     /// Facts that match may have been left out: for the limit, the text budget, or
     /// because too much would have to be read.
     pub more_facts: bool,
-    /// Those with the clearest votes first.
+    /// The best matches, and of these the ones with the clearest votes first.
     pub beliefs: Vec<FoundBelief>,
     /// Beliefs that match may have been left out, for the same reasons as facts.
     pub more_beliefs: bool,

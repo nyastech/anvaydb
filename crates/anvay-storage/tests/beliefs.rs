@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 
 use anvay_core::{Decision, Principal};
 use anvay_storage::{FaultPoint, Options, Store, StoreError};
-use serde_json::json;
+use serde_json::{Value, json};
 use support::erasures::{erase, purge, rewrite};
 use support::facts::scope;
 use support::reviews::{agent, belief, rejection, review_request, send_review, tally, topic, with};
@@ -249,4 +249,39 @@ fn v08a_22_of_very_many_reviews_the_newest_count_and_the_answer_says_so() {
     let found = belief(&store, &caller, &rejection()).unwrap();
     assert_eq!((found.reviewers(Decision::Reject), found.more), (1_000, true));
     assert_eq!(found.votes[0].reviewer.as_str(), "user:1000");
+}
+
+#[test]
+fn v08a_04_22_a_vote_whose_replacement_was_not_looked_for_does_not_count() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = agent(&store);
+    let in_thread = |id: &str, more: Value| {
+        let review = with(rejection(), json!({ "id": id, "reviewer": format!("user:{id}") }));
+        with(review, more)
+    };
+    let narrower = |day: usize| {
+        let decided = format!("2026-01-{:02}T00:00:00Z", 6 + day);
+        json!({ "campaign": { "number": "one" }, "decided_at": decided })
+    };
+    // Its author moved this one to another campaign later.
+    send_review(&store, &caller, &in_thread("moved", json!({})));
+    send_review(&store, &caller, &in_thread("moved", narrower(1)));
+    let mut others = Vec::new();
+    for thread in 0..2 {
+        let id = format!("long{thread}");
+        others.push(send_review(&store, &caller, &in_thread(&id, json!({}))));
+        for _ in 0..600 {
+            others.push(send_review(&store, &caller, &in_thread(&id, narrower(2))));
+        }
+    }
+    let found = belief(&store, &caller, &rejection()).unwrap();
+    assert_eq!((found.reviewers(Decision::Reject), found.more), (0, true));
+    // Those that are erased take no place, also before their purge.
+    erase(&store, &caller, &others);
+    for _ in 0..2 {
+        let found = belief(&store, &caller, &rejection()).unwrap();
+        assert_eq!((found.votes.len(), found.votes[0].counts, found.more), (1, false, false));
+        purge(&store);
+    }
 }
