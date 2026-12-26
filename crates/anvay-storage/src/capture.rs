@@ -14,8 +14,8 @@ pub struct Captured {
     pub event_id: Uuid,
     /// True when an earlier identical request already stored this event.
     pub replayed: bool,
-    /// Whether a review in it has a vote. One that an earlier version stored may still
-    /// wait for it.
+    /// Whether a review in it has a vote that can count. One that an earlier version stored
+    /// may still wait for it, or have got one that does not.
     pub counted: bool,
 }
 
@@ -52,7 +52,7 @@ impl Store {
         let tenant = identity.tenant();
         if let Some(event_id) = self.replay(identity, request, fingerprint)? {
             self.confirm_durable()?;
-            let counted = self.has_vote(tenant, event_id)?;
+            let counted = self.has_vote(tenant, &request.scope, event_id)?;
             return Ok(Captured { event_id, replayed: true, counted });
         }
         // One that cannot count is no reason to refuse the event.

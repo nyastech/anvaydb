@@ -125,14 +125,14 @@ pub async fn write_slot(state: &AppState) -> Result<OwnedSemaphorePermit, ApiErr
 }
 
 /// What became of the review in an event, if it has one. `counted` says whether a usable
-/// one has its vote.
+/// one has a vote that can count.
 fn said_of(
     read: Result<Option<Review>, InvalidInput>, request: &CaptureRequest, counted: bool,
 ) -> Value {
     match read {
         Ok(None) => Value::Null,
         Ok(Some(_)) if !counted => {
-            let reason = "an earlier version stored it, and it could not be read for counting yet";
+            let reason = "it was stored earlier, and has no vote that can count";
             json!({ "counts": false, "reason": reason })
         }
         Ok(Some(review)) => {

@@ -6,7 +6,7 @@ use anvay_core::{Review, ScopePath};
 use rocksdb::{Direction, IteratorMode, WriteBatch};
 use uuid::Uuid;
 
-use super::{Placed, Space, placed_key};
+use super::{Cast, Placed, Space, placed_key};
 use crate::changes::sequence_key;
 use crate::episodes::is_episode;
 use crate::erasure::Erasure;
@@ -180,10 +180,20 @@ impl Store {
         self.commit(batch)
     }
 
-    /// Whether the review in an event has been counted, now or by an earlier start.
-    pub(crate) fn has_vote(&self, tenant: Uuid, event_id: Uuid) -> Result<bool, StoreError> {
-        let key = placed_key(tenant, event_id);
-        Ok(self.db.get_pinned_cf(self.family(BELIEFS)?, key)?.is_some())
+    /// Whether the review in an event has a vote that can count. A later review that is
+    /// there may still have taken its place.
+    pub(crate) fn has_vote(
+        &self, tenant: Uuid, scope: &ScopePath, event_id: Uuid,
+    ) -> Result<bool, StoreError> {
+        let placed = match self.get::<Placed>(BELIEFS, &placed_key(tenant, event_id)) {
+            Err(error) if error.is_damage() => return Ok(false),
+            placed => placed?,
+        };
+        let Some(Placed { belief_id, .. }) = placed else { return Ok(false) };
+        match self.get::<Cast>(BELIEFS, &Space { tenant, scope }.vote(belief_id, event_id)) {
+            Err(error) if error.is_damage() => Ok(false),
+            cast => Ok(cast?.is_some_and(|cast| !cast.replaced)),
+        }
     }
 
     /// The review in an event, unless it was counted before an interruption. Its vote may

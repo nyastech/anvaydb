@@ -165,6 +165,23 @@ impl Store {
         Ok(newest)
     }
 
+    /// Whether an entry under a prefix that ends in an event ID is not erased. The newest
+    /// are known to be, so it begins with the oldest. It has no limit, since a wrong answer
+    /// would either hide a review or tell the names of an erased one. Purges make it short.
+    fn has_unerased(&self, look: &Look<'_>, prefix: Key) -> Result<bool, StoreError> {
+        let prefix = prefix.into_bytes();
+        let start = IteratorMode::From(&prefix, Direction::Forward);
+        for entry in look.view.iterator_cf(self.family(BELIEFS)?, start) {
+            let (key, _) = entry?;
+            let Some(id) = key.strip_prefix(prefix.as_slice()) else { break };
+            let event_id = Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)?;
+            if self.erased_by(look.view, look.tenant, event_id)?.is_none() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// The reviews of each thread that these are in. Also returns whether some were left
     /// out, and whether some could not be read.
     fn threads(
@@ -217,8 +234,11 @@ impl Store {
                 left.push((event_id, cast));
             }
         }
-        // Behind very many erased ones there can be others.
-        if left.is_empty() && !found.damaged_left && !found.more {
+        // Behind very many erased ones there can be others. If not, its names are erased too.
+        if left.is_empty()
+            && !found.damaged_left
+            && !(found.more && self.has_unerased(&look, space.votes(belief_id))?)
+        {
             return Ok(None);
         }
         let vote = |(event_id, cast): (Uuid, Cast)| {

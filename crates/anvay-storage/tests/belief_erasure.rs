@@ -430,7 +430,11 @@ fn v08a_07_20_a_crash_of_a_purge_does_not_bring_back_what_an_erased_review_had_r
 }
 
 #[test]
-fn v08a_20_a_repeated_capture_does_not_say_that_a_review_counts_which_waits() {
+fn v08a_20_a_repeated_capture_says_whether_a_review_can_count() {
+    [false, true].into_iter().for_each(repeat_after_upgrade);
+}
+
+fn repeat_after_upgrade(erased: bool) {
     const EVENT: u8 = 5;
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
@@ -450,8 +454,16 @@ fn v08a_20_a_repeated_capture_does_not_say_that_a_review_counts_which_waits() {
     old.drop_cf("beliefs").unwrap();
     drop(old);
     assert_eq!(send(&open(dir.path())), (true, false));
+    // After another was erased, nobody can tell whether it had replaced this one.
+    let store = open(dir.path());
+    let gone = send_review(&store, &caller, &with(rejection(), json!({ "reviewer": "user:b" })));
+    if erased {
+        erase(&store, &caller, &[gone]);
+        finish(&store).unwrap();
+    }
+    drop(store);
     restore(dir.path(), "events", event);
-    assert_eq!(send(&open(dir.path())), (true, true));
+    assert_eq!(send(&open(dir.path())), (true, !erased));
 }
 
 #[test]
@@ -460,7 +472,7 @@ fn v08a_22_a_belief_behind_very_many_erased_reviews_says_that_there_are_more() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let caller = agent(&store);
-    send_review(&store, &caller, &rejection());
+    let kept = send_review(&store, &caller, &rejection());
     let ben = with(rejection(), json!({ "reviewer": "user:ben" }));
     let gone = send_review(&store, &caller, &ben);
     erase(&store, &caller, &[gone]);
@@ -470,9 +482,9 @@ fn v08a_22_a_belief_behind_very_many_erased_reviews_says_that_there_are_more() {
     let copies: Vec<_> = (0..20_000).map(|_| Uuid::now_v7()).collect();
     for (family, kind) in [("beliefs", VOTE), ("erasures", ERASED)] {
         let family = raw.cf_handle(family).unwrap();
-        let mut entries = raw.iterator_cf(family, IteratorMode::Start).map(Result::unwrap);
-        let is_it = |key: &[u8]| key[0] == kind && key.ends_with(gone.as_bytes());
-        let (key, value) = entries.find(|(key, _)| is_it(key)).unwrap();
+        let mut all = raw.iterator_cf(family, IteratorMode::Start).map(Result::unwrap);
+        let (key, value) =
+            all.find(|(key, _)| key[0] == kind && key.ends_with(gone.as_bytes())).unwrap();
         for copy in &copies {
             let key = [&key[..key.len() - 16], copy.as_bytes()].concat();
             raw.put_cf(family, key, &value).unwrap();
@@ -482,4 +494,7 @@ fn v08a_22_a_belief_behind_very_many_erased_reviews_says_that_there_are_more() {
     let store = open(dir.path());
     let found = belief(&store, &caller, &rejection()).unwrap();
     assert_eq!((found.votes.len(), found.more), (0, true));
+    // Without any other, its names are gone too.
+    erase(&store, &caller, &[kept]);
+    assert_eq!(belief(&store, &caller, &rejection()), None);
 }
