@@ -60,8 +60,9 @@ fn v10a_02_a_search_for_an_erased_value_does_not_find_what_else_the_claim_has() 
     send(&store, &caller, &guess(json!("left")), 5);
     send(&store, &caller, &from(source, record(json!("erased"), ALWAYS)), 10);
     let claim_id = claims(&store, &caller, 60, None).remove(0).claim_id;
-    let recalled = |store: &Store| {
-        let found = [(claim_id, store.newest_change(caller.tenant()).unwrap())];
+    // As the index tells it: the claim, and the change by which it knows it.
+    let recalled = |store: &Store, change| {
+        let found = [(claim_id, change)];
         let mut seen = 0;
         let count = |_| {
             seen += 1;
@@ -70,14 +71,16 @@ fn v10a_02_a_search_for_an_erased_value_does_not_find_what_else_the_claim_has() 
         store.recall_facts(&caller, &scope(SCOPE), found, || at(60), count).unwrap();
         seen
     };
-    assert_eq!(recalled(&store), 1);
+    let newest = || store.newest_change(caller.tenant()).unwrap();
+    let indexed = newest();
+    assert_eq!(recalled(&store, indexed), 1);
     erase(&store, &caller, &[source]);
     // The index may have found it by the erased value, until it has followed the purge.
-    assert_eq!(recalled(&store), 0);
+    assert_eq!(recalled(&store, indexed), 0);
     let left = claims(&store, &caller, 60, None).remove(0).versions;
     assert_eq!((left.len(), &left[0].value), (1, &json!("left")));
     purge(&store);
-    assert_eq!(recalled(&store), 1);
+    assert_eq!(recalled(&store, newest()), 1);
 }
 
 #[test]
