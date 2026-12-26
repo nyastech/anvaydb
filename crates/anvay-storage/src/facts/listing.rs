@@ -80,6 +80,7 @@ impl Store {
                 let scope = std::str::from_utf8(scope).map_err(|_| StoreError::Corrupt)?;
                 let key = unknown_sources(tenant, scope).into_bytes();
                 self.put(&mut batch, KNOWLEDGE, &key, &true)?;
+                self.write_listed(&mut batch, LISTED_PER_WRITE)?;
                 continue;
             };
             for source in basis.sources.iter().chain(closed_by.iter().flat_map(|by| &by.sources)) {

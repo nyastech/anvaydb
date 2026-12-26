@@ -36,8 +36,8 @@ fn remove(generation: &Generation, event_id: Uuid) {
     generation.apply(&[update], &Positions::new()).unwrap();
 }
 
-#[test]
-fn v10a_12_a_merge_that_began_before_an_erasure_does_not_keep_its_text() {
+/// Returns whether the merge that began before the erasure ended after it.
+fn erase_during_merge() -> bool {
     let folder = tempfile::tempdir().unwrap();
     let (generation, ids) = generation(folder.path(), 2_000, 1);
     let all = generation.index.searchable_segment_ids().unwrap();
@@ -45,15 +45,21 @@ fn v10a_12_a_merge_that_began_before_an_erasure_does_not_keep_its_text() {
     // Its result would keep the files, so it is dropped, which does not stop the merge.
     drop(generation.with_writer(|writer| writer.merge(&all)).unwrap());
     remove(&generation, *ids.first().unwrap());
-    let mut met = 0;
+    let mut failed = 0;
     while !generation.rewrite().unwrap() {
-        met += 1;
-        assert!(met < 30, "it never ends");
+        failed += 1;
+        assert!(failed < 30, "it never ends");
     }
-    assert!(met > 0, "the merge was not in the way, so this shows nothing");
     let segments = generation.index.searchable_segment_metas().unwrap();
     assert!(!segments.iter().any(tantivy::SegmentMeta::has_deletes));
     assert_eq!(segments.iter().map(tantivy::SegmentMeta::max_doc).sum::<u32>(), 1_999);
+    failed > 0
+}
+
+#[test]
+fn v10a_12_a_merge_that_began_before_an_erasure_does_not_keep_its_text() {
+    // Which one ends first is not certain.
+    assert!((0..5).any(|_| erase_during_merge()), "they never met, so this shows nothing");
 }
 
 #[test]
