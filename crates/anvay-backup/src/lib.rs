@@ -10,7 +10,7 @@ mod restore;
 mod settings;
 
 use anvay_storage::StoreError;
-pub use checkpoints::{Kept, back_up, newest_made_at};
+pub use checkpoints::{Cover, Kept, back_up, newest_made_at};
 pub use error::BackupError;
 pub use publisher::Publisher;
 pub use restore::{Restored, Wanted, restore};

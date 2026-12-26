@@ -6,6 +6,7 @@
 mod support;
 
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
@@ -237,31 +238,32 @@ async fn v10b_09_an_erasure_completes_only_once_it_is_stored_outside() {
 #[tokio::test]
 async fn v10b_11_the_old_server_stops_and_does_not_start_again() {
     let disks = Disks::new();
-    let mut old = disks.server("data", TOKEN).spawn().unwrap();
+    let old = disks.start("data", TOKEN);
+    let event = event_id(capture(&old.base, TOKEN, &body("1", "a review")).await).await;
     until_backed_up(&disks, 1).await;
     succeeded(&disks.run("restore", "new"));
-    // It looks now and then, also if nothing changes.
+    // It looks now and then, also while it has a change that it cannot store in the ledger.
+    fs::rename(disks.at("ledger"), disks.at("ledger-away")).unwrap();
+    erase(&old.base, TOKEN, &event).await;
     let end = Instant::now() + SOON;
-    let status = loop {
-        if let Some(status) = old.try_wait().unwrap() {
-            break status;
-        }
+    while Client::new().get(&old.base).send().await.is_ok() {
         assert!(Instant::now() < end);
         sleep(Duration::from_millis(100)).await;
-    };
-    assert!(!status.success());
+    }
+    drop(old);
+    fs::rename(disks.at("ledger-away"), disks.at("ledger")).unwrap();
     let again = disks.server("data", TOKEN).stderr(Stdio::piped()).output().unwrap();
     assert!(!again.status.success());
     assert!(String::from_utf8_lossy(&again.stderr).contains("another copy of this store"));
     // The new one starts, also while the place of the mark is gone.
     fs::rename(disks.at("mark"), disks.at("away")).unwrap();
     let server = disks.start("new", TOKEN);
-    assert_eq!(capture(&server.base, TOKEN, &body("1", "a review")).await.status(), 202);
+    assert_eq!(capture(&server.base, TOKEN, &body("2", "a review")).await.status(), 202);
 }
 
 /// Runs it again and again, killing it a little later each time, until it ends by itself.
-/// Returns how often it was killed.
-fn kill_until_done(run: impl Fn() -> Command, after_each: impl Fn()) -> usize {
+/// Returns how often it was killed. `is_done` looks after each kill whether it had done its work.
+fn kill_until_done(run: impl Fn() -> Command, is_done: impl Fn() -> bool) -> usize {
     let mut kills = 0;
     loop {
         let mut child = run().spawn().unwrap();
@@ -276,13 +278,17 @@ fn kill_until_done(run: impl Fn() -> Command, after_each: impl Fn()) -> usize {
             std::thread::sleep(Duration::from_micros(200));
         };
         if let Some(status) = ended {
-            assert!(status.success());
+            let mut said = String::new();
+            child.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+            assert!(status.success(), "after {kills} kills: {said}");
             return kills;
         }
         child.kill().unwrap();
         child.wait().unwrap();
         kills += 1;
-        after_each();
+        if is_done() {
+            return kills;
+        }
     }
 }
 
@@ -294,7 +300,7 @@ async fn v10b_13_15_a_backup_and_a_restore_can_be_killed_at_any_moment() {
     let gone = event_id(capture(&server.base, TOKEN, &body("2", PRIVATE)).await).await;
     drop(server);
     let before = disks.manifests();
-    let kills = kill_until_done(|| disks.tool("backup", "data"), || {});
+    let kills = kill_until_done(|| disks.tool("backup", "data"), || false);
     assert!(kills > 5, "{kills}");
     // One that was killed after its manifest is complete, too.
     let made = disks.manifests();
@@ -307,13 +313,17 @@ async fn v10b_13_15_a_backup_and_a_restore_can_be_killed_at_any_moment() {
     until(&server.base, TOKEN, &id, "complete").await;
     drop(server);
 
-    let refused = || {
+    // Either no server opens it, or it is complete. The rest of this test then tells whether
+    // it is right.
+    let is_open = || {
         if disks.at("new/ISOLATED").exists() {
             let started = disks.server("new", TOKEN).output().unwrap();
             assert!(!started.status.success());
+            return false;
         }
+        disks.at("new/FORMAT").exists()
     };
-    let kills = kill_until_done(|| disks.tool("restore", "new"), refused);
+    let kills = kill_until_done(|| disks.tool("restore", "new"), is_open);
     assert!(kills > 5, "{kills}");
     let server = disks.start("new", TOKEN);
     assert_eq!(lookup(&server.base, TOKEN, &kept).await.status(), 200);

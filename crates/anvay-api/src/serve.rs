@@ -56,7 +56,7 @@ pub async fn signal(mut stopped: watch::Receiver<bool>) {
 }
 
 /// Ends with the server, or soon after a stop. Dropping the runtime closes
-/// connections that are still open, but waits for storage calls that have started.
+/// connections that are still open.
 async fn drain(
     server: impl Future<Output = std::io::Result<()>>, stopped: watch::Receiver<bool>,
 ) -> Result<(), ServeError> {

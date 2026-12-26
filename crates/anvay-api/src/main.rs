@@ -21,6 +21,7 @@ use anvay_storage::{Options, Store};
 use anvay_worker::Fingerprinter;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use tokio::net::TcpListener;
+use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
 use uuid::Uuid;
 
@@ -32,6 +33,8 @@ const DEMO_TENANT: Uuid = Uuid::from_u128(0xde30);
 const DEMO_ACTOR: &str = "agent:prospector";
 const DEMO_SCOPE: &str = "org:demo/dept:sales/agent:prospector";
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long storage calls may take to finish at the end.
+const LAST_CALLS: Duration = Duration::from_secs(5);
 const MIN_TOKEN_BYTES: usize = 32;
 
 #[derive(Parser)]
@@ -306,10 +309,15 @@ async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     tracing_subscriber::fmt().with_writer(std::io::stderr).init();
-    match run().await {
+    let result = Runtime::new().map_err(Into::into).and_then(|runtime| {
+        let result = runtime.block_on(run());
+        // A call that waits for a disk may never end. Cutting it off is like a crash.
+        runtime.shutdown_timeout(LAST_CALLS);
+        result
+    });
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!("{error}");

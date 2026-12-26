@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anvay_core::Timestamp;
-use anvay_storage::{ControlHead, Isolation, Options, Store, StoreError};
+use anvay_storage::{ControlEntry, ControlHead, Isolation, Options, Store, StoreError};
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
@@ -50,7 +50,7 @@ pub async fn restore(
 ) -> Result<Restored, BackupError> {
     let place = backup(places)?;
     let manifest = choose(place, data_dir, wanted).await?;
-    let isolation = Isolation::begin(data_dir, manifest.checkpoint_id)?;
+    let isolation = Isolation::begin(data_dir, manifest.checkpoint_id, manifest.to_details()?)?;
     let isolation = copy(places, isolation, &manifest)?;
     let path = data_dir.to_owned();
     let options = Options { isolated: true, ..Options::default() };
@@ -58,7 +58,7 @@ pub async fn restore(
     if store.store_id() != manifest.store_id {
         return Err(isolated("the files are of another store"));
     }
-    apply(places, &store, wanted.accept_unmarked).await?;
+    apply(places, &store, manifest.head, wanted.accept_unmarked).await?;
     let changes = store.control_head()?.sequence.saturating_sub(manifest.head.sequence);
     blocking(move || {
         // Closed first, so that a server can open it at once.
@@ -72,10 +72,12 @@ pub async fn restore(
 
 /// The checkpoint that is in the folder already, or the one that is wanted.
 async fn choose(place: &Place, path: &Path, wanted: Wanted) -> Result<Manifest, BackupError> {
-    let wanted_id = match (wanted.checkpoint, Isolation::copied(path)?) {
-        (None, copied) => copied,
-        (wanted, _) => wanted,
-    };
+    let wanted_id = wanted.checkpoint;
+    if let Some((id, details)) = Isolation::copied(path)?
+        && wanted_id.is_none_or(|wanted| wanted == id)
+    {
+        return Ok(Manifest::from_details(&details)?);
+    }
     let found = all(place).await?;
     let mut fitting = found.iter().filter(|(store_id, id)| {
         wanted.store_id.is_none_or(|wanted| wanted == *store_id)
@@ -119,21 +121,29 @@ fn copy(
 
 /// Applies the ledger up to the mark, and makes the next mark.
 async fn apply(
-    places: &Places, store: &Arc<Store>, accept_unmarked: bool,
+    places: &Places, store: &Arc<Store>, checkpoint: ControlHead, accept_unmarked: bool,
 ) -> Result<(), BackupError> {
     let store_id = store.store_id();
     let mark = Mark::newest(&places.mark, store_id).await?;
     let mark = mark.ok_or_else(|| isolated("there is no mark for this store"))?;
     let parts = Part::all(&places.ledger, store_id).await?;
     let own = store.control_head()?;
-    let mut way = marked(&places.ledger, &parts, own, mark.head).await?;
-    let (unmarked, end) = unmarked(&places.ledger, &parts, &mark).await?;
-    if !unmarked.is_empty() && !accept_unmarked {
-        let changes = end.sequence - mark.head.sequence;
+    // An earlier try was told to accept entries without a mark, and stopped before it made one.
+    let accepted = own.sequence > mark.head.sequence
+        && checkpoint.sequence <= mark.head.sequence
+        && store.control_head_at(mark.head.sequence)? == Some(mark.head);
+    let mut way =
+        if accepted { Vec::new() } else { marked(&places.ledger, &parts, own, mark.head).await? };
+    let after = |part: &&Part| part.writer == mark.writer && part.last > mark.head.sequence;
+    let last = parts.iter().filter(after).map(|part| part.last).chain([own.sequence]).max();
+    let changes = last.unwrap_or(0).saturating_sub(mark.head.sequence);
+    if changes > 0 && !accept_unmarked {
         return Err(isolated(format!(
             "the ledger has {changes} changes after its mark, which nothing confirms"
         )));
     }
+    let after: Vec<_> = parts.iter().filter(after).collect();
+    let (unmarked, end) = unmarked(&places.ledger, &after, mark.head).await?;
     way.extend(unmarked);
     for part in way {
         apply_part(&places.ledger, store, &part).await?;
@@ -143,12 +153,9 @@ async fn apply(
     }
     let new = Arc::clone(store);
     let writer = blocking(move || new.replace_control_writer()).await?;
-    match mark.next(writer, end).create(&places.mark).await {
-        Err(BackupError::Replaced) => {
-            Err(isolated("another server made a mark meanwhile; stop it and run this again"))
-        }
-        made => made,
-    }?;
+    if mark.next(writer, end).create(&places.mark).await?.is_some() {
+        return Err(isolated("another server made a mark meanwhile; stop it and run this again"));
+    }
     let noted = Arc::clone(store);
     blocking(move || noted.note_stored(end.sequence)).await
 }
@@ -201,27 +208,33 @@ async fn marked(
     Ok(way)
 }
 
-/// The parts after the mark, from the server that made it. Those of others were refused.
+/// Those of the parts after the mark that follow it. Others can be left from a server that
+/// ran on a copy of the same disk, whose own mark was refused.
 async fn unmarked(
-    ledger: &Place, parts: &[Part], mark: &Mark,
+    ledger: &Place, parts: &[&Part], mark: ControlHead,
 ) -> Result<(Vec<Part>, ControlHead), BackupError> {
-    let own = |part: &&Part| part.writer == mark.writer && part.last > mark.head.sequence;
-    let last = parts.iter().filter(own).map(|part| part.last).max();
-    let (mut way, mut at) = (Vec::new(), mark.head);
-    while last.is_some_and(|last| last > at.sequence) {
+    let (mut way, mut at) = (Vec::new(), mark);
+    loop {
         // A server that was stopped between the two may have stored more the next time.
-        let next = parts.iter().filter(own).filter(|part| part.first == at.sequence + 1);
-        let next = next.max_by_key(|part| part.last);
-        let entries = match next {
-            Some(part) => part.read(ledger).await?,
-            None => None,
-        };
-        let entries = entries.filter(|e| e.first().is_some_and(|first| first.follows(at)));
-        let (Some(part), Some(entry)) = (next, entries.as_ref().and_then(|e| e.last())) else {
-            return Err(isolated("the ledger has entries after its mark that do not follow it"));
-        };
+        let mut longest: Option<(&Part, Vec<ControlEntry>)> = None;
+        for part in parts.iter().filter(|part| part.first == at.sequence + 1) {
+            let Some(entries) = part.read(ledger).await? else { continue };
+            if !entries.first().is_some_and(|first| first.follows(at)) {
+                continue;
+            }
+            let Some((_, known)) = &longest else {
+                longest = Some((part, entries));
+                continue;
+            };
+            if known.iter().zip(&entries).any(|(one, other)| one != other) {
+                return Err(isolated("the ledger goes on in two ways after its mark"));
+            }
+            if entries.len() > known.len() {
+                longest = Some((part, entries));
+            }
+        }
+        let Some((part, entries)) = longest else { return Ok((way, at)) };
         way.push(part.clone());
-        at = entry.head();
+        at = entries.last().map_or(at, ControlEntry::head);
     }
-    Ok((way, at))
 }

@@ -4,8 +4,9 @@ use thiserror::Error;
 /// Why a change, a checkpoint or a restore did not go through.
 #[derive(Debug, Error)]
 pub enum BackupError {
-    #[error("the {place} cannot be used: {source}")]
-    Place { place: &'static str, source: object_store::Error },
+    /// The reason has no keys in it.
+    #[error("the {place} cannot be used: {why}")]
+    Place { place: &'static str, why: String },
     #[error("the {place} has something else than expected: {what}")]
     Unexpected { place: &'static str, what: String },
     /// Another server, or a newer copy of this one, has taken over.

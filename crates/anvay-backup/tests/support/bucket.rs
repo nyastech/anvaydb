@@ -23,6 +23,8 @@ struct Objects {
     /// Which key asked for which bucket.
     asked: Vec<(String, String)>,
     down: bool,
+    /// Fail the next writes under this name although they work.
+    lose: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -44,6 +46,11 @@ impl Bucket {
     /// Fails every request from now on, or none.
     pub fn set_down(&self, down: bool) {
         self.0.lock().unwrap().down = down;
+    }
+
+    /// The next write to this bucket works, but its answer is lost.
+    pub fn lose_answer(&self, bucket: &str) {
+        self.0.lock().unwrap().lose = Some(bucket.to_owned());
     }
 
     pub fn asked(&self) -> Vec<(String, String)> {
@@ -83,8 +90,7 @@ async fn answer(
             if headers.contains_key("if-none-match") && objects.stored.contains_key(&place) {
                 return StatusCode::PRECONDITION_FAILED.into_response();
             }
-            objects.stored.insert(place, body);
-            [("etag", "\"tag\"")].into_response()
+            put(&mut objects, place, body)
         }
         Method::DELETE => {
             objects.stored.remove(&place);
@@ -100,6 +106,16 @@ async fn answer(
             },
         ),
     }
+}
+
+fn put(objects: &mut Objects, place: (String, String), body: Bytes) -> Response {
+    let lost = objects.lose.take_if(|bucket| *bucket == place.0).is_some();
+    objects.stored.insert(place, body);
+    if lost {
+        // Like this, it is not sent again. The text has a key in it, as some have.
+        return (StatusCode::BAD_REQUEST, "lost for mark-key").into_response();
+    }
+    [("etag", "\"tag\"")].into_response()
 }
 
 fn begin(objects: &mut Objects, (bucket, key): &(String, String)) -> Response {

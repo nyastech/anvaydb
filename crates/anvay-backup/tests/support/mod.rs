@@ -113,9 +113,7 @@ impl Shop {
     }
 
     pub async fn back_up(&mut self, keep: usize) -> Result<Kept, BackupError> {
-        let publisher = &mut self.publisher;
-        let covered = async |_| publisher.publish().await;
-        back_up(&self.store, &self.places, keep, NOW, covered).await
+        back_up(&self.store, &self.places, keep, NOW, &mut self.publisher).await
     }
 }
 

@@ -62,17 +62,18 @@ impl Mark {
         serde_json::from_slice(bytes).ok().filter(|mark: &Self| mark.version == VERSION)
     }
 
-    /// Makes this the newest mark. Fails with [`BackupError::Replaced`] if another copy of the store
-    /// has made one with this number.
-    pub async fn create(&self, place: &Place) -> Result<(), BackupError> {
+    /// Makes this the newest mark, unless there is another one with this number, which it
+    /// returns then.
+    pub async fn create(&self, place: &Place) -> Result<Option<Self>, BackupError> {
         let key = mark_key(self.store_id, self.number);
         let bytes =
             serde_json::to_vec(self).map_err(|error| place.unexpected(error.to_string()))?;
-        match place.create(&key, bytes.into()).await? {
-            // An earlier try can have worked although its answer was lost.
-            Some(there) if Self::parse(&there).as_ref() != Some(self) => Err(BackupError::Replaced),
-            _ => Ok(()),
+        if place.create(&key, bytes.into()).await?.is_none() {
+            return Ok(None);
         }
+        let there = Self::read(place, self.store_id, self.number).await?;
+        // An earlier try can have worked although its answer was lost.
+        Ok(there.filter(|there| there != self))
     }
 }
 

@@ -146,9 +146,12 @@ async fn v10b_10_a_late_mark_does_not_replace_a_newer_one() {
     let marks = files(&disks.at("mark"));
     let newest = fs::read(marks.last().unwrap()).unwrap();
     shop.put(Action::Promote, true);
-    assert!(matches!(shop.publisher.publish().await, Err(BackupError::Replaced)));
-    assert_eq!(files(&disks.at("mark")), marks);
+    // This one still knows the mark before. The newest was made by the same copy of the store,
+    // as if its answer had been lost, so it goes on from there.
+    shop.publisher.publish().await.unwrap();
     assert_eq!(fs::read(marks.last().unwrap()).unwrap(), newest);
+    assert_eq!(files(&disks.at("mark")).len(), marks.len() + 1);
+    assert_eq!(shop.store.pending_control().unwrap().changes, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -254,6 +257,9 @@ fn v10b_17_places_that_are_not_apart_are_refused() {
     };
     assert!(matches!(of_bucket(Keys::default()), SettingsError::Keys(_)));
     assert!(matches!(of_bucket(keys("id-1", "http://s3.example")), SettingsError::Plain(_)));
+    for hidden in ["http://127.0.0.1:x@s3.example", "http://localhost@s3.example"] {
+        assert!(matches!(of_bucket(keys("id-1", hidden)), SettingsError::Client(_)));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -16,9 +16,11 @@ pub fn is_isolated(data_dir: &Path) -> Result<bool, StoreError> {
     Ok(data_dir.join(ISOLATED).try_exists()?)
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 struct State {
     checkpoint: Uuid,
+    /// Whatever the restore has to know to go on.
+    details: String,
     /// Whether all of its files are here.
     copied: bool,
 }
@@ -35,7 +37,7 @@ impl Isolation {
     ///
     /// # Errors
     /// Fails without changing anything if there is something else in the folder.
-    pub fn begin(path: &Path, checkpoint: Uuid) -> Result<Self, StoreError> {
+    pub fn begin(path: &Path, checkpoint: Uuid, details: String) -> Result<Self, StoreError> {
         let path = std::path::absolute(path)?;
         if let Some(state) = Self::read(&path)?.filter(|state| state.copied) {
             if state.checkpoint != checkpoint {
@@ -54,18 +56,20 @@ impl Isolation {
                 }
             }
         }
-        let isolation = Self { path, state: State { checkpoint, copied: false } };
+        let isolation = Self { path, state: State { checkpoint, details, copied: false } };
         isolation.write()?;
         sync_ancestors(&isolation.path)?;
         Ok(isolation)
     }
 
-    /// The checkpoint whose files are all in the folder, if it is isolated and has them.
+    /// The checkpoint whose files are all in the folder, if it is isolated and has them, with
+    /// the details that it began with.
     ///
     /// # Errors
     /// Fails if the folder cannot be read.
-    pub fn copied(path: &Path) -> Result<Option<Uuid>, StoreError> {
-        Ok(Self::read(path)?.filter(|state| state.copied).map(|state| state.checkpoint))
+    pub fn copied(path: &Path) -> Result<Option<(Uuid, String)>, StoreError> {
+        let copied = Self::read(path)?.filter(|state| state.copied);
+        Ok(copied.map(|state| (state.checkpoint, state.details)))
     }
 
     fn read(path: &Path) -> Result<Option<State>, StoreError> {

@@ -372,7 +372,7 @@ impl Store {
     /// # Errors
     /// Fails if that cannot be read.
     pub fn is_pending(&self, sequence: u64) -> Result<bool, StoreError> {
-        Ok(self.expects_stored() && self.stored_control()?.is_none_or(|stored| stored < sequence))
+        Ok(self.expects_stored() && self.stored_or_base()? < sequence)
     }
 
     /// Up to where the ledger is stored elsewhere, if it ever was.
@@ -383,12 +383,17 @@ impl Store {
         self.get(META, CONTROL_STORED)
     }
 
+    /// What was before the ledger can be in no other place.
+    fn stored_or_base(&self) -> Result<u64, StoreError> {
+        self.stored_control()?.map_or_else(|| Ok(self.control_base()?.sequence), Ok)
+    }
+
     /// The changes that are not stored elsewhere.
     ///
     /// # Errors
     /// Fails if the ledger cannot be read.
     pub fn pending_control(&self) -> Result<Pending, StoreError> {
-        let stored = self.stored_control()?.unwrap_or(self.control_base()?.sequence);
+        let stored = self.stored_or_base()?;
         let changes = self.control_head()?.sequence.saturating_sub(stored);
         let oldest = if changes > 0 { self.control_entry(stored + 1)? } else { None };
         let since = oldest.map(|entry| entry.read()).transpose()?.map(|entry| entry.made_at);

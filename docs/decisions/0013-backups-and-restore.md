@@ -18,6 +18,9 @@ restored store serves nothing until it has all of them.
 - They must differ, and none may be inside another or inside the data directory. The server cannot
   tell whether two of them are on one disk or in one account. **Only the operator can keep them apart,**
   and that is what the protection rests on.
+- Two buckets with one name count as one, whatever their services are, since one service can have several
+  addresses.
+- What is stored in a folder can be read only by the user of the server.
 - All three are off by default. A ledger needs a mark, and a backup needs both.
 
 ## The ledger
@@ -38,6 +41,8 @@ restored store serves nothing until it has all of them.
 - Objects of the ledger and marks are only ever created, never replaced: the store
   refuses to create one that exists. Marks are numbered. The newest one counts, and the next one
   can be made only by who knows the present one. So a late retry cannot replace a newer mark.
+- An answer can be lost. If there is a mark already that this copy of the store made, and its ledger
+  leads to it, the server goes on from that.
 - After a crash between the ledger and the mark, the next start finds the object, checks that it
   says the same, and goes on with the mark.
 - If the marks of a store are missing although it has had some, that is a wrong or an empty
@@ -58,6 +63,8 @@ restored store serves nothing until it has all of them.
 - The newest 7 are kept by default, and older ones are deleted. **Until then they still
   contain what was erased.** An erasure that is complete says nothing about backups. The
   documents of the API say so.
+- None is begun before the server knows that it is the one to go on and all changes are stored outside.
+  One that fails is deleted.
 - No erasure completes on the server while a checkpoint is being copied, since the
   staged files can still have the data.
 - Not encrypted by the server. Use an encrypted bucket or disk.
@@ -77,7 +84,9 @@ restored store serves nothing until it has all of them.
 A ledger can be ahead of its mark, if the server was lost between the two. Its hashes are
 right then, but nothing outside the ledger confirms the last entries, and who can write there
 could have added a grant. So the store stays isolated, and the message says how many changes
-this is about. `--accept-unmarked` applies them and makes the mark.
+this is about. `--accept-unmarked` applies them and makes the mark. Entries that do not follow the mark
+are passed over then: a server on a copy of the same disk can have left them. If the ledger goes on in
+two ways, neither is taken.
 
 Running it again continues where it stopped.
 
@@ -85,13 +94,18 @@ Running it again continues where it stopped.
 After a restore, the old server may still run. The mark names its writer. When a server
 finds a mark of another writer, or one that its own ledger does not lead to, it stops. The same
 happens to a server that was started on an old copy of its disk, since the mark is
-ahead of it. A running server looks for this every 30 seconds and with each change. **If the mark cannot be reached at a start, the server starts all the same,** since
+ahead of it. A running server looks for this every 30 seconds and with each change, or within about two
+minutes if a place does not answer. While the mark cannot be reached, it cannot know. **If the mark cannot be reached at a start, the server starts all the same,** since
 otherwise an outage there would stop it. It checks as soon as it can.
 
 ## Limits
 - An erasure hides events that the checkpoint has. For one that was captured after the
   checkpoint and then erased, the content is not there. If its sender repeats it, it is stored
   as a new event.
+- If a correction came after the checkpoint and was then erased, the value that it replaced is
+  back. The ledger does not know what an erased event was about.
+- The newest checkpoint is the one with the latest time, by the clock of the server.
+- Changes made while a server stops may be stored outside only at its next start.
 - After a restore, the status of such an erasure says that it covers 0 events.
 - Two servers from one copy of the disk are told apart only once one of them has a change of access or an
   erasure. Until then, both can store events.

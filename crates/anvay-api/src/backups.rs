@@ -1,10 +1,10 @@
 //! Stores the ledger outside the store all the time, and makes a checkpoint now and then.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::Duration;
 
-use anvay_backup::{BackupError, Kept, Places, Publisher, back_up, newest_made_at};
+use anvay_backup::{BackupError, Cover, Kept, Places, Publisher, back_up, newest_made_at};
 use anvay_core::Timestamp;
 use anvay_storage::Store;
 use anvay_worker::now;
@@ -17,9 +17,12 @@ use crate::serve::signal;
 const IDLE: Duration = Duration::from_millis(200);
 /// Doubled for every further failure.
 const AFTER_FAILURE: Duration = Duration::from_secs(1);
-const LONGEST: Duration = Duration::from_secs(60);
+const LONGEST: Duration = Duration::from_secs(30);
 /// How often to look whether another copy of the store has taken over.
 const CHECK: Duration = Duration::from_secs(30);
+/// How long that may take, and storing some changes.
+const ANSWER: Duration = Duration::from_secs(30);
+const PUBLISH: Duration = Duration::from_secs(60);
 /// How long a start waits for the place of the mark.
 const START: Duration = Duration::from_secs(10);
 /// How long a checkpoint waits for the ledger, before it is given up.
@@ -87,7 +90,7 @@ pub async fn try_back_up(
 ) -> Result<Kept, BackupError> {
     let mut publisher = Publisher::new(Arc::clone(store), Arc::clone(places));
     publisher.publish().await?;
-    back_up(store, places, keep, now(), async |_| publisher.publish().await).await
+    back_up(store, places, keep, now(), &mut publisher).await
 }
 
 /// Runs until the server stops, or until another copy of the store has taken over.
@@ -97,9 +100,11 @@ pub async fn run(
     let Some(Backups { publisher, places, interval, keep, made }) = backups else {
         return Ok(());
     };
+    let confirmed = publisher.confirmed();
     let checkpoints = async {
         if places.has_backup() {
-            make_checkpoints(&store, &places, interval, keep, &made).await;
+            let mut ledger = Ledger { store: Arc::clone(&store), confirmed };
+            make_checkpoints(&mut ledger, &places, interval, keep, &made).await;
         }
         std::future::pending::<()>().await;
     };
@@ -117,12 +122,18 @@ async fn publish(mut publisher: Publisher) {
     let mut checked = Instant::now();
     loop {
         sleep(wait).await;
-        let mut done = publisher.publish().await;
-        if done.is_ok() && checked.elapsed() >= CHECK {
-            done = publisher.check().await;
+        // Also while the ledger cannot be reached, since only the mark tells it.
+        if checked.elapsed() >= CHECK {
             checked = Instant::now();
+            let found = timeout(ANSWER, publisher.check()).await;
+            if matches!(found, Ok(Err(BackupError::Replaced))) {
+                return;
+            }
         }
-        match done {
+        // Cutting it off is like a crash, which it can go on from.
+        let late = "it took too long".to_owned();
+        let late = BackupError::Place { place: "place for the ledger or the mark", why: late };
+        match timeout(PUBLISH, publisher.publish()).await.unwrap_or(Err(late)) {
             Ok(()) => (wait, after_failure) = (IDLE, AFTER_FAILURE),
             Err(BackupError::Replaced) => return,
             Err(error) => {
@@ -134,11 +145,19 @@ async fn publish(mut publisher: Publisher) {
     }
 }
 
+/// What checkpoints have to wait for.
+struct Ledger {
+    store: Arc<Store>,
+    /// Whether this copy of the store is known to be the one that goes on. Another one
+    /// could push out good checkpoints with its own.
+    confirmed: Arc<AtomicBool>,
+}
+
 async fn make_checkpoints(
-    store: &Arc<Store>, places: &Places, interval: Duration, keep: usize, made: &Made,
+    ledger: &mut Ledger, places: &Places, interval: Duration, keep: usize, made: &Made,
 ) {
     loop {
-        match make_next(store, places, interval, keep, made).await {
+        match make_next(ledger, places, interval, keep, made).await {
             Ok(Kept { id, bytes }) => tracing::info!(%id, bytes, "made a checkpoint"),
             Err(error) => {
                 tracing::error!(%error, "a checkpoint could not be made");
@@ -150,30 +169,32 @@ async fn make_checkpoints(
 
 /// Waits until the next checkpoint is due, and makes it.
 async fn make_next(
-    store: &Arc<Store>, places: &Places, interval: Duration, keep: usize, made: &Made,
+    ledger: &mut Ledger, places: &Places, interval: Duration, keep: usize, made: &Made,
 ) -> Result<Kept, BackupError> {
-    if let Some(newest) = newest_made_at(places, store.store_id()).await? {
+    if let Some(newest) = newest_made_at(places, ledger.store.store_id()).await? {
         made.set(newest);
         let age = now().as_micros().saturating_sub(newest.as_micros());
         let age = Duration::from_micros(u64::try_from(age).unwrap_or(0));
         sleep(interval.saturating_sub(age)).await;
     }
     let at = now();
-    let kept = back_up(store, places, keep, at, async |sequence| covered(store, sequence).await);
-    let kept = kept.await?;
+    let store = Arc::clone(&ledger.store);
+    let kept = back_up(&store, places, keep, at, ledger).await?;
     made.set(at);
     Ok(kept)
 }
 
-/// Waits until the ledger is stored outside up to this number.
-async fn covered(store: &Arc<Store>, sequence: u64) -> Result<(), BackupError> {
-    let end = Instant::now() + COVER;
-    while store.is_pending(sequence)? {
-        if Instant::now() > end {
-            let late = "the ledger was not stored outside in time for the checkpoint";
-            return Err(BackupError::NoCheckpoint(late.to_owned()));
+impl Cover for Ledger {
+    /// Waits until it is stored outside up to this number.
+    async fn cover(&mut self, sequence: u64) -> Result<(), BackupError> {
+        let end = Instant::now() + COVER;
+        while !self.confirmed.load(Ordering::Acquire) || self.store.is_pending(sequence)? {
+            if Instant::now() > end {
+                let late = "the ledger was not stored outside in time for the checkpoint";
+                return Err(BackupError::NoCheckpoint(late.to_owned()));
+            }
+            sleep(IDLE).await;
         }
-        sleep(IDLE).await;
+        Ok(())
     }
-    Ok(())
 }

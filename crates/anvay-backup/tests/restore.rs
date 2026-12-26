@@ -6,9 +6,10 @@ mod store;
 mod support;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use anvay_backup::{BackupError, Places, Urls, Wanted, restore};
+use anvay_backup::{BackupError, Cover, Places, Urls, Wanted, restore};
 use anvay_core::Action;
 use anvay_storage::StoreError;
 use store::NOW;
@@ -17,6 +18,17 @@ use store::facts::scope;
 use support::bucket::{Bucket, keys};
 use support::{Disks, OTHER, Shop, assert_isolated, copy_folder, files, restore_newest};
 use uuid::Uuid;
+
+/// Is in time before the files are copied, but not after.
+struct Late(usize);
+
+impl Cover for Late {
+    fn cover(&mut self, _: u64) -> impl Future<Output = Result<(), BackupError>> + Send {
+        self.0 += 1;
+        let late = BackupError::NoCheckpoint("late".to_owned());
+        std::future::ready(if self.0 == 1 { Ok(()) } else { Err(late) })
+    }
+}
 
 /// Makes a checkpoint, then erases a review and withdraws access, and stores that outside.
 async fn lose_after_changes(shop: &mut Shop) -> (Uuid, Uuid) {
@@ -264,14 +276,106 @@ async fn v10b_20_buckets_work_like_folders_with_their_own_keys() {
     assert_eq!(shop.store.pending_control().unwrap().changes, 1);
     bucket.set_down(false);
     shop.publisher.publish().await.unwrap();
+    // A mark that is stored although its answer is lost, with another change before the retry.
+    shop.put(Action::Promote, false);
+    bucket.lose_answer("mark");
+    let error = shop.publisher.publish().await.unwrap_err().to_string();
+    assert!(error.contains("lost for [hidden]"), "{error}");
+    shop.put(Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
     assert_eq!(shop.store.pending_control().unwrap().changes, 0);
     drop(shop);
     let done = restore_newest(&places(), &disks.at("new")).await.unwrap();
-    assert_eq!(done.changes, 5);
+    assert_eq!(done.changes, 7);
     assert_restored(&disks.at("new"), places(), kept, erased);
     let asked = bucket.asked();
     assert!(asked.iter().all(|(key, bucket)| *key == format!("{bucket}-key")));
     for name in ["checkpoints", "ledger", "mark"] {
         assert!(asked.iter().any(|(_, bucket)| bucket == name));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_06_15_accepting_unmarked_changes_can_be_continued() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    let (kept, erased) = lose_after_changes(&mut shop).await;
+    copy_folder(&disks.at("mark"), &disks.at("older-mark"));
+    shop.put(Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
+    drop(shop);
+    fs::remove_dir_all(disks.at("mark")).unwrap();
+    fs::rename(disks.at("older-mark"), disks.at("mark")).unwrap();
+    let marks = files(&disks.at("mark"))[0].parent().unwrap().to_owned();
+    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
+    let to = disks.at("new");
+    // The new mark cannot be made, once all is applied.
+    fs::set_permissions(&marks, fs::Permissions::from_mode(0o500)).unwrap();
+    let stopped = restore(&disks.places(), &to, accepted).await;
+    assert_isolated(&stopped, &to, "cannot be used");
+    fs::set_permissions(&marks, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_isolated(&restore_newest(&disks.places(), &to).await, &to, "1 changes after its mark");
+    // The files are all there, so the checkpoint is not needed any more.
+    fs::remove_dir_all(disks.at("checkpoints").join(marks.file_name().unwrap())).unwrap();
+    let done = restore(&disks.places(), &to, accepted).await.unwrap();
+    assert_eq!(done.changes, 5);
+    assert_restored(&to, disks.places(), kept, erased);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_06_11_what_a_refused_copy_left_in_the_ledger_can_be_passed_over() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    drop(shop);
+    copy_folder(&disks.at("data"), &disks.at("clone"));
+    let mut shop = Shop::reopen(&disks.at("data"), disks.places());
+    let mut clone = Shop::reopen(&disks.at("clone"), disks.places());
+    clone.publisher.check().await.unwrap();
+    shop.put(Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
+    clone.put(Action::Operate, true);
+    clone.put(Action::Operate, true);
+    assert!(matches!(clone.publisher.publish().await, Err(BackupError::Replaced)));
+    drop((shop, clone));
+    let to = disks.at("new");
+    assert_isolated(&restore_newest(&disks.places(), &to).await, &to, "1 changes after its mark");
+    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
+    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 1);
+    let shop = Shop::reopen(&to, disks.places());
+    let may = |action| shop.store.check_access(&shop.caller, &scope(store::SCOPE), action, || NOW);
+    may(Action::Promote).unwrap();
+    may(Action::Operate).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_13_a_backup_that_fails_leaves_no_copy_and_nobody_else_can_read_one() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.capture("a review");
+    shop.back_up(7).await.unwrap();
+    let folder = disks.at("checkpoints").join(shop.store.store_id().to_string());
+    for folder in [&folder, &disks.at("ledger").join(folder.file_name().unwrap())] {
+        if folder.exists() {
+            assert_eq!(fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+    }
+    let before = files(&folder);
+    fs::rename(disks.at("ledger"), disks.at("away")).unwrap();
+    shop.put(Action::Promote, false);
+    assert!(shop.back_up(7).await.is_err());
+    assert_eq!(files(&folder), before);
+    // Also if that happens only after the files were copied.
+    fs::rename(disks.at("away"), disks.at("ledger")).unwrap();
+    shop.publisher.publish().await.unwrap();
+    let late = anvay_backup::back_up(&shop.store, &shop.places, 7, NOW, &mut Late(0)).await;
+    assert!(late.is_err());
+    assert_eq!(files(&folder), before);
+    // One that cannot be read does not keep others from being made.
+    let manifest = before.iter().find(|file| file.ends_with("manifest.json")).unwrap();
+    fs::write(manifest, "{}").unwrap();
+    let store_id = shop.store.store_id();
+    assert_eq!(anvay_backup::newest_made_at(&shop.places, store_id).await.unwrap(), None);
+    shop.back_up(7).await.unwrap();
+    assert_eq!(anvay_backup::newest_made_at(&shop.places, store_id).await.unwrap(), Some(NOW));
 }

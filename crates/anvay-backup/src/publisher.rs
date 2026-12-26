@@ -1,9 +1,11 @@
 //! Stores the ledger outside the store, and then the mark for it.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anvay_storage::Store;
 
+use crate::checkpoints::Cover;
 use crate::ledger::{Mark, Part};
 use crate::{BackupError, Places, blocking};
 
@@ -16,13 +18,20 @@ pub struct Publisher {
     places: Arc<Places>,
     /// The newest mark, once it is known to be of this store.
     mark: Option<Mark>,
+    confirmed: Arc<AtomicBool>,
 }
 
 impl Publisher {
     #[must_use]
     pub fn new(store: Arc<Store>, places: Arc<Places>) -> Self {
         store.expect_stored();
-        Self { store, places, mark: None }
+        Self { store, places, mark: None, confirmed: Arc::default() }
+    }
+
+    /// Tells whether this copy of the store is known to be the one that goes on.
+    #[must_use]
+    pub fn confirmed(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.confirmed)
     }
 
     /// Checks that no other copy of the store has gone on with the ledger.
@@ -32,19 +41,25 @@ impl Publisher {
     pub async fn check(&mut self) -> Result<(), BackupError> {
         let store_id = self.store.store_id();
         match &self.mark {
-            Some(mark) => {
-                let next = Mark::read(&self.places.mark, store_id, mark.number + 1).await?;
-                if next.is_none() { Ok(()) } else { Err(BackupError::Replaced) }
-            }
+            Some(mark) => match Mark::read(&self.places.mark, store_id, mark.number + 1).await? {
+                Some(next) => self.adopt(next).await,
+                None => Ok(()),
+            },
             None => self.begin().await,
         }
     }
 
     async fn begin(&mut self) -> Result<(), BackupError> {
         let store_id = self.store.store_id();
-        let Some(mark) = Mark::newest(&self.places.mark, store_id).await? else {
-            return self.make_first().await;
-        };
+        match Mark::newest(&self.places.mark, store_id).await? {
+            Some(mark) => self.adopt(mark).await,
+            None => self.make_first().await,
+        }
+    }
+
+    /// Goes on from a mark that is there, if this copy of the store has made it. It may not
+    /// know that, if the answer was lost or it was stopped before it could note it.
+    async fn adopt(&mut self, mark: Mark) -> Result<(), BackupError> {
         let store = Arc::clone(&self.store);
         let head = mark.head;
         let (writer, own, stored) = blocking(move || {
@@ -59,6 +74,7 @@ impl Publisher {
             self.note(head.sequence).await?;
         }
         self.mark = Some(mark);
+        self.confirmed.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -73,10 +89,8 @@ impl Publisher {
             return Err(self.places.mark.unexpected("the marks of this store are missing"));
         }
         let mark = Mark::first(self.store.store_id(), writer, base);
-        mark.create(&self.places.mark).await?;
-        self.note(base.sequence).await?;
-        self.mark = Some(mark);
-        Ok(())
+        let there = mark.create(&self.places.mark).await?;
+        self.adopt(there.unwrap_or(mark)).await
     }
 
     async fn note(&self, sequence: u64) -> Result<(), BackupError> {
@@ -110,10 +124,15 @@ impl Publisher {
             let Places { ledger, mark: marks, .. } = &*self.places;
             let head = Part::create(ledger, mark.store_id, mark.writer, &entries).await?;
             let next = mark.next(mark.writer, head);
-            next.create(marks).await?;
-            self.note(head.sequence).await?;
-            self.mark = Some(next);
+            let there = next.create(marks).await?;
+            self.adopt(there.unwrap_or(next)).await?;
         }
         Ok(())
+    }
+}
+
+impl Cover for Publisher {
+    async fn cover(&mut self, _: u64) -> Result<(), BackupError> {
+        self.publish().await
     }
 }

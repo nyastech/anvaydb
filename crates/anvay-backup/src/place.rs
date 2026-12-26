@@ -2,7 +2,9 @@
 
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::fs::DirBuilder;
 use std::io::ErrorKind;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,13 +21,22 @@ use object_store::{
 use sha2::{Digest, Sha256};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Semaphore;
+use tokio::task::spawn_blocking;
+use tokio::time::timeout;
+use url::{Host, Url};
 
 use crate::BackupError;
 use crate::settings::{Keys, SettingsError, nested, real};
 
 const CONNECT: Duration = Duration::from_secs(5);
-/// For one request, which moves at most one part of a file.
-const REQUEST: Duration = Duration::from_secs(60);
+/// How long nothing may arrive. A large file as a whole can take longer.
+const SILENCE: Duration = Duration::from_secs(60);
+const RETRYING: Duration = Duration::from_secs(180);
+/// How long a folder may take to answer, as on a disk of another machine.
+const OPEN: Duration = Duration::from_secs(10);
+/// Calls that may wait for that at once.
+const OPENING: usize = 4;
 const RETRIES: usize = 2;
 const PART: usize = 8 * 1024 * 1024;
 /// Parts of one file that are sent at once.
@@ -33,13 +44,23 @@ const PARTS: usize = 2;
 const READ: usize = 256 * 1024;
 
 enum Location {
-    Folder(PathBuf),
-    Bucket { service: String, bucket: String, prefix: Path, client: Arc<AmazonS3> },
+    Folder {
+        folder: PathBuf,
+        /// Held by each call that opens it.
+        opening: Arc<Semaphore>,
+    },
+    Bucket {
+        bucket: String,
+        prefix: Path,
+        client: Arc<AmazonS3>,
+    },
 }
 
 pub struct Place {
     name: &'static str,
     location: Location,
+    /// What no message may have in it.
+    secrets: Vec<String>,
 }
 
 /// The size and hash of a file.
@@ -75,14 +96,14 @@ impl Summing {
 }
 
 /// Whether nobody else on the network can read what is sent there.
-fn is_private(endpoint: &str) -> bool {
-    let Some(rest) = endpoint.strip_prefix("http://") else {
-        return endpoint.starts_with("https://");
+fn is_private(endpoint: &Url) -> bool {
+    let local = match endpoint.host() {
+        Some(Host::Domain(name)) => name == "localhost",
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        None => false,
     };
-    let host = rest.split('/').next().unwrap_or_default();
-    let host = host.rsplit_once(':').map_or(host, |(host, _)| host);
-    let address = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
-    host == "localhost" || address.is_ok_and(|address| address.is_loopback())
+    endpoint.scheme() == "https" || endpoint.scheme() == "http" && local
 }
 
 fn client(name: &'static str, bucket: &str, keys: Keys) -> Result<AmazonS3, SettingsError> {
@@ -90,11 +111,14 @@ fn client(name: &'static str, bucket: &str, keys: Keys) -> Result<AmazonS3, Sett
     let (Some(id), Some(secret), Some(region)) = (keys.id, keys.secret, keys.region) else {
         return Err(SettingsError::Keys(name));
     };
-    let options = ClientOptions::new().with_connect_timeout(CONNECT).with_timeout(REQUEST);
+    let options = ClientOptions::new()
+        .with_connect_timeout(CONNECT)
+        .with_timeout_disabled()
+        .with_read_timeout(SILENCE);
     let retry = RetryConfig {
         backoff: BackoffConfig::default(),
         max_retries: RETRIES,
-        retry_timeout: REQUEST,
+        retry_timeout: RETRYING,
     };
     let mut builder = AmazonS3Builder::new()
         .with_bucket_name(bucket)
@@ -108,10 +132,14 @@ fn client(name: &'static str, bucket: &str, keys: Keys) -> Result<AmazonS3, Sett
     }
     let mut plain = false;
     if let Some(endpoint) = keys.endpoint {
-        if !is_private(&endpoint) {
+        let url = Url::parse(&endpoint).map_err(|_| SettingsError::Client(name))?;
+        if !url.username().is_empty() || url.password().is_some() {
+            return Err(SettingsError::Client(name));
+        }
+        if !is_private(&url) {
             return Err(SettingsError::Plain(name));
         }
-        plain = endpoint.starts_with("http://");
+        plain = url.scheme() == "http";
         builder = builder.with_endpoint(endpoint);
     }
     let builder = builder.with_client_options(options.with_allow_http(plain));
@@ -126,7 +154,9 @@ impl Place {
             if !path.is_absolute() || path.parent().is_none() {
                 return Err(wrong);
             }
-            return Ok(Self { name, location: Location::Folder(path) });
+            let opening = Arc::new(Semaphore::new(OPENING));
+            let location = Location::Folder { folder: path, opening };
+            return Ok(Self { name, location, secrets: Vec::new() });
         }
         let Some(path) = url.strip_prefix("s3://") else { return Err(wrong) };
         let (bucket, prefix) = path.split_once('/').unwrap_or((path, ""));
@@ -135,11 +165,11 @@ impl Place {
             return Err(wrong);
         }
         let prefix = Path::parse(prefix.trim_end_matches('/')).map_err(|_| wrong)?;
-        let service = keys.endpoint.clone().unwrap_or_default();
-        let service = service.trim_end_matches('/').to_ascii_lowercase();
+        let secrets =
+            [&keys.id, &keys.secret, &keys.token].into_iter().flatten().cloned().collect();
         let client = Arc::new(client(name, bucket, keys)?);
         let bucket = bucket.to_owned();
-        Ok(Self { name, location: Location::Bucket { service, bucket, prefix, client } })
+        Ok(Self { name, location: Location::Bucket { bucket, prefix, client }, secrets })
     }
 
     pub const fn name(&self) -> &'static str {
@@ -148,27 +178,33 @@ impl Place {
 
     pub fn folder(&self) -> Option<&FilePath> {
         match &self.location {
-            Location::Folder(folder) => Some(folder),
+            Location::Folder { folder, .. } => Some(folder),
             Location::Bucket { .. } => None,
         }
     }
 
     pub fn overlaps(&self, other: &Self) -> bool {
         match (&self.location, &other.location) {
-            (Location::Folder(a), Location::Folder(b)) => nested(&real(a), &real(b)),
+            (Location::Folder { folder: a, .. }, Location::Folder { folder: b, .. }) => {
+                nested(&real(a), &real(b))
+            }
             (
-                Location::Bucket { service: at, bucket: a, prefix: from, .. },
-                Location::Bucket { service: other_at, bucket: b, prefix: other_from, .. },
+                Location::Bucket { bucket: a, prefix: from, .. },
+                Location::Bucket { bucket: b, prefix: other_from, .. },
             ) => {
                 let inside = |a: &Path, b: &Path| a.prefix_match(b).is_some();
-                at == other_at && a == b && (inside(from, other_from) || inside(other_from, from))
+                // One service can have several addresses, so those are not compared.
+                a == b && (inside(from, other_from) || inside(other_from, from))
             }
             _ => false,
         }
     }
 
-    const fn failed(&self, source: Error) -> BackupError {
-        BackupError::Place { place: self.name, source }
+    /// Services repeat keys in some of their answers.
+    fn failed(&self, error: &Error) -> BackupError {
+        let secrets = self.secrets.iter().filter(|secret| !secret.is_empty());
+        let why = secrets.fold(error.to_string(), |why, secret| why.replace(secret, "[hidden]"));
+        BackupError::Place { place: self.name, why }
     }
 
     pub fn unexpected(&self, what: impl Into<String>) -> BackupError {
@@ -176,18 +212,39 @@ impl Place {
     }
 
     /// The store, and where in it everything is. A folder must exist: if it is where a disk
-    /// belongs that is not mounted, creating it would write to the wrong disk.
-    fn open(&self) -> Result<(Arc<dyn ObjectStore>, Path), BackupError> {
-        match &self.location {
-            Location::Folder(folder) => {
-                let opened = LocalFileSystem::new_with_prefix(folder);
-                let opened = opened.map_err(|error| self.failed(error))?.with_fsync(true);
-                Ok((Arc::new(opened), Path::default()))
-            }
+    /// belongs that is not mounted, creating it would write to the wrong disk. What is put
+    /// in it under `new` is only for this user.
+    async fn open(&self, new: Option<&str>) -> Result<(Arc<dyn ObjectStore>, Path), BackupError> {
+        let (folder, opening) = match &self.location {
+            Location::Folder { folder, opening } => (folder.clone(), Arc::clone(opening)),
             Location::Bucket { prefix, client, .. } => {
-                Ok((Arc::<AmazonS3>::clone(client), prefix.clone()))
+                return Ok((Arc::<AmazonS3>::clone(client), prefix.clone()));
             }
-        }
+        };
+        let new = new.and_then(|key| key.split('/').next()).map(|name| folder.join(name));
+        let open = async {
+            // A disk that hangs keeps this place, and so not one thread for each try.
+            let place = opening.acquire_owned().await.ok()?;
+            let opened = spawn_blocking(move || {
+                let _place = place;
+                let store = LocalFileSystem::new_with_prefix(folder)?.with_fsync(true);
+                if let Some(new) = new {
+                    match DirBuilder::new().mode(0o700).create(new) {
+                        Err(error) if error.kind() != ErrorKind::AlreadyExists => {
+                            let source = Box::new(error);
+                            return Err(Error::Generic { store: "folder", source });
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(store)
+            });
+            opened.await.ok()
+        };
+        let late = || BackupError::Place { place: self.name, why: "it does not answer".to_owned() };
+        let opened = timeout(OPEN, open).await.ok().flatten().ok_or_else(late)?;
+        let opened = opened.map_err(|error| self.failed(&error))?;
+        Ok((Arc::new(opened), Path::default()))
     }
 
     fn at(prefix: &Path, key: &str) -> Path {
@@ -196,7 +253,7 @@ impl Place {
 
     /// Stores something new. If the key is taken already, returns what is there.
     pub async fn create(&self, key: &str, bytes: Bytes) -> Result<Option<Bytes>, BackupError> {
-        let (store, prefix) = self.open()?;
+        let (store, prefix) = self.open(Some(key)).await?;
         let path = Self::at(&prefix, key);
         match store.put_opts(&path, bytes.into(), PutMode::Create.into()).await {
             Ok(_) => Ok(None),
@@ -204,45 +261,45 @@ impl Place {
                 let there = self.read(key).await?;
                 there.map(Some).ok_or_else(|| self.unexpected(format!("{key} is gone again")))
             }
-            Err(error) => Err(self.failed(error)),
+            Err(error) => Err(self.failed(&error)),
         }
     }
 
     pub async fn read(&self, key: &str) -> Result<Option<Bytes>, BackupError> {
-        let (store, prefix) = self.open()?;
+        let (store, prefix) = self.open(None).await?;
         let read = async { store.get(&Self::at(&prefix, key)).await?.bytes().await };
         match read.await {
             Ok(bytes) => Ok(Some(bytes)),
             Err(Error::NotFound { .. }) => Ok(None),
-            Err(error) => Err(self.failed(error)),
+            Err(error) => Err(self.failed(&error)),
         }
     }
 
     /// Every key under this one, or all, in order.
     pub async fn list(&self, under: &str) -> Result<Vec<String>, BackupError> {
-        let (store, prefix) = self.open()?;
+        let (store, prefix) = self.open(None).await?;
         let under = Self::at(&prefix, under);
         let found = store.list(Some(&under)).map_ok(|object| {
             let parts = object.location.parts().skip(prefix.parts().count());
             parts.collect::<Path>().to_string()
         });
-        let mut keys: Vec<_> = found.try_collect().await.map_err(|error| self.failed(error))?;
+        let mut keys: Vec<_> = found.try_collect().await.map_err(|error| self.failed(&error))?;
         keys.sort_unstable();
         Ok(keys)
     }
 
     pub async fn delete(&self, key: &str) -> Result<(), BackupError> {
-        let (store, prefix) = self.open()?;
+        let (store, prefix) = self.open(None).await?;
         match store.delete(&Self::at(&prefix, key)).await {
             Err(Error::NotFound { .. }) | Ok(()) => Ok(()),
-            Err(error) => Err(self.failed(error)),
+            Err(error) => Err(self.failed(&error)),
         }
     }
 
     /// The names of what is directly under this key.
     pub async fn names(&self, under: &str) -> Result<BTreeSet<String>, BackupError> {
         let mut names = BTreeSet::new();
-        if let Location::Folder(folder) = &self.location {
+        if let Location::Folder { folder, .. } = &self.location {
             let mut entries = match tokio::fs::read_dir(folder.join(under)).await {
                 Err(error) if error.kind() == ErrorKind::NotFound => return Ok(names),
                 entries => entries?,
@@ -263,7 +320,7 @@ impl Place {
 
     /// Deletes all under this key, with what is left of copies that were interrupted.
     pub async fn delete_all(&self, under: &str) -> Result<(), BackupError> {
-        if let Location::Folder(folder) = &self.location {
+        if let Location::Folder { folder, .. } = &self.location {
             // The list leaves out files that were not completed, and they can have anything.
             return match tokio::fs::remove_dir_all(folder.join(under)).await {
                 Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
@@ -278,11 +335,11 @@ impl Place {
 
     /// Copies a file there.
     pub async fn upload(&self, key: &str, from: &FilePath) -> Result<Sum, BackupError> {
-        let (store, prefix) = self.open()?;
+        let (store, prefix) = self.open(Some(key)).await?;
         let mut file = File::open(from).await?;
         let mut sum = Summing::new();
         let upload = store.put_multipart(&Self::at(&prefix, key)).await;
-        let upload = upload.map_err(|error| self.failed(error))?;
+        let upload = upload.map_err(|error| self.failed(&error))?;
         let mut upload = WriteMultipart::new_with_chunk_size(upload, PART);
         let mut buffer = vec![0; READ];
         loop {
@@ -290,24 +347,24 @@ impl Place {
             let Some(bytes) = buffer.get(..read).filter(|bytes| !bytes.is_empty()) else { break };
             sum.add(bytes);
             let room = upload.wait_for_capacity(PARTS).await;
-            room.map_err(|error| self.failed(error))?;
+            room.map_err(|error| self.failed(&error))?;
             upload.write(bytes);
         }
-        upload.finish().await.map_err(|error| self.failed(error))?;
+        upload.finish().await.map_err(|error| self.failed(&error))?;
         Ok(sum.sum())
     }
 
     /// Reads a file from there, and writes it to `to` if that is given, which is synced.
     pub async fn download(&self, key: &str, to: Option<&FilePath>) -> Result<Sum, BackupError> {
-        let (store, prefix) = self.open()?;
+        let (store, prefix) = self.open(None).await?;
         let got = store.get(&Self::at(&prefix, key)).await;
-        let mut parts = got.map_err(|error| self.failed(error))?.into_stream();
+        let mut parts = got.map_err(|error| self.failed(&error))?.into_stream();
         let mut file = match to {
             Some(to) => Some(File::create_new(to).await?),
             None => None,
         };
         let mut sum = Summing::new();
-        while let Some(bytes) = parts.try_next().await.map_err(|error| self.failed(error))? {
+        while let Some(bytes) = parts.try_next().await.map_err(|error| self.failed(&error))? {
             sum.add(&bytes);
             if let Some(file) = &mut file {
                 file.write_all(&bytes).await?;

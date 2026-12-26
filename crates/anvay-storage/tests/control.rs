@@ -51,7 +51,7 @@ fn copy(checkpoint: &Checkpoint, to: &Path) {
 }
 
 fn restore(checkpoint: &Checkpoint, to: &Path) -> (Isolation, Store) {
-    let mut isolation = Isolation::begin(to, Uuid::nil()).unwrap();
+    let mut isolation = Isolation::begin(to, Uuid::nil(), String::new()).unwrap();
     let copied = isolation.copy_once(|to| {
         copy(checkpoint, to);
         Ok::<_, StoreError>(())
@@ -134,7 +134,7 @@ fn v10b_05_an_entry_that_does_not_follow_is_refused() {
 fn v10b_14_only_an_empty_folder_is_isolated() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("notes.txt"), "mine").unwrap();
-    assert!(Isolation::begin(dir.path(), Uuid::nil()).is_err());
+    assert!(Isolation::begin(dir.path(), Uuid::nil(), String::new()).is_err());
     let left: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(left, ["notes.txt"]);
 }

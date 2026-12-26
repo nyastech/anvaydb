@@ -202,7 +202,7 @@ anvaydb restore --data-dir ./restored \
   were still pending. Repeat them before you start the restored server.**
 - If the ledger does not match the mark, no server opens the folder, and the message says why.
   Run the same command again once the reason is gone.
-- An old server that still runs stops within about half a minute. What it stored meanwhile is not in
+- An old server that still runs stops within about two minutes, if it can reach the mark. What it stored meanwhile is not in
   the restored one.
 - `anvaydb backup` makes a checkpoint while the server is stopped. See
   [decision 0013](docs/decisions/0013-backups-and-restore.md).
