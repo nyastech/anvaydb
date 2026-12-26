@@ -148,7 +148,7 @@ fn write(directory: &Path, format: Format) -> Result<(), StoreError> {
     sync(directory)
 }
 
-fn sync(directory: &Path) -> Result<(), StoreError> {
+pub fn sync(directory: &Path) -> Result<(), StoreError> {
     Ok(File::open(directory)?.sync_all()?)
 }
 

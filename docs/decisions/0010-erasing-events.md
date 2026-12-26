@@ -64,7 +64,13 @@ names the erasures that already cover its events.
 - RocksDB deletes a replaced file only when no read uses it and no older compaction is
   still running. An erasure is complete only when those files are gone too. Others are
   purged meanwhile.
-- An erasure that fails is tried again later and later, without holding up the others.
+- The files of an earlier text index have to be gone as well. If one cannot be removed, no
+  erasure completes, and the log says so.
+- Removed files are synced away before an erasure completes, or a power loss could bring
+  them back.
+- An erasure that cannot be purged is tried again later and later, without holding up the
+  others. Rewriting files is shared: while a file cannot be rewritten or deleted, no
+  erasure completes, though all are still hidden and purged.
 - Compaction can move RocksDB to a new log between two writes. While files are
   rewritten, and only then, the check of the live log accepts that it is gone if there
   is a newer one. A log lost at that very time is noticed at the next start, since
@@ -73,7 +79,9 @@ names the erasures that already cover its events.
 ## Stores of an earlier version
 At the first start, the facts and keys that rest on each event are listed once. Such a
 store can have a damaged fact whose sources cannot be read. No erasure in its scope then
-completes, though its events are hidden at once. The log and the metrics show it. Such a
+completes, though its events are hidden at once. The log and the metrics show it. If the
+list of facts itself cannot be read to its end, nobody knows whose facts are missing, so
+this then holds for all scopes until the store is repaired. Such a
 store may also not say which sets of vectors were dropped, so the first erasure rewrites all
 files with vectors.
 
@@ -86,7 +94,8 @@ files with vectors.
   sources are erased.
 - The hash of an erased content can stay in old blocks of files with keys until RocksDB
   compacts them in its normal course.
-- What was sent to an embedding provider before the erasure is not recalled from there.
+- What was sent to an embedding provider before the erasure is not recalled from there. A
+  text that was read just before can still be sent just after it. It is not sent again.
 - A reply that was being sent while the erasure was acknowledged still arrives.
 - File systems and disks can keep old blocks. Use an encrypted disk if that matters.
 - Copies made of the data directory are not reached. Phase 7 covers backups.

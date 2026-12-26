@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 use super::{Erasure, ErasureState, Unfinished, erasure_key, unfinished_key};
 use crate::capture::event_key;
+use crate::format::sync;
 use crate::keys::{ERASURES, EVENTS, FAMILIES, KNOWLEDGE, Key, Kind, META, VECTORS};
 use crate::vectors::end_of;
 use crate::{Store, StoreError, wal};
@@ -98,7 +99,14 @@ impl Store {
         // While it writes another file, RocksDB leaves deleting to its next job, which may
         // be hours away. This gives it one.
         let gone = || Ok(self.unused_files(&database)?.is_disjoint(&replaced.0));
-        self.while_log_moves(|| Ok(self.start_new_manifest(&database)? && wait_until(SOON, gone)?))
+        self.while_log_moves(|| {
+            if !self.start_new_manifest(&database)? || !wait_until(SOON, gone)? {
+                return Ok(false);
+            }
+            // Or a power loss could bring the files back.
+            sync(&database)?;
+            Ok(true)
+        })
     }
 
     fn while_log_moves<T>(

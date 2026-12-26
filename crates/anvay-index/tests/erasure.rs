@@ -171,3 +171,36 @@ fn v10a_13_the_index_follows_while_its_files_are_rewritten() {
     assert_matches_rebuild(&store, &index);
     assert!(find(&index, &caller, "door").len() > 15);
 }
+
+#[test]
+fn v10a_12_an_earlier_index_that_cannot_be_removed_keeps_its_text_from_counting_as_gone() {
+    use std::fs::{Permissions, set_permissions};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = eraser(&store);
+    let id = capture(&store, &caller, "door");
+    let index = TextIndex::open(Arc::clone(&store), dir.path());
+    catch_up(&index);
+    // What a rebuild leaves behind if it cannot remove the index from before.
+    let (live, files) = (live_folder(dir.path()), segments(dir.path()));
+    let old = live.with_file_name(Uuid::now_v7().simple().to_string());
+    let locked = old.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    for name in files.iter().map(String::as_str).chain(["OWNER"]) {
+        std::fs::copy(live.join(name), old.join(name)).unwrap();
+    }
+    std::fs::write(locked.join("text"), "door").unwrap();
+    set_permissions(&locked, Permissions::from_mode(0o500)).unwrap();
+    erase(&store, &caller, &[id]);
+    purge(&store);
+    catch_up(&index);
+    let done = index.rewrite();
+    let owned = old.join("OWNER").exists();
+    set_permissions(&locked, Permissions::from_mode(0o700)).unwrap();
+    assert!(!matches!(done, Ok(true)), "it counts as gone");
+    assert!(owned, "nobody could tell any more whose it is");
+    assert!(index.rewrite().unwrap());
+    assert!(!old.exists());
+}

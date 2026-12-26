@@ -627,6 +627,8 @@ def check_erasures(workload: dict, runs: list, shares: list, metrics: dict) -> l
                 return [f"run {number} did not complete every erasure"]
             if not all(is_time(time) for time in group["erase_ms"] + group["complete_s"]):
                 return [f"run {number} holds an unusable time"]
+        if not is_time(run["seconds"]):
+            return [f"run {number} holds an unusable time"]
         # Some may be under way when the run ends, and the rate must have been kept.
         for name in ("recalls", "captures"):
             if run[name] < 0.95 * workload[f"{name}_per_second"] * run["seconds"]:

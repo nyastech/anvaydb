@@ -45,6 +45,22 @@ fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
+fn remove(path: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(path)? {
+        let entry = entry?;
+        if entry.file_name() == OWNER {
+            continue;
+        }
+        if entry.file_type()?.is_dir() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::remove_file(entry.path())?;
+        }
+    }
+    File::open(path)?.sync_all()?;
+    fs::remove_dir_all(path)
+}
+
 impl Folder {
     pub fn new(data_dir: &Path, store: Uuid) -> Self {
         let maker = Maker { format: FORMAT, analyzer: ANALYZER, store };
@@ -87,7 +103,18 @@ impl Folder {
         File::open(&self.root)?.sync_all()
     }
 
-    /// Removes this store's other generations. Folders that it did not make, or
+    /// Removes a generation. The owner's name goes last, or what a crash leaves behind
+    /// would never be cleaned up.
+    pub fn remove(&self, generation: Uuid) -> io::Result<()> {
+        remove(&self.path(generation))
+    }
+
+    /// Makes the removal of files from a generation durable.
+    pub fn sync(&self, generation: Uuid) -> io::Result<()> {
+        File::open(self.path(generation))?.sync_all()
+    }
+
+    /// Removes this store's other generations for good. Folders that it did not make, or
     /// cannot tell, are left alone.
     pub fn clean(&self, keep: Option<Uuid>) -> io::Result<()> {
         let keep = keep.map(|generation| self.path(generation));
@@ -101,9 +128,9 @@ impl Folder {
             if Some(&path) != keep.as_ref()
                 && owner.is_some_and(|owner| owner.store == self.maker.store)
             {
-                fs::remove_dir_all(path)?;
+                remove(&path)?;
             }
         }
-        Ok(())
+        File::open(&self.root)?.sync_all()
     }
 }

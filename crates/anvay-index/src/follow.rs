@@ -301,7 +301,13 @@ impl TextIndex {
     pub fn rewrite(&self) -> Result<bool, IndexError> {
         // A generation that is being built may have read a text before it was removed.
         let _building = self.building.lock().unwrap_or_else(PoisonError::into_inner);
-        self.live().map_or(Ok(false), |live| live.generation.rewrite())
+        let Some(live) = self.live() else { return Ok(false) };
+        // An earlier generation that could not be removed still has all its text.
+        self.folder.clean(Some(live.id))?;
+        let rewritten = live.generation.rewrite()?;
+        // Or a power loss could bring the files back.
+        self.folder.sync(live.id)?;
+        Ok(rewritten)
     }
 
     /// `keep` stays until the new generation replaces it.
@@ -313,7 +319,7 @@ impl TextIndex {
         let result = self.build(id);
         if result.is_err() && self.folder.live() != Some(id) {
             // Or repeated attempts on a full disk would keep it full.
-            if let Err(error) = std::fs::remove_dir_all(self.folder.path(id)) {
+            if let Err(error) = self.folder.remove(id) {
                 tracing::warn!(%error, "an unfinished text index was not removed");
             }
         }

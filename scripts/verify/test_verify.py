@@ -397,6 +397,8 @@ class GateTest(unittest.TestCase):
             (with_last(group(5, 6.0) | {"complete_s": []}), "every erasure"),
             (with_last(group(5, float("nan"))), "unusable time"),
             (with_last(group(5, 7.0)), "erase_10000_max_ms"),
+            ({"seconds": 0, "recalls": 0, "captures": 0}, "unusable time"),
+            ({"seconds": -10.0, "recalls": 0, "captures": 0}, "unusable time"),
             ({"recalls": 30}, "keep up its recalls"),
             ({"captures": 5}, "keep up its captures"),
             ({"looked_for": 3}, "look for"),

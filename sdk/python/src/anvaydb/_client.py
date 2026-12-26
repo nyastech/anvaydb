@@ -146,6 +146,11 @@ class Erased:
     not_found: tuple[str, ...]
 
 
+def _pause(deadline: float) -> None:
+    """Waits before asking again, but not beyond the deadline."""
+    time.sleep(max(0.0, min(0.1, deadline - time.monotonic())))
+
+
 def _event(item: Mapping[str, Any]) -> Event:
     context = item["context"]
     return Event(
@@ -572,7 +577,7 @@ class Client:
                 return
             if status == "failed":
                 raise AnvayError("the event's processing failed; an operator can replay it")
-            time.sleep(min(0.1, left))
+            _pause(deadline)
 
     def erase(
         self, scope: str, event_ids: Iterable[str], *, timeout: float | None = None
@@ -593,7 +598,9 @@ class Client:
         return self._send("GET", f"/v1/erasures/{quote(erasure_id, safe='')}", timeout=timeout)
 
     def wait_until_erased(self, erased: Erased, *, timeout: float = 60.0) -> None:
-        """Returns once no file of the server has the data."""
+        """Returns once no file of the server has the data of the events that were found.
+        Check ``erased.not_found`` as well: those are not in the scope, and may still
+        exist in another one."""
         deadline = time.monotonic() + timeout
         for erasure_id in erased.erasures:
             while True:
@@ -605,7 +612,7 @@ class Client:
                     status = found["status"]
                 if status == "complete":
                     break
-                time.sleep(min(0.1, left))
+                _pause(deadline)
 
     def _send(
         self, method: str, path: str, body: Any = None, *, timeout: float | None = None
