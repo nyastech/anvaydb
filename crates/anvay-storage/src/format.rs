@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::StoreError;
+use crate::isolation::is_isolated;
 use crate::wal::LiveLog;
 
 pub const FORMAT_VERSION: u32 = 2;
@@ -38,9 +39,16 @@ pub struct DataDir {
 }
 
 impl DataDir {
-    /// Locks the directory, then reads its format or creates a new one.
-    pub fn open(path: &Path) -> Result<Self, StoreError> {
+    /// Locks the directory, then reads its format or creates a new one. One that is being
+    /// restored is opened only with `isolated`.
+    pub fn open(path: &Path, isolated: bool) -> Result<Self, StoreError> {
         let path = &std::path::absolute(path)?;
+        let check = || match (is_isolated(path)?, isolated) {
+            (true, false) => Err(StoreError::Isolated),
+            (false, true) => Err(StoreError::Inconsistent("it is not being restored")),
+            _ => Ok(()),
+        };
+        check()?;
         let file = path.join("FORMAT");
         if file.try_exists()? {
             // Refuses an unsupported store before the lock file is created. The
@@ -48,12 +56,9 @@ impl DataDir {
             read(&file)?;
         }
         create_private(path)?;
-        let lock =
-            OpenOptions::new().create(true).truncate(false).write(true).open(path.join("LOCK"))?;
-        lock.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => StoreError::Locked,
-            TryLockError::Error(error) => StoreError::Io(error),
-        })?;
+        let lock = lock(path)?;
+        // Again, since it may have changed before the lock.
+        check()?;
         let format = if file.try_exists()? {
             read(&file)?
         } else if path.join("db").try_exists()? {
@@ -117,6 +122,17 @@ impl DataDir {
     }
 }
 
+/// Makes this process the only one that uses the directory, until the file is dropped.
+pub fn lock(path: &Path) -> Result<File, StoreError> {
+    let file =
+        OpenOptions::new().create(true).truncate(false).write(true).open(path.join("LOCK"))?;
+    file.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => StoreError::Locked,
+        TryLockError::Error(error) => StoreError::Io(error),
+    })?;
+    Ok(file)
+}
+
 /// Creates any missing folders so that only this user can open them.
 ///
 /// # Errors
@@ -139,7 +155,7 @@ fn read(file: &Path) -> Result<Format, StoreError> {
     serde_json::from_slice(&bytes).map_err(|_| StoreError::Corrupt)
 }
 
-fn write(directory: &Path, format: Format) -> Result<(), StoreError> {
+pub fn write(directory: &Path, format: Format) -> Result<(), StoreError> {
     let temporary = directory.join("FORMAT.tmp");
     let mut file = File::create(&temporary)?;
     file.write_all(&serde_json::to_vec(&format).map_err(|_| StoreError::Corrupt)?)?;
@@ -155,7 +171,7 @@ pub fn sync(directory: &Path) -> Result<(), StoreError> {
 /// Syncs every folder above `path`. Without that, a power loss could remove a
 /// new folder along with everything synced inside it. Which ones an interrupted
 /// start created is unknown, so none can be skipped.
-fn sync_ancestors(path: &Path) -> Result<(), StoreError> {
+pub fn sync_ancestors(path: &Path) -> Result<(), StoreError> {
     for folder in path.ancestors().skip(1) {
         match sync(folder) {
             // A folder this user cannot read, such as another user's home, was

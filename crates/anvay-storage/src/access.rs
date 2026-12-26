@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp, authorize};
-use rocksdb::{Snapshot, WriteBatch};
+use rocksdb::Snapshot;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::keys::{ACCESS, CONTROL_SEQUENCE, Key, Kind};
+use crate::control::AccessChanges;
+use crate::keys::{ACCESS, Key, Kind};
 use crate::records::Credential;
 use crate::store::Row;
 use crate::{Store, StoreError};
@@ -63,9 +65,9 @@ impl Store {
     /// Fails if the change cannot be made durable.
     pub fn create_tenant(&self) -> Result<Uuid, StoreError> {
         let tenant = Uuid::now_v7();
-        self.change_access(|batch| {
+        self.change_access(|changes| {
             let key = Key::tenant(Kind::Tenant, tenant).into_bytes();
-            self.put(batch, ACCESS, &key, &true)
+            changes.put(&key, &true)
         })?;
         Ok(tenant)
     }
@@ -78,14 +80,14 @@ impl Store {
         &self, tenant: Uuid, principal: &Principal, token: &str, expires_at: Option<Timestamp>,
     ) -> Result<(), StoreError> {
         let key = credential_key(&hash(token));
-        self.change_access(|batch| {
+        self.change_access(|changes| {
             self.require_tenant(tenant)?;
             if self.get::<Credential>(ACCESS, &key)?.is_some() {
                 return Err(StoreError::Inconsistent("credential already exists"));
             }
             let principal = principal.clone();
             let record = Credential { tenant, principal, expires_at, revoked: false };
-            self.put(batch, ACCESS, &key, &record)
+            changes.put(&key, &record)
         })
     }
 
@@ -93,10 +95,10 @@ impl Store {
     /// Fails if the credential is unknown or the change is not durable.
     pub fn revoke_credential(&self, token: &str) -> Result<(), StoreError> {
         let key = credential_key(&hash(token));
-        self.change_access(|batch| {
+        self.change_access(|changes| {
             let mut record: Credential = self.get(ACCESS, &key)?.ok_or(StoreError::Denied)?;
             record.revoked = true;
-            self.put(batch, ACCESS, &key, &record)
+            changes.put(&key, &record)
         })
     }
 
@@ -106,9 +108,9 @@ impl Store {
     /// Fails for an unknown tenant or if the change is not durable.
     pub fn put_grant(&self, tenant: Uuid, grant: &Grant) -> Result<(), StoreError> {
         let key = grant_key(tenant, &grant.principal, &grant.scope, grant.action);
-        self.change_access(|batch| {
+        self.change_access(|changes| {
             self.require_tenant(tenant)?;
-            self.put(batch, ACCESS, &key, grant)
+            changes.put(&key, grant)
         })
     }
 
@@ -129,8 +131,8 @@ impl Store {
         }) {
             return Err(StoreError::Denied);
         }
-        let mut batch = WriteBatch::default();
-        self.revoke_others(&mut batch, tenant, Some(&key))?;
+        let mut changes = AccessChanges::default();
+        self.revoke_others(&mut changes, tenant, Some(&key))?;
         // The last of several grants for one key wins, as with `put_grant`.
         let grants: BTreeMap<_, _> = grants
             .iter()
@@ -138,19 +140,19 @@ impl Store {
             .collect();
         for (key, grant) in grants {
             if self.get::<Grant>(ACCESS, &key)?.as_ref() != Some(grant) {
-                self.put(&mut batch, ACCESS, &key, grant)?;
+                changes.put(&key, grant)?;
             }
         }
         if existing.is_none_or(|credential| credential.revoked) {
             let principal = principal.clone();
             let record = Credential { tenant, principal, expires_at: None, revoked: false };
-            self.put(&mut batch, ACCESS, &key, &record)?;
+            changes.put(&key, &record)?;
             let tenant = Key::tenant(Kind::Tenant, tenant).into_bytes();
             if self.get::<bool>(ACCESS, &tenant)?.is_none() {
-                self.put(&mut batch, ACCESS, &tenant, &true)?;
+                changes.put(&tenant, &true)?;
             }
         }
-        if batch.is_empty() { self.confirm_durable() } else { self.commit_access(batch) }
+        if changes.is_empty() { self.confirm_durable() } else { self.commit_access(changes, now()) }
     }
 
     /// Revokes every credential of a tenant. Writes nothing if none are live.
@@ -159,21 +161,21 @@ impl Store {
     /// Fails if the change is not durable.
     pub fn revoke_credentials(&self, tenant: Uuid) -> Result<(), StoreError> {
         let _guard = self.begin()?;
-        let mut batch = WriteBatch::default();
-        self.revoke_others(&mut batch, tenant, None)?;
-        if batch.is_empty() { self.confirm_durable() } else { self.commit_access(batch) }
+        let mut changes = AccessChanges::default();
+        self.revoke_others(&mut changes, tenant, None)?;
+        if changes.is_empty() { self.confirm_durable() } else { self.commit_access(changes, now()) }
     }
 
     /// The caller must hold the coordinator lock.
     fn revoke_others(
-        &self, batch: &mut WriteBatch, tenant: Uuid, keep: Option<&[u8]>,
+        &self, changes: &mut AccessChanges, tenant: Uuid, keep: Option<&[u8]>,
     ) -> Result<(), StoreError> {
         let credentials: Vec<Row<Credential>> =
             self.scan(ACCESS, &Key::global(Kind::Credential).into_bytes())?;
         for (key, mut record) in credentials {
             if keep != Some(&*key) && record.tenant == tenant && !record.revoked {
                 record.revoked = true;
-                self.put(batch, ACCESS, &key, &record)?;
+                changes.put(&key, &record)?;
             }
         }
         Ok(())
@@ -231,21 +233,19 @@ impl Store {
         self.get::<bool>(ACCESS, &key)?.map(|_| ()).ok_or(StoreError::Denied)
     }
 
-    /// Commits one access change together with its control sequence number.
+    /// Commits changes of access together with their entries in the ledger.
     fn change_access(
-        &self, change: impl FnOnce(&mut WriteBatch) -> Result<(), StoreError>,
+        &self, change: impl FnOnce(&mut AccessChanges) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
         let _guard = self.begin()?;
-        let mut batch = WriteBatch::default();
-        change(&mut batch)?;
-        self.commit_access(batch)
+        let mut changes = AccessChanges::default();
+        change(&mut changes)?;
+        self.commit_access(changes, now())
     }
+}
 
-    /// Every record in the batch is one change, and each takes one number. The
-    /// caller must hold the coordinator lock.
-    fn commit_access(&self, mut batch: WriteBatch) -> Result<(), StoreError> {
-        let changes = batch.len() as u64;
-        self.advance(&mut batch, CONTROL_SEQUENCE, changes)?;
-        self.commit(batch)
-    }
+/// For the ledger, where it only tells for how long a change has been pending.
+fn now() -> Timestamp {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    Timestamp::from_micros(i64::try_from(since.as_micros()).unwrap_or(i64::MAX))
 }

@@ -1,6 +1,7 @@
 //! HTTP routes for `AnvayDB`.
 
 mod auth;
+mod backups;
 mod beliefs;
 mod containers;
 mod embedder;
@@ -36,6 +37,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use tokio::sync::Semaphore;
 
+pub use crate::backups::{Backups, check_ledger, try_back_up};
 use crate::error::ApiError;
 pub use crate::limits::Limits;
 use crate::ready::Readiness;

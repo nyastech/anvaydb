@@ -214,7 +214,7 @@ async fn nothing_is_sent_once_writes_have_stopped() {
     let fault = move |_| {
         if fails.load(Ordering::Relaxed) { Err(StoreError::Corrupt) } else { Ok(()) }
     };
-    let options = Options { vectors: true, fault: Some(Box::new(fault)) };
+    let options = Options { vectors: true, fault: Some(Box::new(fault)), isolated: false };
     let store = Arc::new(Store::open(dir.path(), options).unwrap());
     let caller = tenant(&store, "token");
     capture(&store, &caller, "alpha");

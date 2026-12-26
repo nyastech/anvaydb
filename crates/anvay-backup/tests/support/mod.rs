@@ -1,0 +1,132 @@
+//! A store with three places outside it.
+#![allow(dead_code)] // Each test file uses its own part of these helpers.
+
+pub mod bucket;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use anvay_backup::{
+    BackupError, Kept, Keys, Places, Publisher, Restored, Urls, Wanted, back_up, restore,
+};
+use anvay_core::{Action, Grant};
+use anvay_storage::{Identity, Options, Store, StoreError};
+use tempfile::TempDir;
+use uuid::Uuid;
+
+use crate::store::erasures::{capture, erase, eraser};
+use crate::store::{NOW, SCOPE, grant, open};
+
+pub const TOKEN: &str = "token-one";
+pub const OTHER: &str = "token-two";
+pub const ACTOR: &str = "agent:one";
+
+/// The folders of one test, as if on four machines.
+pub struct Disks(TempDir);
+
+impl Disks {
+    pub fn new() -> Self {
+        let disks = Self(tempfile::tempdir().unwrap());
+        for name in ["checkpoints", "ledger", "mark"] {
+            fs::create_dir(disks.at(name)).unwrap();
+        }
+        disks
+    }
+
+    pub fn at(&self, name: &str) -> PathBuf {
+        self.0.path().join(name)
+    }
+
+    pub fn url(&self, name: &str) -> (String, Keys) {
+        (format!("file://{}", self.at(name).display()), Keys::default())
+    }
+
+    pub fn places(&self) -> Arc<Places> {
+        let [backup, ledger, mark] =
+            ["checkpoints", "ledger", "mark"].map(|name| Some(self.url(name)));
+        let places = Places::new(Urls { backup, ledger, mark }, &self.at("data"));
+        Arc::new(places.unwrap().unwrap())
+    }
+}
+
+/// All files under a folder, in order.
+pub fn files(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() { found.extend(files(&path)) } else { found.push(path) }
+    }
+    found.sort_unstable();
+    found
+}
+
+/// Copies a folder with all that is in it.
+pub fn copy_folder(from: &Path, to: &Path) {
+    for file in files(from) {
+        let to = to.join(file.strip_prefix(from).unwrap());
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::copy(file, to).unwrap();
+    }
+}
+
+pub struct Shop {
+    pub store: Arc<Store>,
+    pub places: Arc<Places>,
+    pub publisher: Publisher,
+    pub caller: Identity,
+}
+
+impl Shop {
+    pub fn new(data: &Path, places: Arc<Places>) -> Self {
+        let store = open(data);
+        let caller = eraser(&store, TOKEN);
+        let actor = caller.principal().clone();
+        store.add_credential(caller.tenant(), &actor, OTHER, None).unwrap();
+        Self::with(store, caller, places)
+    }
+
+    /// The store that is in this folder already.
+    pub fn reopen(data: &Path, places: Arc<Places>) -> Self {
+        let store = open(data);
+        let caller = store.authenticate(TOKEN, NOW).unwrap();
+        Self::with(store, caller, places)
+    }
+
+    fn with(store: Store, caller: Identity, places: Arc<Places>) -> Self {
+        let store = Arc::new(store);
+        let publisher = Publisher::new(Arc::clone(&store), Arc::clone(&places));
+        Self { store, places, publisher, caller }
+    }
+
+    pub fn capture(&self, text: &str) -> Uuid {
+        capture(&self.store, &self.caller, text)
+    }
+
+    pub fn erase(&self, event: Uuid) -> Uuid {
+        *erase(&self.store, &self.caller, &[event]).erasures.first().unwrap()
+    }
+
+    pub fn put(&self, action: Action, revoked: bool) {
+        let grant = Grant { revoked, ..grant(ACTOR, SCOPE, action) };
+        self.store.put_grant(self.caller.tenant(), &grant).unwrap();
+    }
+
+    pub async fn back_up(&mut self, keep: usize) -> Result<Kept, BackupError> {
+        let publisher = &mut self.publisher;
+        let covered = async |_| publisher.publish().await;
+        back_up(&self.store, &self.places, keep, NOW, covered).await
+    }
+}
+
+pub async fn restore_newest(places: &Places, to: &Path) -> Result<Restored, BackupError> {
+    restore(places, to, Wanted::default()).await
+}
+
+/// Requires that the restore did not finish, for this reason, and that no server opens it.
+pub fn assert_isolated(result: &Result<Restored, BackupError>, to: &Path, why: &str) {
+    let error = result.as_ref().unwrap_err().to_string();
+    assert!(error.contains(why), "{error}");
+    let opened = Store::open(to, Options::default());
+    assert!(matches!(opened, Err(StoreError::Isolated)), "{:?}", opened.err());
+}

@@ -40,7 +40,10 @@ restored store serves nothing until it has all of them.
   can be made only by who knows the present one. So a late retry cannot replace a newer mark.
 - After a crash between the ledger and the mark, the next start finds the object, checks that it
   says the same, and goes on with the mark.
-- An erasure is reported as complete only when its entry is stored too. Changes that are not
+- If the marks of a store are missing although it has had some, that is a wrong or an empty
+  place, not a new one, and nothing is published. To move a place, copy what is in it.
+- An erasure is reported as complete only when its entry is stored too. Until then its status is
+  `recording`. Changes that are not
   yet stored are counted in the metrics, with the age of the oldest.
 - **If the volume is lost while changes are pending, they are lost with it.** A restore
   can neither apply nor notice them. Whoever restores must repeat changes that were never
@@ -55,6 +58,8 @@ restored store serves nothing until it has all of them.
 - The newest 7 are kept by default, and older ones are deleted. **Until then they still
   contain what was erased.** An erasure that is complete says nothing about backups. The
   documents of the API say so.
+- No erasure completes on the server while a checkpoint is being copied, since the
+  staged files can still have the data.
 - Not encrypted by the server. Use an encrypted bucket or disk.
 - The indexes are not in it. They are built again from the database.
 
@@ -69,8 +74,10 @@ restored store serves nothing until it has all of them.
 4. It applies each entry: access as it was last, and erasures as they were made.
 5. It makes the next mark, with a new writer. Then it removes `ISOLATED`.
 
-A ledger that is ahead of its mark is not taken as proof. The server that wrote it can go on from
-there, but a restore cannot tell it from a forged one.
+A ledger can be ahead of its mark, if the server was lost between the two. Its hashes are
+right then, but nothing outside the ledger confirms the last entries, and who can write there
+could have added a grant. So the store stays isolated, and the message says how many changes
+this is about. `--accept-unmarked` applies them and makes the mark.
 
 Running it again continues where it stopped.
 
@@ -78,12 +85,16 @@ Running it again continues where it stopped.
 After a restore, the old server may still run. The mark names its writer. When a server
 finds a mark of another writer, or one that its own ledger does not lead to, it stops. The same
 happens to a server that was started on an old copy of its disk, since the mark is
-ahead of it. **If the mark cannot be reached at a start, the server starts all the same,** since
+ahead of it. A running server looks for this every 30 seconds and with each change. **If the mark cannot be reached at a start, the server starts all the same,** since
 otherwise an outage there would stop it. It checks as soon as it can.
 
 ## Limits
 - An erasure hides events that the checkpoint has. For one that was captured after the
   checkpoint and then erased, the content is not there. If its sender repeats it, it is stored
   as a new event.
+- After a restore, the status of such an erasure says that it covers 0 events.
+- Two servers from one copy of the disk are told apart only once one of them has a change of access or an
+  erasure. Until then, both can store events.
 - All that was captured after the checkpoint is lost. There is no restore to a point in time.
+- Every entry and mark is kept for good. Each is small.
 - Whoever can write to all three places can forge a history.

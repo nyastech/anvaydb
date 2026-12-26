@@ -1,0 +1,186 @@
+//! The ledger and copies of the store. See `verification/V10b/cases.md`.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+mod support;
+
+use std::fs;
+use std::path::Path;
+
+use anvay_core::{Action, Grant, Principal};
+use anvay_storage::{Checkpoint, ControlEntry, Identity, Isolation, Options, Store, StoreError};
+use support::erasures::{capture, erase, eraser, purge, rewrite};
+use support::facts::scope;
+use support::{NOW, SCOPE, grant, open};
+use uuid::Uuid;
+
+const TOKEN: &str = "token-one";
+const OTHER: &str = "token-two";
+const ACTOR: &str = "agent:one";
+
+struct Shop {
+    store: Store,
+    caller: Identity,
+}
+
+impl Shop {
+    fn new(path: &Path) -> Self {
+        let store = open(path);
+        let caller = eraser(&store, TOKEN);
+        let actor = Principal::parse(ACTOR).unwrap();
+        store.add_credential(caller.tenant(), &actor, OTHER, None).unwrap();
+        Self { store, caller }
+    }
+
+    fn capture(&self, text: &str) -> Uuid {
+        capture(&self.store, &self.caller, text)
+    }
+
+    fn erase(&self, event: Uuid) -> Uuid {
+        *erase(&self.store, &self.caller, &[event]).erasures.first().unwrap()
+    }
+
+    fn put(&self, grant: &Grant) {
+        self.store.put_grant(self.caller.tenant(), grant).unwrap();
+    }
+}
+
+fn copy(checkpoint: &Checkpoint, to: &Path) {
+    for (name, from) in checkpoint.files().unwrap() {
+        fs::copy(from, to.join(name)).unwrap();
+    }
+}
+
+fn restore(checkpoint: &Checkpoint, to: &Path) -> (Isolation, Store) {
+    let mut isolation = Isolation::begin(to, Uuid::nil()).unwrap();
+    let copied = isolation.copy_once(|to| {
+        copy(checkpoint, to);
+        Ok::<_, StoreError>(())
+    });
+    copied.unwrap();
+    let store = Store::open(to, Options { isolated: true, ..Options::default() }).unwrap();
+    (isolation, store)
+}
+
+fn found(store: &Store, tenant_identity: &Identity, event: Uuid) -> bool {
+    store.event(tenant_identity, event, || NOW).unwrap().is_some()
+}
+
+#[test]
+fn v10b_01_02_a_copy_gets_the_changes_that_it_lacks() {
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let shop = Shop::new(from.path());
+    let (kept, erased) = (shop.capture("kept"), shop.capture("private"));
+    let checkpoint = shop.store.checkpoint().unwrap();
+    let late = shop.capture("after the checkpoint");
+    let (erasure, late_erasure) = (shop.erase(erased), shop.erase(late));
+    shop.store.revoke_credential(OTHER).unwrap();
+    shop.put(&Grant { revoked: true, ..grant(ACTOR, SCOPE, Action::Capture) });
+    let head = shop.store.control_head().unwrap();
+    let entries = shop.store.control_after(checkpoint.head.sequence, usize::MAX).unwrap();
+    assert_eq!(entries.len(), 4);
+
+    let (isolation, store) = restore(&checkpoint, to.path());
+    assert_eq!(store.control_head().unwrap(), checkpoint.head);
+    let identity = store.authenticate(TOKEN, NOW).unwrap();
+    assert!(found(&store, &identity, erased));
+    store.apply_control(&entries).unwrap();
+    assert_eq!(store.control_head().unwrap(), head);
+    assert!(found(&store, &identity, kept));
+    assert!(!found(&store, &identity, erased));
+    assert!(matches!(store.authenticate(OTHER, NOW), Err(StoreError::Denied)));
+    let refused = store.check_access(&identity, &scope(SCOPE), Action::Capture, || NOW);
+    assert!(matches!(refused, Err(StoreError::Denied)));
+    // Both erasures can be asked about. Only one has something to purge here.
+    let events = |id| store.erasure(&identity, id, || NOW).unwrap().unwrap().events();
+    assert_eq!((events(erasure), events(late_erasure)), (1, 0));
+    assert_eq!(store.unfinished_erasures().unwrap().len(), 1);
+    // Applying them again changes nothing.
+    assert!(store.apply_control(&entries).is_err());
+    assert_eq!(store.control_head().unwrap(), head);
+
+    drop(store);
+    let refused = Store::open(to.path(), Options::default());
+    assert!(matches!(refused, Err(StoreError::Isolated)));
+    isolation.end().unwrap();
+    Store::open(to.path(), Options::default()).unwrap();
+}
+
+#[test]
+fn v10b_05_an_entry_that_does_not_follow_is_refused() {
+    let (from, to) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let shop = Shop::new(from.path());
+    let checkpoint = shop.store.checkpoint().unwrap();
+    for action in [Action::Recall, Action::Operate, Action::Assert] {
+        shop.put(&grant(ACTOR, SCOPE, action));
+    }
+    let entries = shop.store.control_after(checkpoint.head.sequence, usize::MAX).unwrap();
+    let changed = ControlEntry::parse(&entries[0].json.replace("recall", "decide")).unwrap();
+    assert_ne!(changed, entries[0]);
+    let (_isolation, store) = restore(&checkpoint, to.path());
+    for wrong in [
+        vec![entries[1].clone()],
+        vec![entries[0].clone(), entries[2].clone()],
+        vec![changed, entries[1].clone()],
+        vec![entries[0].clone(), entries[0].clone()],
+    ] {
+        assert!(store.apply_control(&wrong).is_err());
+        assert_eq!(store.control_head().unwrap(), checkpoint.head);
+    }
+    store.apply_control(&entries).unwrap();
+    assert_eq!(store.control_head().unwrap(), shop.store.control_head().unwrap());
+}
+
+#[test]
+fn v10b_14_only_an_empty_folder_is_isolated() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("notes.txt"), "mine").unwrap();
+    assert!(Isolation::begin(dir.path(), Uuid::nil()).is_err());
+    let left: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left, ["notes.txt"]);
+}
+
+#[test]
+fn v10b_16_the_ledger_reports_what_is_not_stored_elsewhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let shop = Shop::new(dir.path());
+    let all = shop.store.pending_control().unwrap();
+    assert_eq!(all.changes, shop.store.control_sequence().unwrap());
+    assert!(all.since.is_some());
+    let head = shop.store.control_head().unwrap();
+    shop.store.note_stored(head.sequence).unwrap();
+    let none = shop.store.pending_control().unwrap();
+    assert_eq!((none.changes, none.since), (0, None));
+    drop(shop);
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    assert_eq!(store.control_head().unwrap(), head);
+    assert_eq!(store.control_head_at(head.sequence).unwrap(), Some(head));
+    assert_eq!(store.control_head_at(head.sequence + 1).unwrap(), None);
+}
+
+#[test]
+fn v10b_19_a_checkpoint_leaves_nothing_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let shop = Shop::new(dir.path());
+    shop.capture("a review");
+    let checkpoint = shop.store.checkpoint().unwrap();
+    assert!(dir.path().join("staging").exists());
+    drop(checkpoint);
+    assert!(!dir.path().join("staging").exists());
+    fs::create_dir(dir.path().join("staging")).unwrap();
+    drop(shop);
+    Store::open(dir.path(), Options::default()).unwrap();
+    assert!(!dir.path().join("staging").exists());
+}
+
+#[test]
+fn v10b_01_no_erasure_completes_while_a_checkpoint_has_its_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let shop = Shop::new(dir.path());
+    let event = shop.capture("private words");
+    let checkpoint = shop.store.checkpoint().unwrap();
+    shop.erase(event);
+    purge(&shop.store);
+    assert!(!rewrite(&shop.store).unwrap());
+    drop(checkpoint);
+    assert!(rewrite(&shop.store).unwrap());
+}

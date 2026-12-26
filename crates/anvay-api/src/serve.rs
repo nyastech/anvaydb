@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use anvay_backup::BackupError;
 use anvay_index::TextIndex;
 use anvay_storage::{Store, StoreError};
 use anvay_worker::{Options, Processor, Worker};
@@ -10,6 +11,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
+use crate::backups::{self, Backups};
 use crate::indexer::Indexer;
 use crate::limits::LimitedListener;
 use crate::purger::Purger;
@@ -24,6 +26,7 @@ pub struct Config<P> {
     pub jobs: Options,
     pub limits: Limits,
     pub models: Models,
+    pub backups: Option<Backups>,
 }
 
 /// Why the server ended early.
@@ -31,6 +34,8 @@ pub struct Config<P> {
 pub enum ServeError {
     Store(StoreError),
     Network(std::io::Error),
+    /// Another copy of the store has taken over.
+    Replaced,
 }
 
 impl std::error::Error for ServeError {}
@@ -40,11 +45,12 @@ impl std::fmt::Display for ServeError {
         match self {
             Self::Store(error) => error.fmt(formatter),
             Self::Network(error) => error.fmt(formatter),
+            Self::Replaced => BackupError::Replaced.fmt(formatter),
         }
     }
 }
 
-async fn signal(mut stopped: watch::Receiver<bool>) {
+pub async fn signal(mut stopped: watch::Receiver<bool>) {
     // An error means the sender is gone, which also means stop.
     let _ = stopped.wait_for(|stop| *stop).await;
 }
@@ -90,18 +96,18 @@ pub async fn serve<P: Processor>(
     let (stopping, stopped) = watch::channel(false);
     let metrics_server = metrics_listener.map(|listener| {
         let (store, index) = (Arc::clone(&store), Arc::clone(&index));
-        let app = metrics::router(store, index, config.models.clone(), worker.counters());
+        let made = config.backups.as_ref().map(Backups::made);
+        let app = metrics::router(store, index, config.models.clone(), worker.counters(), made);
         tokio::spawn(until_stopped(listener, app, stopped.clone()))
     });
     tokio::spawn(async move {
         stop.await;
         let _ = stopping.send(true);
     });
-    let embedding = config
-        .models
-        .embeddings
-        .clone()
-        .map(|embeddings| tokio::spawn(embedder::run(embeddings, stopped.clone())));
+    let embeddings = config.models.embeddings.clone();
+    let embedding =
+        embeddings.map(|embeddings| tokio::spawn(embedder::run(embeddings, stopped.clone())));
+    let outside = backups::run(Arc::clone(&store), config.backups, stopped.clone());
     let app = crate::router(store, index, config.models, config.limits);
     let server = axum::serve(LimitedListener::new(listener, config.limits), app)
         .with_graceful_shutdown(signal(stopped.clone()));
@@ -116,7 +122,7 @@ pub async fn serve<P: Processor>(
     };
     // Both stop together, so jobs do not wait for slow clients. A broken
     // listener ends the server at once; its jobs' leases then expire.
-    tokio::try_join!(requests, async {
+    tokio::try_join!(requests, outside, async {
         jobs.await;
         Ok(())
     })?;

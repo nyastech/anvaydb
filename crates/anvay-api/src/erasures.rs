@@ -42,8 +42,11 @@ pub async fn erase(
     Ok((StatusCode::ACCEPTED, Json(body)))
 }
 
-fn describe(id: Uuid, erasure: &Erasure) -> Result<Value, ApiError> {
+/// `pending` tells that the erasure is not yet stored outside this server, where a restore
+/// needs it.
+fn describe(id: Uuid, erasure: &Erasure, pending: bool) -> Result<Value, ApiError> {
     let (status, completed_at) = match erasure.state {
+        ErasureState::Complete { .. } if pending => ("recording", None),
         ErasureState::Hidden { .. } | ErasureState::Purged { .. } => ("purging", None),
         ErasureState::Complete { at } => ("complete", Some(time(at)?)),
     };
@@ -63,6 +66,11 @@ pub async fn status(
     path: Result<Path<String>, PathRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let id = event_id(path)?;
-    let erasure = state.storage(move |store| store.erasure(&identity, id, now)).await?;
-    describe(id, &erasure.ok_or_else(ApiError::not_found)?).map(Json)
+    let found = state.storage(move |store| {
+        let Some(erasure) = store.erasure(&identity, id, now)? else { return Ok(None) };
+        let pending = store.is_pending(erasure.control_sequence)?;
+        Ok(Some((erasure, pending)))
+    });
+    let (erasure, pending) = found.await?.ok_or_else(ApiError::not_found)?;
+    describe(id, &erasure, pending).map(Json)
 }

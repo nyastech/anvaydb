@@ -1,0 +1,153 @@
+//! Stands in for S3, with as much of it as is used. It knows who asks, but checks no
+//! signature.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write;
+use std::sync::{Arc, Mutex};
+
+use anvay_backup::Keys;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, Method, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::any;
+use tokio::net::TcpListener;
+
+#[derive(Default)]
+struct Objects {
+    /// By bucket and key.
+    stored: BTreeMap<(String, String), Bytes>,
+    parts: HashMap<String, BTreeMap<u32, Bytes>>,
+    uploads: usize,
+    /// Which key asked for which bucket.
+    asked: Vec<(String, String)>,
+    down: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct Bucket(Arc<Mutex<Objects>>);
+
+impl Bucket {
+    /// Starts it, and returns its address.
+    pub async fn start(&self) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let app = Router::new()
+            .route("/{bucket}", any(answer))
+            .route("/{bucket}/{*key}", any(answer))
+            .with_state(self.clone());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        address
+    }
+
+    /// Fails every request from now on, or none.
+    pub fn set_down(&self, down: bool) {
+        self.0.lock().unwrap().down = down;
+    }
+
+    pub fn asked(&self) -> Vec<(String, String)> {
+        self.0.lock().unwrap().asked.clone()
+    }
+}
+
+pub fn keys(id: &str, endpoint: &str) -> Keys {
+    Keys {
+        id: Some(id.to_owned()),
+        secret: Some("synthetic".to_owned()),
+        region: Some("eu-test-1".to_owned()),
+        endpoint: Some(endpoint.to_owned()),
+        token: None,
+    }
+}
+
+async fn answer(
+    State(Bucket(objects)): State<Bucket>, method: Method, Path(path): Path<Vec<String>>,
+    Query(query): Query<HashMap<String, String>>, headers: HeaderMap, body: Bytes,
+) -> Response {
+    let bucket = path[0].clone();
+    let place = (bucket.clone(), path.get(1).cloned().unwrap_or_default());
+    let mut objects = objects.lock().unwrap();
+    let signed = headers["authorization"].to_str().unwrap();
+    let id = signed.split("Credential=").nth(1).unwrap().split('/').next().unwrap().to_owned();
+    objects.asked.push((id, bucket));
+    if objects.down {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if let Some(upload) = query.get("uploadId") {
+        return part(&mut objects, &method, place, upload, &query, body);
+    }
+    match method {
+        Method::POST => begin(&mut objects, &place),
+        Method::PUT => {
+            if headers.contains_key("if-none-match") && objects.stored.contains_key(&place) {
+                return StatusCode::PRECONDITION_FAILED.into_response();
+            }
+            objects.stored.insert(place, body);
+            [("etag", "\"tag\"")].into_response()
+        }
+        Method::DELETE => {
+            objects.stored.remove(&place);
+            StatusCode::NO_CONTENT.into_response()
+        }
+        _ if place.1.is_empty() => list(&objects, &place.0, query.get("prefix")),
+        _ => objects.stored.get(&place).map_or_else(
+            || StatusCode::NOT_FOUND.into_response(),
+            |bytes| {
+                let headers =
+                    [("etag", "\"tag\""), ("last-modified", "Sat, 26 Dec 2026 10:00:00 GMT")];
+                (headers, bytes.clone()).into_response()
+            },
+        ),
+    }
+}
+
+fn begin(objects: &mut Objects, (bucket, key): &(String, String)) -> Response {
+    objects.uploads += 1;
+    let id = format!("upload-{}", objects.uploads);
+    objects.parts.insert(id.clone(), BTreeMap::new());
+    format!(
+        "<InitiateMultipartUploadResult><Bucket>{bucket}</Bucket><Key>{key}</Key>\
+         <UploadId>{id}</UploadId></InitiateMultipartUploadResult>"
+    )
+    .into_response()
+}
+
+fn part(
+    objects: &mut Objects, method: &Method, place: (String, String), upload: &str,
+    query: &HashMap<String, String>, body: Bytes,
+) -> Response {
+    if *method == Method::PUT {
+        let number = query["partNumber"].parse().unwrap();
+        objects.parts.get_mut(upload).unwrap().insert(number, body);
+        return [("etag", "\"part\"")].into_response();
+    }
+    let parts = objects.parts.remove(upload).unwrap();
+    if *method == Method::DELETE {
+        return StatusCode::NO_CONTENT.into_response();
+    }
+    let whole: Vec<u8> = parts.into_values().flatten().collect();
+    let (bucket, key) = place.clone();
+    objects.stored.insert(place, whole.into());
+    format!(
+        "<CompleteMultipartUploadResult><Location>x</Location><Bucket>{bucket}</Bucket>\
+         <Key>{key}</Key><ETag>\"tag\"</ETag></CompleteMultipartUploadResult>"
+    )
+    .into_response()
+}
+
+fn list(objects: &Objects, bucket: &str, prefix: Option<&String>) -> Response {
+    let mut text = "<ListBucketResult><IsTruncated>false</IsTruncated>".to_owned();
+    for ((within, key), bytes) in &objects.stored {
+        if within == bucket && prefix.is_none_or(|prefix| key.starts_with(prefix)) {
+            let size = bytes.len();
+            write!(
+                text,
+                "<Contents><Key>{key}</Key><Size>{size}</Size><ETag>\"tag\"</ETag>\
+                 <LastModified>2026-12-26T10:00:00.000Z</LastModified></Contents>"
+            )
+            .unwrap();
+        }
+    }
+    (text + "</ListBucketResult>").into_response()
+}

@@ -72,6 +72,7 @@ async fn start_with(dir: tempfile::TempDir, limits: Limits) -> Setup {
         jobs: anvay_worker::Options::default(),
         limits,
         models: Models { embeddings: None, suggester: Some(Arc::new(model.suggester())) },
+        backups: None,
     };
     let running = Running::start(Arc::clone(&store), config, listener, None);
     Setup { model, store, agent, base, running, _dir: dir }

@@ -1,0 +1,303 @@
+//! Storing the ledger outside, through crashes and outages. See `verification/V10b/cases.md`.
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+// Each test tells one story from start to end.
+#![allow(clippy::too_many_lines)]
+
+#[path = "../../anvay-storage/tests/support/mod.rs"]
+mod store;
+mod support;
+
+use std::fs;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use anvay_backup::{BackupError, Keys, Places, Publisher, SettingsError, Urls};
+use anvay_core::Action;
+use anvay_storage::{FaultPoint, Options, Store, StoreError};
+use store::erasures::{purge, rewrite};
+use store::{NOW, database, grant};
+use support::bucket::keys;
+use support::{ACTOR, Disks, Shop, copy_folder, files, restore_newest};
+
+/// Requires that everything is stored outside, by restoring it.
+async fn assert_stored(disks: &Disks, name: &str) {
+    let mut shop = Shop::reopen(&disks.at("data"), disks.places());
+    shop.publisher.publish().await.unwrap();
+    assert_eq!(shop.store.pending_control().unwrap().changes, 0);
+    let head = shop.store.control_head().unwrap();
+    drop(shop);
+    let marks = disks.at("mark");
+    copy_folder(&marks, &disks.at("marks-before"));
+    restore_newest(&disks.places(), &disks.at(name)).await.unwrap();
+    let restored = Shop::reopen(&disks.at(name), disks.places());
+    assert_eq!(restored.store.control_head().unwrap(), head);
+    // So that the first store can go on.
+    fs::remove_dir_all(&marks).unwrap();
+    fs::rename(disks.at("marks-before"), marks).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_08_a_stop_at_any_write_of_the_store_loses_no_change() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    let tenant = shop.caller.tenant();
+    shop.back_up(7).await.unwrap();
+    drop(shop);
+    let mut stopped = 0;
+    for point in [FaultPoint::BeforeCommit, FaultPoint::AfterCommit] {
+        for nth in 1..=3 {
+            let commits = AtomicUsize::new(0);
+            let fault = move |at| {
+                let fails = at == point && commits.fetch_add(1, Ordering::Relaxed) + 1 == nth;
+                if fails { Err(StoreError::Inconsistent("stopped")) } else { Ok(()) }
+            };
+            let options = Options { fault: Some(Box::new(fault)), ..Options::default() };
+            let store = Store::open(&disks.at("data"), options).unwrap();
+            let store = Arc::new(store);
+            let mut publisher = Publisher::new(Arc::clone(&store), disks.places());
+            let changed = store.put_grant(tenant, &grant(ACTOR, "org:demo/ws:c", Action::Recall));
+            let stored = publisher.publish().await;
+            stopped += usize::from(changed.is_err() || stored.is_err());
+            drop((publisher, store));
+            assert_stored(&disks, &format!("new-{point:?}-{nth}")).await;
+        }
+    }
+    // The change itself and the note that it is stored: more is not written here.
+    assert_eq!(stopped, 4);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_08_a_stop_between_the_ledger_and_the_mark_is_made_good() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    shop.put(Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
+    let parts = files(&disks.at("ledger"));
+    drop(shop);
+    // The mark was not made yet, and more has changed until the next start.
+    fs::remove_file(files(&disks.at("mark")).last().unwrap()).unwrap();
+    assert_stored(&disks, "new-1").await;
+    assert_eq!(files(&disks.at("ledger")), parts);
+    fs::remove_file(files(&disks.at("mark")).last().unwrap()).unwrap();
+    let shop = Shop::reopen(&disks.at("data"), disks.places());
+    shop.put(Action::Promote, true);
+    drop(shop);
+    assert_stored(&disks, "new-2").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_09_changes_during_an_outage_are_in_effect_and_pending() {
+    for missing in ["ledger", "mark"] {
+        let disks = Disks::new();
+        let mut shop = Shop::new(&disks.at("data"), disks.places());
+        let event = shop.capture("private words");
+        shop.back_up(7).await.unwrap();
+        fs::rename(disks.at(missing), disks.at("away")).unwrap();
+        let erasure = shop.erase(event);
+        shop.put(Action::Operate, true);
+        assert!(matches!(shop.publisher.publish().await, Err(BackupError::Place { .. })));
+        assert!(!disks.at(missing).exists());
+        assert!(shop.store.event(&shop.caller, event, || NOW).unwrap().is_none());
+        let denied = shop.store.failed_jobs(
+            &shop.caller,
+            &store::facts::scope(store::SCOPE),
+            None,
+            1,
+            || NOW,
+        );
+        assert!(matches!(denied, Err(StoreError::Denied)));
+        let pending = shop.store.pending_control().unwrap();
+        assert_eq!(pending.changes, 2);
+        assert!(pending.since.is_some());
+        let number = shop.store.erasure(&shop.caller, erasure, || NOW).unwrap().unwrap();
+        assert!(shop.store.is_pending(number.control_sequence).unwrap());
+        fs::rename(disks.at("away"), disks.at(missing)).unwrap();
+        shop.publisher.publish().await.unwrap();
+        assert!(!shop.store.is_pending(number.control_sequence).unwrap());
+        drop(shop);
+        assert_stored(&disks, "new").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_09_an_empty_place_for_the_mark_is_not_taken_for_a_new_one() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.publisher.publish().await.unwrap();
+    drop(shop);
+    fs::rename(disks.at("mark"), disks.at("away")).unwrap();
+    fs::create_dir(disks.at("mark")).unwrap();
+    let mut shop = Shop::reopen(&disks.at("data"), disks.places());
+    let refused = shop.publisher.publish().await.unwrap_err().to_string();
+    assert!(refused.contains("missing"), "{refused}");
+    assert_eq!(files(&disks.at("mark")).len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_10_a_late_mark_does_not_replace_a_newer_one() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.publisher.publish().await.unwrap();
+    let mut other = Publisher::new(Arc::clone(&shop.store), disks.places());
+    other.check().await.unwrap();
+    shop.put(Action::Promote, false);
+    other.publish().await.unwrap();
+    let marks = files(&disks.at("mark"));
+    let newest = fs::read(marks.last().unwrap()).unwrap();
+    shop.put(Action::Promote, true);
+    assert!(matches!(shop.publisher.publish().await, Err(BackupError::Replaced)));
+    assert_eq!(files(&disks.at("mark")), marks);
+    assert_eq!(fs::read(marks.last().unwrap()).unwrap(), newest);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_11_an_old_copy_does_not_go_on() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    // The first server still runs while its store is restored elsewhere.
+    restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
+    assert!(matches!(shop.publisher.check().await, Err(BackupError::Replaced)));
+    shop.put(Action::Promote, false);
+    assert!(matches!(shop.publisher.publish().await, Err(BackupError::Replaced)));
+    drop(shop);
+    let mut old = Shop::reopen(&disks.at("data"), disks.places());
+    assert!(matches!(old.publisher.check().await, Err(BackupError::Replaced)));
+    // A copy of the disk from before a change.
+    copy_folder(&disks.at("new"), &disks.at("copy"));
+    let mut new = Shop::reopen(&disks.at("new"), disks.places());
+    new.put(Action::Promote, true);
+    new.publisher.publish().await.unwrap();
+    let mut copy = Shop::reopen(&disks.at("copy"), disks.places());
+    assert!(matches!(copy.publisher.check().await, Err(BackupError::Replaced)));
+    // What the first one wrote to the ledger since does not count.
+    drop(new);
+    restore_newest(&disks.places(), &disks.at("newer")).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_16_the_ledger_of_an_older_store_starts_where_it_is() {
+    let disks = Disks::new();
+    drop(Shop::new(&disks.at("data"), disks.places()));
+    let mut old = database(&disks.at("data"));
+    old.drop_cf("control").unwrap();
+    for name in ["control_base", "control_head"] {
+        old.delete_cf(old.cf_handle("meta").unwrap(), name).unwrap();
+    }
+    drop(old);
+    let mut shop = Shop::reopen(&disks.at("data"), disks.places());
+    let base = shop.store.control_base().unwrap();
+    assert_eq!(base.sequence, shop.store.control_sequence().unwrap());
+    assert!(base.sequence > 0);
+    shop.back_up(7).await.unwrap();
+    shop.put(Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
+    drop(shop);
+    let done = restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
+    assert_eq!(done.changes, 1);
+    let shop = Shop::reopen(&disks.at("new"), disks.places());
+    let scope = store::facts::scope(store::SCOPE);
+    shop.store.check_access(&shop.caller, &scope, Action::Promote, || NOW).unwrap();
+}
+
+#[test]
+fn v10b_17_places_that_are_not_apart_are_refused() {
+    let disks = Disks::new();
+    let data = disks.at("data");
+    let refused = |backup: &str, ledger: &str, mark: &str| {
+        let address = |url: &str| {
+            let keys = if url.starts_with("s3:") {
+                keys("id-1", "https://s3.example")
+            } else {
+                Keys::default()
+            };
+            (!url.is_empty()).then(|| (url.replace("ROOT", disks.at("").to_str().unwrap()), keys))
+        };
+        let urls = Urls { backup: address(backup), ledger: address(ledger), mark: address(mark) };
+        Places::new(urls, &data).err()
+    };
+    std::os::unix::fs::symlink(disks.at("ledger"), disks.at("link")).unwrap();
+    let (a, b, c) = ("file://ROOT/checkpoints", "file://ROOT/ledger", "file://ROOT/mark");
+    assert!(refused(a, b, c).is_none());
+    assert!(refused("", b, c).is_none());
+    assert!(refused("s3://one/a", "s3://one/b", "s3://one/ab").is_none());
+    for (backup, ledger, mark) in [
+        (a, b, b),
+        (a, b, "file://ROOT/ledger/mark"),
+        (a, b, "file://ROOT/link/mark"),
+        ("file://ROOT/data/backup", b, c),
+        ("file://ROOT", b, c),
+        ("s3://one/a", "s3://one/a/b", "s3://two"),
+        ("s3://one", "s3://one/b", "s3://two"),
+    ] {
+        let error = refused(backup, ledger, mark);
+        assert!(matches!(error, Some(SettingsError::Together(..))), "{error:?}");
+    }
+    for (backup, ledger, mark) in [(a, "", ""), (a, b, ""), ("", b, ""), ("", "", c)] {
+        assert!(matches!(refused(backup, ledger, mark), Some(SettingsError::Incomplete)));
+    }
+    for wrong in
+        ["ledger", "file://ledger", "file:///", "https://secret@host/x", "s3://", "s3://a b"]
+    {
+        let error = refused(a, wrong, c).unwrap();
+        assert!(matches!(error, SettingsError::Address(_)), "{wrong}");
+        assert!(!error.to_string().contains("secret"));
+    }
+    let of_bucket = |keys| {
+        let urls = Urls {
+            ledger: Some(("s3://one".into(), keys)),
+            mark: Some(disks.url("mark")),
+            backup: None,
+        };
+        Places::new(urls, &data).err().unwrap()
+    };
+    assert!(matches!(of_bucket(Keys::default()), SettingsError::Keys(_)));
+    assert!(matches!(of_bucket(keys("id-1", "http://s3.example")), SettingsError::Plain(_)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_19_work_goes_on_while_checkpoints_are_made() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    let (store, caller, ended) =
+        (Arc::clone(&shop.store), shop.caller.clone(), Arc::new(AtomicBool::new(false)));
+    let ending = Arc::clone(&ended);
+    let work = std::thread::spawn(move || {
+        let mut captured = Vec::new();
+        while !ending.load(Ordering::Relaxed) {
+            let id =
+                store::erasures::capture(&store, &caller, &format!("review {}", captured.len()));
+            assert!(store.event(&caller, id, || NOW).unwrap().is_some());
+            if captured.len() % 3 == 0 {
+                store::erasures::erase(&store, &caller, &[id]);
+                purge(&store);
+            }
+            if captured.len() % 20 == 0 {
+                // Waits for checkpoints, but fails for none.
+                rewrite(&store).unwrap();
+            }
+            captured.push(id);
+        }
+        captured
+    });
+    for _ in 0..5 {
+        shop.back_up(7).await.unwrap();
+    }
+    ended.store(true, Ordering::Relaxed);
+    let captured = work.join().unwrap();
+    assert!(captured.len() > 20, "{}", captured.len());
+    shop.publisher.publish().await.unwrap();
+    drop(shop);
+    let done = restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
+    let restored = Shop::reopen(&disks.at("new"), disks.places());
+    let found: Vec<_> = captured
+        .iter()
+        .map(|id| restored.store.event(&restored.caller, *id, || NOW).unwrap().is_some())
+        .collect();
+    let end = found.iter().rposition(|found| *found).unwrap();
+    // Up to the checkpoint, exactly the erased ones are missing.
+    for (at, found) in found[..=end].iter().enumerate() {
+        assert_eq!(*found, at % 3 != 0, "{at} of {end}, {done:?}");
+    }
+}

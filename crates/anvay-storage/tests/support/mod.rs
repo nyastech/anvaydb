@@ -30,6 +30,7 @@ pub fn database(dir: &Path) -> rocksdb::DB {
         "knowledge",
         "erasures",
         "beliefs",
+        "control",
     ];
     rocksdb::DB::open_cf(&rocksdb::Options::default(), dir.join("db"), families).unwrap()
 }

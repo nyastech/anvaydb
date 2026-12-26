@@ -1,0 +1,211 @@
+//! Checkpoints in the place for them. Each has a folder, and counts once its manifest is there.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anvay_core::Timestamp;
+use anvay_storage::{Checkpoint, ControlHead, Store};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::place::{Place, Sum};
+use crate::{BackupError, Places, blocking};
+
+const VERSION: u32 = 1;
+const MANIFEST: &str = "manifest.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct File {
+    /// Where it belongs in a data directory.
+    pub path: String,
+    size: u64,
+    sha256: String,
+}
+
+impl File {
+    pub fn is(&self, sum: &Sum) -> bool {
+        self.size == sum.size && self.sha256 == sum.sha256
+    }
+
+    /// Whether the path can only be one of a store.
+    fn is_known(&self) -> bool {
+        let name = self.path.strip_prefix("db/").unwrap_or("");
+        let plain = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.');
+        self.path == "FORMAT"
+            || !name.is_empty() && !name.starts_with('.') && name.bytes().all(plain)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    version: u32,
+    pub store_id: Uuid,
+    pub checkpoint_id: Uuid,
+    pub made_at: Timestamp,
+    /// The version of the server that made it.
+    server: String,
+    /// The end of the ledger in it.
+    pub head: ControlHead,
+    pub files: Vec<File>,
+}
+
+/// A checkpoint that is complete.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Kept {
+    pub id: Uuid,
+    pub bytes: u64,
+}
+
+pub fn folder(store_id: Uuid, id: Uuid) -> String {
+    format!("{store_id}/{id}")
+}
+
+impl Manifest {
+    pub async fn read(place: &Place, store_id: Uuid, id: Uuid) -> Result<Self, BackupError> {
+        let key = format!("{}/{MANIFEST}", folder(store_id, id));
+        let gone = || BackupError::NoCheckpoint(format!("checkpoint {id} is not there"));
+        let bytes = place.read(&key).await?.ok_or_else(gone)?;
+        let manifest: Option<Self> = serde_json::from_slice(&bytes).ok();
+        manifest
+            .filter(|manifest| {
+                let names: BTreeSet<_> = manifest.files.iter().map(|file| &file.path).collect();
+                manifest.version == VERSION
+                    && (manifest.store_id, manifest.checkpoint_id) == (store_id, id)
+                    && names.len() == manifest.files.len()
+                    && manifest.files.iter().all(File::is_known)
+            })
+            .ok_or_else(|| place.unexpected(format!("{key} cannot be used by this version")))
+    }
+}
+
+/// The store and checkpoint that a key belongs to, and whether it is the manifest.
+fn parse(key: &str) -> Option<(Uuid, Uuid, bool)> {
+    let mut parts = key.splitn(3, '/');
+    let (store_id, id) = (parts.next()?.parse().ok()?, parts.next()?.parse().ok()?);
+    Some((store_id, id, parts.next()? == MANIFEST))
+}
+
+/// The complete checkpoints of a store, from the oldest.
+async fn complete(place: &Place, store_id: Uuid) -> Result<BTreeSet<Uuid>, BackupError> {
+    let keys = place.list(&store_id.to_string()).await?;
+    let complete = |key: &String| parse(key).filter(|(.., complete)| *complete);
+    Ok(keys.iter().filter_map(complete).map(|(_, id, _)| id).collect())
+}
+
+/// Every complete checkpoint of every store in this place, as store and checkpoint.
+pub async fn all(place: &Place) -> Result<BTreeSet<(Uuid, Uuid)>, BackupError> {
+    let keys = place.list("").await?;
+    let complete = |key: &String| parse(key).filter(|(.., complete)| *complete);
+    Ok(keys.iter().filter_map(complete).map(|(store_id, id, _)| (store_id, id)).collect())
+}
+
+/// When the newest complete checkpoint of this store was made.
+///
+/// # Errors
+/// Fails if the place cannot be used.
+pub async fn newest_made_at(
+    places: &Places, store_id: Uuid,
+) -> Result<Option<Timestamp>, BackupError> {
+    let place = backup(places)?;
+    let Some(id) = complete(place, store_id).await?.pop_last() else {
+        return Ok(None);
+    };
+    Ok(Some(Manifest::read(place, store_id, id).await?.made_at))
+}
+
+pub fn backup(places: &Places) -> Result<&Place, BackupError> {
+    let none = || BackupError::NoCheckpoint("no place for checkpoints is set".to_owned());
+    places.backup.as_ref().ok_or_else(none)
+}
+
+/// Makes a checkpoint and keeps the newest `keep`. `covered` has to end once the ledger is
+/// stored outside up to the number that it gets.
+///
+/// # Errors
+/// Fails if a file does not arrive as it is here, or a place cannot be used. There is no
+/// new checkpoint then, unless only removing older ones has failed.
+pub async fn back_up(
+    store: &Arc<Store>, places: &Places, keep: usize, made_at: Timestamp,
+    covered: impl AsyncFnOnce(u64) -> Result<(), BackupError>,
+) -> Result<Kept, BackupError> {
+    let place = backup(places)?;
+    let id = Uuid::now_v7();
+    let source = Arc::clone(store);
+    let (checkpoint, files) = blocking(move || {
+        let checkpoint = source.checkpoint()?;
+        let files = checkpoint.files()?;
+        Ok((checkpoint, files))
+    })
+    .await?;
+    let folder = folder(store.store_id(), id);
+    let head = checkpoint.head;
+    let files = copy(place, &folder, files).await?;
+    remove(checkpoint).await?;
+    covered(head.sequence).await?;
+    let bytes = files.iter().map(|file| file.size).sum();
+    let manifest = Manifest {
+        version: VERSION,
+        store_id: store.store_id(),
+        checkpoint_id: id,
+        made_at,
+        server: env!("CARGO_PKG_VERSION").to_owned(),
+        head,
+        files,
+    };
+    let manifest = serde_json::to_vec(&manifest);
+    let manifest = manifest.map_err(|error| place.unexpected(error.to_string()))?;
+    let key = format!("{folder}/{MANIFEST}");
+    let there = place.create(&key, manifest.clone().into()).await?;
+    if there.is_some_and(|there| there != manifest) {
+        return Err(place.unexpected(format!("{key} exists already")));
+    }
+    prune(place, store.store_id(), keep, id).await?;
+    Ok(Kept { id, bytes })
+}
+
+/// Copies every file, and reads each back.
+async fn copy(
+    place: &Place, folder: &str, files: Vec<(String, PathBuf)>,
+) -> Result<Vec<File>, BackupError> {
+    let mut copied = Vec::with_capacity(files.len());
+    for (path, from) in files {
+        let key = format!("{folder}/{path}");
+        let sum = place.upload(&key, &from).await?;
+        if place.download(&key, None).await? != sum {
+            return Err(place.unexpected(format!("{key} did not arrive as it is here")));
+        }
+        copied.push(File { path, size: sum.size, sha256: sum.sha256 });
+    }
+    Ok(copied)
+}
+
+/// Removes its files here, where that holds up nothing else.
+async fn remove(checkpoint: Checkpoint) -> Result<(), BackupError> {
+    blocking(move || {
+        drop(checkpoint);
+        Ok(())
+    })
+    .await
+}
+
+/// Deletes all but the newest checkpoints, and what is left of those that were not
+/// completed before `newest`.
+async fn prune(
+    place: &Place, store_id: Uuid, keep: usize, newest: Uuid,
+) -> Result<(), BackupError> {
+    let complete = complete(place, store_id).await?;
+    let kept: BTreeSet<_> = complete.into_iter().rev().take(keep.max(1)).collect();
+    // Also those of which only an interrupted copy is left, which no list has.
+    let names = place.names(&store_id.to_string()).await?;
+    let ids: BTreeSet<Uuid> = names.iter().filter_map(|name| name.parse().ok()).collect();
+    for id in ids.iter().filter(|id| **id < newest && !kept.contains(id)) {
+        let folder = folder(store_id, *id);
+        // First, so that no checkpoint is offered that has lost some of its files.
+        place.delete(&format!("{folder}/{MANIFEST}")).await?;
+        place.delete_all(&folder).await?;
+    }
+    Ok(())
+}

@@ -166,6 +166,47 @@ the data directory, and what an embedding provider received, are not reached. A 
 that names no source can only be withdrawn. Older versions cannot open a store after
 this one has. See [decision 0010](docs/decisions/0010-erasing-events.md).
 
+## Backups that do not bring back what was erased
+A restored backup would also bring back erased events and withdrawn access. So those changes
+are stored in a ledger of their own, and in a third place there is a mark of how far it goes. A restored
+store opens only once it has every change up to the mark.
+
+```sh
+anvaydb serve --data-dir ./data \
+  --backup-url s3://backups/shop --ledger-url s3://ledger/shop --mark-url file:///mnt/other/mark
+```
+
+- A checkpoint is made each day, and the newest 7 are kept. See `--backup-interval` and
+  `--backup-keep`. **Until a checkpoint is deleted, it still has what was erased since.**
+- The three places must differ. Put them on different machines or accounts, or losing one can mean
+  losing all. A folder must exist. For a mounted disk, use a folder on it, so that
+  it is missing whenever the disk is.
+- Each bucket has keys of its own: `ANVAY_BACKUP_S3_ACCESS_KEY_ID`,
+  `ANVAY_BACKUP_S3_SECRET_ACCESS_KEY` and `ANVAY_BACKUP_S3_REGION`, with `_ENDPOINT` for other
+  services than Amazon's, and the same with `ANVAY_LEDGER_S3_` and `ANVAY_MARK_S3_`. The service has to
+  support conditional writes (`If-None-Match`). Set a rule in the bucket for checkpoints that deletes
+  incomplete uploads, since an interrupted backup can leave some.
+- Nothing is encrypted before it is sent. Use encrypted buckets and disks.
+- If the ledger or the mark cannot be reached, changes are in effect all the same, but
+  an erasure stays at `recording`. Watch `anvay_ledger_pending_changes`,
+  `anvay_ledger_oldest_pending_age_seconds` and `anvay_checkpoint_age_seconds`.
+
+After the loss of a server, make sure that it is stopped, and restore to an empty folder:
+
+```sh
+anvaydb restore --data-dir ./restored \
+  --backup-url s3://backups/shop --ledger-url s3://ledger/shop --mark-url file:///mnt/other/mark
+```
+
+- Events and facts from after the checkpoint are lost. **So are erasures and changes of access that
+  were still pending. Repeat them before you start the restored server.**
+- If the ledger does not match the mark, no server opens the folder, and the message says why.
+  Run the same command again once the reason is gone.
+- An old server that still runs stops within about half a minute. What it stored meanwhile is not in
+  the restored one.
+- `anvaydb backup` makes a checkpoint while the server is stopped. See
+  [decision 0013](docs/decisions/0013-backups-and-restore.md).
+
 ## Search by meaning
 
 This is off by default. To turn it on, name an endpoint that accepts
