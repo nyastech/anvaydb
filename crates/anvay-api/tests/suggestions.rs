@@ -343,6 +343,22 @@ async fn v08b_09_replies_count_as_others_do_and_the_largest_fits() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn v08b_09_requests_that_wait_for_a_place_hold_no_memory_for_replies() {
+    // Room for two suggestions and a lookup, and not for 40 suggestions more.
+    let limits = Limits { caller_reply_bytes: 7 << 20, ..Limits::default() };
+    let setup = start_with(tempfile::tempdir().unwrap(), limits).await;
+    let id = setup.add(REVIEW).await;
+    setup.model.set(Behaviour::Wait(list(&[proposal()])));
+    let waiting: Vec<_> = (0..42).map(|_| setup.spawn(TOKEN, &id)).collect();
+    setup.model.wait_for(2).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let found = tokio::time::timeout(Duration::from_secs(2), lookup(&setup.base, TOKEN, &id));
+    assert_eq!(found.await.unwrap().status(), 200);
+    waiting.iter().for_each(tokio::task::JoinHandle::abort);
+    setup.running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn v08b_09_a_caller_that_sent_a_late_body_frees_its_place_too() {
     let setup = start(tempfile::tempdir().unwrap()).await;
     let id = setup.add(REVIEW).await;
