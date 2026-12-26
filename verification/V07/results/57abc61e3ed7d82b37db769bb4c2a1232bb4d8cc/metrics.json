@@ -1,0 +1,12 @@
+{
+  "metrics": {
+    "correction_p95_ms": 6.202151000000001,
+    "fact_errors": 0,
+    "fact_runs": 5,
+    "question_p95_ms": 2.723319,
+    "questions": 10000,
+    "unauthorized_results": 0,
+    "oracle_changes": 10000,
+    "oracle_mismatches": 0
+  }
+}

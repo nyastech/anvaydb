@@ -71,6 +71,52 @@ class RealServer(unittest.TestCase):
             with self.assertRaises(anvaydb.InvalidRequest):
                 self.client.recall_batch(wrong, "quagga")
 
+    def test_facts(self):
+        def ask(**times):
+            claims = self.client.ask(SCOPE, "sdk campaign", "budget", **times).claims
+            return [version.value for claim in claims for version in claim.versions]
+
+        source = self.capture("sdk-fact", text="the budget was approved").event_id
+        first = self.client.record_fact(
+            SCOPE, "sdk campaign", "budget", 500_000, verified=True, sources=[source],
+            valid_from=datetime(2026, 1, 1, tzinfo=timezone.utc), idempotency_key="sdk-first",
+        )
+        change = {"based_on": first.revision, "valid_from": "2026-02-01T00:00:00Z"}
+        second = self.client.correct_fact(SCOPE, "sdk campaign", "budget", 800_000, **change)
+        self.assertEqual((first.revision, second.revision, second.replayed), (1, 2, False))
+        self.assertEqual(ask(valid_at="2026-02-05T00:00:00Z", known_at=first.recorded_at), [500_000])
+        self.assertEqual(ask(valid_at="2026-02-05T00:00:00Z", known_at=second.recorded_at), [800_000])
+        self.assertEqual(ask(valid_at="2026-01-20T00:00:00Z"), [500_000])
+        with self.assertRaises(anvaydb.Conflict) as caught:
+            self.client.correct_fact(SCOPE, "sdk campaign", "budget", 1, **change)
+        self.assertEqual((caught.exception.code, caught.exception.revision), ("FACT_CHANGED", 2))
+        with self.assertRaises(anvaydb.Conflict) as caught:
+            self.client.record_fact(
+                SCOPE, "sdk campaign", "budget", 1, verified=True, valid_from="2026-03-01T00:00:00Z"
+            )
+        self.assertEqual((caught.exception.code, caught.exception.revision), ("FACT_CONFLICT", 2))
+        old = self.client.ask(SCOPE, "sdk campaign", valid_at="2026-01-20T00:00:00Z").claims[0]
+        self.assertEqual((old.versions[0].sources, old.cardinality), ((source,), "one"))
+        deadline = time.monotonic() + 15
+        while not (facts := self.client.recall(SCOPE, "campaign 800000").facts):
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.05)
+        self.assertEqual((facts[0].version.value, facts[0].revision), (800_000, 2))
+        with self.assertRaises(ValueError):
+            self.client.correct_fact(SCOPE, "sdk campaign", "budget", None, **change)
+        change["based_on"] = 2
+        guess = self.client.record_fact(SCOPE, "sdk campaign", "budget", 7, valid_from="2026-01-01T00:00:00Z")
+        self.assertIsNone(guess.revision)
+        self.client.withdraw_fact(
+            SCOPE, "sdk campaign", "budget", sources=[source], reason="cancelled", **change
+        )
+        self.assertEqual(ask(valid_at="2026-02-05T00:00:00Z"), [7])
+        known = {"valid_at": "2026-02-05T00:00:00Z", "known_at": second.recorded_at}
+        withdrawn = self.client.ask(SCOPE, "sdk campaign", "budget", **known)
+        closed_by = withdrawn.claims[0].versions[0].closed_by
+        self.assertEqual((closed_by.sources, closed_by.reason), ((source,), "cancelled"))
+        self.assertEqual((withdrawn.more, withdrawn.unreadable), (False, False))
+
     def test_missing_vectors_can_be_told_apart(self):
         for semantic in ("ok", "partial", "unavailable"):
             pack = {"layers": {}, "index": {"up_to_date": True}, "semantic": semantic}
@@ -137,11 +183,37 @@ class StandIns(unittest.TestCase):
             self.recall(base)
         self.assertEqual((caught.exception.status, caught.exception.code), (503, "INDEX_REBUILDING"))
 
+    def test_a_server_from_before_search_by_meaning_is_understood(self):
+        with stand_in(reply(200, {"layers": {}, "index": {"up_to_date": True}})) as base:
+            pack = self.recall(base)
+        self.assertEqual((pack.semantic, pack.facts, pack.more_facts), ("off", (), False))
+
     def test_answers_that_are_not_ours(self):
         for status, body in ((200, b"<html>"), (500, b"oops"), (302, b"{}"), (200, b"[]")):
             with stand_in(reply(status, body)) as base, self.assertRaises(anvaydb.ApiError) as caught:
                 self.recall(base)
             self.assertEqual(caught.exception.status, status)
+
+    def test_answers_that_lack_something_are_not_understood(self):
+        day = "2026-01-01T00:00:00Z"
+        claim = {"claims": [{"versions": [{"valid": None}]}], "more": False, "unreadable": False}
+        calls = [
+            ({}, lambda c: c.capture(SCOPE, text="a")),
+            ({"layers": {"events": [1]}}, lambda c: c.recall(SCOPE, "one")),
+            ({"results": [{}]}, lambda c: c.recall_batch([SCOPE], "one")),
+            ({}, lambda c: c.record_fact(SCOPE, "a", "b", 1, valid_from=day)),
+            ({}, lambda c: c.ask(SCOPE, "a")),
+            (claim, lambda c: c.ask(SCOPE, "a")),
+            ({"claims": 1}, lambda c: c.ask(SCOPE, "a")),
+            ({}, lambda c: c.wait_until_indexed("a")),
+        ]
+        for body, call in calls:
+            with self.subTest(body=body), stand_in(reply(200, body)) as base:
+                with self.assertRaises(anvaydb.ApiError) as caught:
+                    call(Client(base, "token"))
+                self.assertEqual(caught.exception.status, 200)
+        with stand_in(reply(200, {})) as base:
+            self.assertFalse(Client(base, "token").ready())
 
     def test_slow_answers_time_out_as_a_whole(self):
         def silent(_connection):

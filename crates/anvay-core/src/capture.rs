@@ -76,6 +76,20 @@ pub enum Content {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fingerprint([u8; 32]);
 
+impl Fingerprint {
+    /// Equal for equal requests, whatever order JSON object keys arrived in.
+    ///
+    /// # Errors
+    /// Returns an error if the request cannot be encoded.
+    pub fn of(request: &impl Serialize) -> Result<Self, InvalidInput> {
+        let invalid = |_| InvalidInput::new("content", "cannot be encoded");
+        let mut value = serde_json::to_value(request).map_err(invalid)?;
+        value.sort_all_objects();
+        let bytes = serde_json::to_vec(&value).map_err(invalid)?;
+        Ok(Self(Sha256::digest(bytes).into()))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CaptureRequest {
     pub scope: ScopePath,
@@ -136,11 +150,6 @@ impl CaptureRequest {
     /// # Errors
     /// Returns an error if the content cannot be encoded.
     pub fn fingerprint(&self) -> Result<Fingerprint, InvalidInput> {
-        let mut value = serde_json::to_value(self)
-            .map_err(|_| InvalidInput::new("content", "cannot be encoded"))?;
-        value.sort_all_objects();
-        let bytes = serde_json::to_vec(&value)
-            .map_err(|_| InvalidInput::new("content", "cannot be encoded"))?;
-        Ok(Fingerprint(Sha256::digest(bytes).into()))
+        Fingerprint::of(self)
     }
 }

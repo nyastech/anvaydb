@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 
@@ -47,6 +49,12 @@ class Conflict(ApiError):
         value = self.details.get("existing_event_id")
         return value if isinstance(value, str) else None
 
+    @property
+    def revision(self) -> int | None:
+        """The present revision of the claim, if the conflict is about a fact."""
+        value = self.details.get("revision")
+        return value if isinstance(value, int) else None
+
 
 class Unavailable(ApiError):
     """The server cannot answer now. The same request may work later."""
@@ -69,3 +77,12 @@ def from_answer(status: int, body: Any) -> ApiError:
         str(known.get("message", "the answer is not from AnvayDB")),
         details if isinstance(details, dict) else {},
     )
+
+
+@contextmanager
+def not_understood() -> Iterator[None]:
+    """For reading a successful answer, which may lack what it should have."""
+    try:
+        yield
+    except (KeyError, TypeError, ValueError, AttributeError) as error:
+        raise ApiError(200, "UNKNOWN", "the answer is not from AnvayDB", {}) from error

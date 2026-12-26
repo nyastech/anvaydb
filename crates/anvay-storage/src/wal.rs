@@ -13,6 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use crate::StoreError;
+use crate::format::Format;
 
 const BLOCK: usize = 32 * 1024;
 const HEADER: usize = 7;
@@ -268,12 +269,13 @@ impl LiveLog {
 }
 
 /// Refuses a database whose log was damaged anywhere before its final write,
-/// which may be in an earlier file than the newest one. `acknowledged` is the
-/// newest log known to hold an acknowledged write. Only a newer one replaces it.
-/// A final write in pieces is cut off, since `RocksDB` would refuse it.
-pub fn check(database: &Path, acknowledged: u64) -> Result<(), StoreError> {
+/// which may be in an earlier file than the newest one. Only a newer log replaces
+/// the newest one known to hold an acknowledged write.
+/// A final write in pieces has to be cut off, since `RocksDB` would refuse it.
+pub fn check(database: &Path, format: &Format) -> Result<Option<Repair>, StoreError> {
+    let acknowledged = format.newest_log;
     if !database.try_exists()? {
-        return Ok(());
+        return Ok(None);
     }
     let logs = logs(database)?;
     if logs.last().map_or(0, |(number, _)| *number) < acknowledged {
@@ -289,20 +291,78 @@ pub fn check(database: &Path, acknowledged: u64) -> Result<(), StoreError> {
             Err(error) if !error.is_damage() || !unconfirmed => return Err(error),
             _ => Scan { whole: false, records: 0, torn: Some(0) },
         };
-        if number == acknowledged && records == 0 {
+        // An earlier start may have emptied it, but only if the older logs were whole.
+        let emptied = number == format.emptied_log && !ended;
+        if number == acknowledged && records == 0 && !emptied {
             return Err(DAMAGED);
         }
         if ended && (records > 0 || torn.is_some()) {
             return Err(DAMAGED);
         }
         ended |= !whole;
-        last = last.or_else(|| torn.map(|start| (path, start)));
+        last = last.or_else(|| torn.map(|start| Repair { number, path, start }));
     }
-    if let Some((path, start)) = last {
+    Ok(last)
+}
+
+/// A final write to cut off.
+pub struct Repair {
+    pub number: u64,
+    path: PathBuf,
+    start: u64,
+}
+
+impl Repair {
+    /// Whether nothing else is in the log.
+    pub const fn empties_log(&self) -> bool {
+        self.start == 0
+    }
+
+    pub fn apply(self) -> Result<(), StoreError> {
         tracing::warn!("dropped a final write that a power loss had cut into pieces");
-        let log = File::options().write(true).open(path)?;
-        log.set_len(start)?;
-        log.sync_all()?;
+        let log = File::options().write(true).open(self.path)?;
+        log.set_len(self.start)?;
+        Ok(log.sync_all()?)
     }
-    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use uuid::Uuid;
+
+    use super::*;
+
+    /// A log with whole writes of one piece each.
+    fn whole(writes: usize) -> Vec<u8> {
+        let covered = [&[FULL][..], b"a write"].concat();
+        let masked = crc32c::crc32c(&covered).rotate_right(15).wrapping_add(CRC_MASK_DELTA);
+        [&masked.to_le_bytes()[..], &7_u16.to_le_bytes(), &covered].concat().repeat(writes)
+    }
+
+    #[test]
+    fn an_emptied_log_is_accepted_only_after_older_ones_that_are_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let format = |emptied_log| Format {
+            version: 2,
+            store_id: Uuid::nil(),
+            initialized: true,
+            newest_log: 16,
+            emptied_log,
+        };
+        let check = |older: &[u8], newest: &[u8], emptied| {
+            fs::write(dir.path().join("000011.log"), older).unwrap();
+            fs::write(dir.path().join("000016.log"), newest).unwrap();
+            check(dir.path(), &format(emptied)).map(|repair| repair.is_none())
+        };
+        let (older, cut) = (whole(3), whole(3).split_last().unwrap().1.to_vec());
+        assert!(check(&older, &whole(1), 0).unwrap());
+        assert!(check(&older, &[], 16).unwrap());
+        for (older, newest, emptied) in
+            [(&older, vec![], 0), (&older, vec![], 11), (&cut, vec![], 16), (&cut, whole(1), 16)]
+        {
+            assert!(check(older, &newest, emptied).is_err(), "{} {emptied}", older.len());
+        }
+    }
 }

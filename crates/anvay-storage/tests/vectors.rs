@@ -257,3 +257,36 @@ fn vectors_can_be_added_to_an_old_store_and_dropped_by_set() {
     assert_eq!(store.vector_entries(&sets[1], caller.tenant()).unwrap(), [event]);
     assert_eq!(store.vector_set(&space("2")).unwrap(), sets[1]);
 }
+
+#[test]
+fn a_dropped_set_never_becomes_another_one() {
+    let dir = tempdir().unwrap();
+    let store = with_vectors(dir.path());
+    tenant_with_access(&store, "token");
+    let (event_id, sequence) = capture(&store, &login(&store, "token"));
+    let old = store.vector_set(&space("1")).unwrap();
+    store.drop_vector_set(&old).unwrap();
+    drop(store);
+    let store = with_vectors(dir.path());
+    let tenant = login(&store, "token").tenant();
+    let new = store.vector_set(&space("2")).unwrap();
+    let update = || [vector(event_id, sequence, numbers(1))];
+    assert!(store.store_vectors(&old, tenant, sequence, &update()).is_err());
+    store.store_vectors(&new, tenant, sequence, &update()).unwrap();
+    store.drop_vector_set(&old).unwrap();
+    assert_eq!(store.vector_sets().unwrap(), std::slice::from_ref(&new));
+    assert_eq!(store.vector_entries(&new, tenant).unwrap(), [(event_id, sequence)]);
+    drop(store);
+    // Nor in a store that has not kept the newest number so far.
+    let (options, path) = (rocksdb::Options::default(), dir.path().join("db"));
+    let families = rocksdb::DB::list_cf(&options, &path).unwrap();
+    let db = rocksdb::DB::open_cf(&options, &path, families).unwrap();
+    db.delete_cf(db.cf_handle("meta").unwrap(), b"newest_vector_set").unwrap();
+    drop(db);
+    let store = with_vectors(dir.path());
+    store.drop_vector_set(&new).unwrap();
+    store.vector_set(&space("3")).unwrap();
+    for gone in [&old, &new] {
+        assert!(store.store_vectors(gone, tenant, sequence, &update()).is_err());
+    }
+}

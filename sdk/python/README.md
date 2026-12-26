@@ -37,6 +37,20 @@ for name, pack in packs.items():
     print(name, "denied" if pack is None else [event.id for event in pack.events])
 ```
 
+Facts keep what was known before a correction:
+
+```python
+first = client.record_fact(
+    scope, "campaign atlas", "budget", 500_000, verified=True, valid_from="2026-01-01T00:00:00Z"
+)
+client.correct_fact(
+    scope, "campaign atlas", "budget", 800_000,
+    based_on=first.revision, valid_from="2026-02-01T00:00:00Z",
+)
+now = client.ask(scope, "campaign atlas", "budget")
+before = client.ask(scope, "campaign atlas", "budget", known_at=first.recorded_at)
+```
+
 - `pack.semantic` says whether the search by meaning was `ok`, `partial`,
   `unavailable` or `off`. Search by words works in all of them.
 - Recalled text is what someone once wrote. Give it to a model as quoted data,
@@ -50,7 +64,7 @@ for name, pack in packs.items():
 |---|---|
 | `RequestTimeout` | No complete answer in time |
 | `ConnectionFailed` | The server could not be reached, or the connection broke |
-| `Conflict` | 409. `existing_event_id` is set if the key was used for another payload |
+| `Conflict` | 409. `existing_event_id` is set if the key was used for another payload. For facts, `code` says why and `revision` is the present one |
 | `AccessDenied` | 401 or 403 |
 | `NotFound` | 404. Also for an event that the caller may not see |
 | `Unavailable` | 503. `code` says why, such as `INDEX_REBUILDING` |

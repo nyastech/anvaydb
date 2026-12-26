@@ -4,13 +4,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use anvay_core::ScopePath;
-use anvay_storage::{Change, Event, LoggedChange, Store};
+use anvay_core::{ScopePath, Timestamp};
+use anvay_storage::{Change, LoggedChange, Store, StoreError};
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::folder::Folder;
-use crate::{Document, Entry, Generation, Hit, IndexError, Positions, Update};
+use crate::{Document, Entry, Generation, Hit, IndexError, Layer, Positions, Update};
 
 /// Changes taken from one tenant before the others get their turn.
 const CHANGES_PER_TENANT: usize = 200;
@@ -70,50 +70,91 @@ impl Live {
     }
 }
 
-/// The present state of an event that changed.
+/// What an entry of the change log is about.
+#[derive(Clone, Copy)]
+enum Subject {
+    Event(Uuid),
+    Claim(Uuid),
+}
+
+/// The present state of something that changed.
 struct Changed {
     tenant: Uuid,
-    event_id: Uuid,
-    event: Option<(Event, String)>,
+    subject: Subject,
+    now: Option<Present>,
+}
+
+struct Present {
+    scope: ScopePath,
+    revision: u64,
+    time: Timestamp,
+    text: String,
+}
+
+impl Subject {
+    fn read(self, store: &Store, tenant: Uuid) -> Result<Option<Present>, StoreError> {
+        Ok(match self {
+            Self::Event(id) => store.event_to_index(tenant, id)?.map(|event| Present {
+                text: event.request.content.readable(),
+                scope: event.request.scope,
+                revision: event.sequence,
+                time: event.request.observed_at,
+            }),
+            Self::Claim(id) => store.claim_to_index(tenant, id)?.map(|claim| Present {
+                scope: claim.scope,
+                revision: claim.sequence,
+                time: claim.recorded_at,
+                text: claim.text,
+            }),
+        })
+    }
+
+    const fn id(self) -> Uuid {
+        let (Self::Event(id) | Self::Claim(id)) = self;
+        id
+    }
 }
 
 impl Changed {
-    fn read(store: &Store, tenant: Uuid, event_id: Uuid) -> Result<Self, IndexError> {
-        let event = match store.event_to_index(tenant, event_id) {
+    fn read(store: &Store, tenant: Uuid, subject: Subject) -> Result<Self, IndexError> {
+        let now = match subject.read(store, tenant) {
             // One damaged record must not stop the indexing of all others.
             Err(error) if error.is_damage() => {
-                tracing::error!(%event_id, %error, "an event cannot be read, so it is not searchable");
+                let id = subject.id();
+                tracing::error!(%id, %error, "a record cannot be read, so it is not searchable");
                 None
             }
             other => other?,
         };
-        let event = event.map(|event| {
-            let text = event.request.content.readable();
-            (event, text)
-        });
-        Ok(Self { tenant, event_id, event })
+        Ok(Self { tenant, subject, now })
     }
 
     fn bytes(&self) -> usize {
-        self.event.as_ref().map_or(0, |(_, text)| text.len())
+        self.now.as_ref().map_or(0, |now| now.text.len())
     }
 
     fn update(&self) -> Update<'_> {
-        let document = self.event.as_ref().map(|(event, text)| Document {
-            scope: &event.request.scope,
-            revision: event.sequence,
-            observed_at: event.request.observed_at,
-            text,
+        let layer = match self.subject {
+            Subject::Event(_) => Layer::Events,
+            Subject::Claim(_) => Layer::Facts,
+        };
+        let document = self.now.as_ref().map(|now| Document {
+            layer,
+            scope: &now.scope,
+            revision: now.revision,
+            observed_at: now.time,
+            text: &now.text,
         });
-        Update { tenant: self.tenant, event_id: self.event_id, document }
+        Update { tenant: self.tenant, event_id: self.subject.id(), document }
     }
 }
 
-const fn event_of(change: Change) -> Uuid {
+const fn subject_of(change: Change) -> Subject {
     match change {
         Change::Insert { event_id }
         | Change::Replace { event_id }
-        | Change::Remove { event_id } => event_id,
+        | Change::Remove { event_id } => Subject::Event(event_id),
+        Change::Claim { claim_id } => Subject::Claim(claim_id),
     }
 }
 
@@ -180,8 +221,24 @@ impl TextIndex {
     pub fn search(
         &self, tenant: Uuid, scope: &ScopePath, text: &str, limit: usize,
     ) -> Result<Vec<Hit>, Unavailable> {
+        self.search_layer(tenant, Layer::Events, scope, text, limit)
+    }
+
+    /// Like [`Self::search`], for claims.
+    ///
+    /// # Errors
+    /// Fails while no complete index exists.
+    pub fn search_facts(
+        &self, tenant: Uuid, scope: &ScopePath, text: &str, limit: usize,
+    ) -> Result<Vec<Hit>, Unavailable> {
+        self.search_layer(tenant, Layer::Facts, scope, text, limit)
+    }
+
+    fn search_layer(
+        &self, tenant: Uuid, layer: Layer, scope: &ScopePath, text: &str, limit: usize,
+    ) -> Result<Vec<Hit>, Unavailable> {
         let live = self.live().ok_or(Unavailable)?;
-        live.generation.search(tenant, scope, text, limit).map_err(|error| {
+        live.generation.search_layer(tenant, layer, scope, text, limit).map_err(|error| {
             tracing::error!(%error, "the text index cannot be read and will be rebuilt");
             self.retire(&live);
             Unavailable
@@ -253,7 +310,10 @@ impl TextIndex {
         // Noted before the first event is read. See decision 0007.
         let mut noted = newest(&self.store)?;
         for (tenant, position) in &mut noted {
-            match self.fill(&live, *tenant) {
+            let filled = self
+                .fill(&live, *tenant, Layer::Events)
+                .and_then(|()| self.fill(&live, *tenant, Layer::Facts));
+            match filled {
                 Err(IndexError::Store(error)) if error.is_damage() => {
                     tracing::error!(%error, "a list of events is damaged; replaying all changes");
                     *position = 0;
@@ -282,20 +342,28 @@ impl TextIndex {
         if self.stopping.load(Ordering::Relaxed) { Err(IndexError::Stopped) } else { Ok(()) }
     }
 
-    /// Adds every event that the tenant has now. Later ones are in the change log.
-    fn fill(&self, live: &Live, tenant: Uuid) -> Result<(), IndexError> {
+    /// Adds every event or claim that the tenant has now. Later ones are in the
+    /// change log.
+    fn fill(&self, live: &Live, tenant: Uuid, layer: Layer) -> Result<(), IndexError> {
         let mut after = None;
         loop {
             self.check_running()?;
-            let page = self.store.event_ids_after(tenant, after, REBUILD_PAGE)?;
+            let page = match layer {
+                Layer::Events => self.store.event_ids_after(tenant, after, REBUILD_PAGE),
+                Layer::Facts => self.store.claim_ids_after(tenant, after, REBUILD_PAGE),
+            }?;
             let Some(last) = page.last() else { return Ok(()) };
             after = Some(*last);
             // Waiting for an empty page could take for ever while events arrive.
             let ended = page.len() < REBUILD_PAGE;
             let mut events = Vec::new();
             let mut bytes = 0;
-            for event_id in page {
-                let event = Changed::read(&self.store, tenant, event_id)?;
+            for id in page {
+                let subject = match layer {
+                    Layer::Events => Subject::Event(id),
+                    Layer::Facts => Subject::Claim(id),
+                };
+                let event = Changed::read(&self.store, tenant, subject)?;
                 bytes += event.bytes();
                 events.push(event);
                 if bytes >= COMMIT_BYTES {
@@ -362,7 +430,7 @@ fn follow(store: &Store, live: &Live) -> Result<Progress, IndexError> {
         for LoggedChange { sequence, change } in
             store.changes_after(tenant, position, CHANGES_PER_TENANT)?
         {
-            let event = Changed::read(store, tenant, event_of(change))?;
+            let event = Changed::read(store, tenant, subject_of(change))?;
             share += event.bytes();
             events.push(event);
             positions.insert(tenant, sequence);

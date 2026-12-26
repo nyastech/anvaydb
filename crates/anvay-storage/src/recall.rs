@@ -1,6 +1,6 @@
 //! Reads that turn search candidates into results.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::sync::PoisonError;
 
 use anvay_core::{Action, ScopePath, Timestamp};
@@ -8,9 +8,8 @@ use rocksdb::{Direction, IteratorMode, WriteBatch};
 use uuid::Uuid;
 
 use crate::capture::{event_key, location_key};
-use crate::changes::LoggedChange;
-use crate::keys::{EVENTS, Key, Kind};
-use crate::records::{Change, Event, EventLocation, decode};
+use crate::keys::{EVENTS, Key, Kind, META};
+use crate::records::{Event, EventLocation, decode};
 use crate::{Identity, Store, StoreError};
 
 /// One damaged event must not hide the others.
@@ -102,18 +101,22 @@ impl Store {
     pub(crate) fn mark_scope(
         &self, batch: &mut WriteBatch, tenant: Uuid, scope: &ScopePath, sequence: u64,
     ) -> Result<(), StoreError> {
+        if sequence == 1 {
+            // The tenant's first change, so none before it can lack this record.
+            self.mark_tenant(batch, tenant)?;
+        }
         self.put(batch, EVENTS, &newest_key(tenant, scope), &sequence)
     }
 
-    /// Records the newest change of every scope of a tenant, unless a build that
-    /// keeps these made the tenant's last change. Tenants for which damage makes
-    /// this impossible count as changed everywhere.
+    /// Records the newest change of every scope, once for each tenant. Tenants for
+    /// which damage makes this impossible count as changed everywhere, and are tried
+    /// again at the next start.
     pub(crate) fn mark_old_scopes(&self) -> Result<(), StoreError> {
         for tenant in self.tenants()? {
-            match self.is_marked(tenant) {
-                Ok(true) => continue,
+            match self.get::<bool>(META, &marked_key(tenant)) {
+                Ok(Some(true)) => continue,
                 Err(error) if !error.is_damage() => return Err(error),
-                Ok(false) | Err(_) => {}
+                _ => {}
             }
             match self.mark_scopes_of(tenant) {
                 Err(error) if error.is_damage() => {
@@ -126,40 +129,68 @@ impl Store {
         Ok(())
     }
 
-    fn is_marked(&self, tenant: Uuid) -> Result<bool, StoreError> {
-        let newest = self.newest_change(tenant)?;
-        let last = self.changes_after(tenant, newest.saturating_sub(1), 1)?;
-        let Some(LoggedChange { change, .. }) = last.first() else { return Ok(true) };
-        let (Change::Insert { event_id }
-        | Change::Replace { event_id }
-        | Change::Remove { event_id }) = change;
-        // Only builds that keep the newest changes can remove events.
-        let Some(location) = self.location(tenant, *event_id)? else { return Ok(true) };
-        let marked = self.get::<u64>(EVENTS, &newest_key(tenant, &location.scope))?;
-        Ok(marked.is_some_and(|marked| marked >= location.sequence))
+    /// Records that the newest changes of a tenant are kept, and will be. All builds
+    /// that can open the store since facts exist keep them.
+    fn mark_tenant(&self, batch: &mut WriteBatch, tenant: Uuid) -> Result<(), StoreError> {
+        self.put(batch, META, &marked_key(tenant), &true)
     }
 
+    /// Takes them from the keys of the events and from their locations, since each may
+    /// know of an event that damage hides from the other. No search can find an event
+    /// that both have lost, so it does not count. A higher number that is recorded stays.
     fn mark_scopes_of(&self, tenant: Uuid) -> Result<(), StoreError> {
-        let mut newest: HashMap<ScopePath, u64> = HashMap::new();
-        let prefix = Key::tenant(Kind::EventById, tenant).into_bytes();
-        let mode = IteratorMode::From(&prefix, Direction::Forward);
-        for entry in self.db.iterator_cf(self.family(EVENTS)?, mode) {
-            let (key, location) = entry?;
-            if !key.starts_with(&prefix) {
-                break;
-            }
-            // A damaged one is reported whenever its event is read.
-            let Ok(EventLocation { scope, sequence }) = decode(&location) else { continue };
-            let newest = newest.entry(scope).or_default();
-            *newest = sequence.max(*newest);
-        }
         let _guard = self.begin()?;
+        let mut newest = self.newest_locations(tenant)?;
+        let prefix = Key::tenant(Kind::Event, tenant).into_bytes();
+        // The highest key of each scope, from the last scope to the first.
+        let mut before = Key::tenant(Kind::Event, tenant).fixed(&[u8::MAX; 4]).into_bytes();
+        loop {
+            let mode = IteratorMode::From(&before, Direction::Reverse);
+            let next = self.db.iterator_cf(self.family(EVENTS)?, mode).next().transpose()?;
+            let Some((key, _)) = next.filter(|(key, _)| key.starts_with(&prefix)) else { break };
+            let (start, sequence) = key.split_last_chunk().ok_or(StoreError::Corrupt)?;
+            let scope = start.get(prefix.len() + 4..).ok_or(StoreError::Corrupt)?;
+            let scope = std::str::from_utf8(scope).map_err(|_| StoreError::Corrupt)?;
+            let scope = ScopePath::parse(scope).map_err(|_| StoreError::Corrupt)?;
+            let known = newest.entry(scope).or_default();
+            *known = u64::from_be_bytes(*sequence).max(*known);
+            before = start.to_vec();
+        }
+        if newest.is_empty() {
+            return Ok(());
+        }
         let mut batch = WriteBatch::default();
-        for (scope, sequence) in newest {
-            self.mark_scope(&mut batch, tenant, &scope, sequence)?;
+        self.mark_tenant(&mut batch, tenant)?;
+        for (scope, found) in newest {
+            let marked = match self.get(EVENTS, &newest_key(tenant, &scope)) {
+                Err(error) if error.is_damage() => None,
+                marked => marked?,
+            };
+            self.mark_scope(&mut batch, tenant, &scope, found.max(marked.unwrap_or(0)))?;
         }
         self.commit(batch)
     }
+
+    /// The highest number in each scope among the locations that can be read.
+    fn newest_locations(&self, tenant: Uuid) -> Result<BTreeMap<ScopePath, u64>, StoreError> {
+        let mut newest = BTreeMap::new();
+        let prefix = Key::tenant(Kind::EventById, tenant).into_bytes();
+        let mode = IteratorMode::From(&prefix, Direction::Forward);
+        for entry in self.db.iterator_cf(self.family(EVENTS)?, mode) {
+            let (key, value) = entry?;
+            if !key.starts_with(&prefix) {
+                break;
+            }
+            let Ok(EventLocation { scope, sequence, .. }) = decode(&value) else { continue };
+            let known = newest.entry(scope).or_default();
+            *known = sequence.max(*known);
+        }
+        Ok(newest)
+    }
+}
+
+fn marked_key(tenant: Uuid) -> Vec<u8> {
+    Key::tenant(Kind::ScopesMarked, tenant).into_bytes()
 }
 
 fn newest_key(tenant: Uuid, scope: &ScopePath) -> Vec<u8> {

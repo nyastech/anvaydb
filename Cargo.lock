@@ -150,6 +150,8 @@ dependencies = [
  "anvay-core",
  "anvay-index",
  "anvay-storage",
+ "rocksdb",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tracing",

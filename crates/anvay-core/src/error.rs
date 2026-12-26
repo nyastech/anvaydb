@@ -9,7 +9,8 @@ pub struct InvalidInput {
 }
 
 impl InvalidInput {
-    pub(crate) const fn new(field: &'static str, reason: &'static str) -> Self {
+    #[must_use]
+    pub const fn new(field: &'static str, reason: &'static str) -> Self {
         Self { field, reason }
     }
 }

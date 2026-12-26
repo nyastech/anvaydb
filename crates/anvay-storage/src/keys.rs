@@ -10,10 +10,13 @@ pub const JOBS: &str = "jobs";
 pub const CHANGES: &str = "changes";
 /// Only in stores that have used vectors, since older servers cannot open it.
 pub const VECTORS: &str = "vectors";
+/// Facts. Stores made before it get it when they are opened.
+pub const KNOWLEDGE: &str = "knowledge";
 pub const FAMILIES: [&str; 5] = [META, ACCESS, EVENTS, JOBS, CHANGES];
 
 pub const STORE_ID: &[u8] = b"store_id";
 pub const CONTROL_SEQUENCE: &[u8] = b"control_sequence";
+pub const NEWEST_VECTOR_SET: &[u8] = b"newest_vector_set";
 pub const PIPELINE: &[u8] = b"pipeline";
 
 #[derive(Clone, Copy)]
@@ -38,8 +41,22 @@ pub enum Kind {
     VectorPosition = 15,
     /// The newest change that added or replaced an event of a scope.
     NewestInScope = 16,
+    /// A claim, ordered by scope, subject and predicate.
+    Claim = 17,
+    /// The scope, subject and predicate that a claim is under.
+    ClaimPlace = 18,
+    /// Versions that are known now, in no particular order.
+    Known = 19,
+    /// Versions that are no longer known. See `facts/history.rs`.
+    ClosedByEnd = 20,
+    FactReceipt = 21,
+    NewestFactInScope = 22,
+    ClosedByStart = 23,
+    /// Set once the newest changes of all scopes of a tenant are recorded.
+    ScopesMarked = 24,
 }
 
+#[derive(Clone)]
 pub struct Key(Vec<u8>);
 
 impl Key {

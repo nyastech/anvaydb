@@ -1,6 +1,18 @@
 """Client for AnvayDB, a database for AI agent memory."""
 
-from ._client import LAYERS, Captured, Client, Event, Pack
+from ._client import (
+    LAYERS,
+    Answer,
+    Basis,
+    Captured,
+    ClaimState,
+    Client,
+    Event,
+    Fact,
+    Pack,
+    Recorded,
+    Version,
+)
 from ._errors import (
     AccessDenied,
     AnvayError,
@@ -16,16 +28,22 @@ from ._errors import (
 __all__ = [
     "LAYERS",
     "AccessDenied",
+    "Answer",
+    "Basis",
     "AnvayError",
     "ApiError",
     "Captured",
+    "ClaimState",
     "Client",
     "Conflict",
     "ConnectionFailed",
     "Event",
+    "Fact",
     "InvalidRequest",
     "NotFound",
     "Pack",
+    "Recorded",
     "RequestTimeout",
     "Unavailable",
+    "Version",
 ]

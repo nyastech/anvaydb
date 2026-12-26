@@ -5,6 +5,7 @@ mod containers;
 mod embedder;
 mod error;
 mod events;
+mod facts;
 mod indexer;
 mod jobs;
 mod limits;
@@ -15,6 +16,7 @@ mod ready;
 mod recall;
 mod replies;
 mod serve;
+mod unique;
 
 use std::sync::Arc;
 
@@ -41,6 +43,8 @@ pub use crate::serve::{Config, ServeError, serve};
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 /// Largest accepted recall request.
 const MAX_RECALL_BYTES: usize = 64 * 1024;
+/// Largest accepted request about facts.
+const MAX_FACT_BYTES: usize = 64 * 1024;
 /// Storage calls block, so only this many run at once. The rest wait.
 const MAX_STORAGE_CALLS: usize = 64;
 
@@ -118,6 +122,12 @@ pub fn router(
             "/v1/recall/batch",
             post(recall::recall_batch).layer(DefaultBodyLimit::max(MAX_RECALL_BYTES)),
         )
+        .route("/v1/facts", post(facts::record).layer(DefaultBodyLimit::max(MAX_FACT_BYTES)))
+        .route(
+            "/v1/facts/correct",
+            post(facts::correct).layer(DefaultBodyLimit::max(MAX_FACT_BYTES)),
+        )
+        .route("/v1/facts/ask", post(facts::ask).layer(DefaultBodyLimit::max(MAX_FACT_BYTES)))
         .route("/v1/events/{event_id}", get(events::lookup))
         .route("/v1/events/{event_id}/status", get(jobs::status))
         .route("/v1/events/{event_id}/replay", post(jobs::replay))

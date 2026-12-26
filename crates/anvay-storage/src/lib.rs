@@ -5,6 +5,7 @@ mod access;
 mod capture;
 mod changes;
 mod error;
+mod facts;
 mod format;
 mod jobs;
 mod keys;
@@ -21,6 +22,9 @@ pub use access::Identity;
 pub use capture::Captured;
 pub use changes::LoggedChange;
 pub use error::StoreError;
+pub use facts::{
+    Answer, Change as FactChange, ClaimState, ClaimText, FactRequest, Question, Recalled, Recorded,
+};
 pub use format::create_private;
 pub use jobs::{Exchange, Finished, Lease, Outcome};
 pub use operate::FailedPage;

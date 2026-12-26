@@ -1,6 +1,7 @@
 //! Finds the events of one scope that match a query, for callers who may see
 //! them. See `docs/decisions/0007-text-search.md`.
 
+mod facts;
 mod merge;
 
 use std::sync::Arc;
@@ -10,6 +11,8 @@ use anvay_index::{TextIndex, Unavailable};
 use anvay_storage::{Event, Identity, Store, StoreError, UnitVector, VectorSet};
 use thiserror::Error;
 use uuid::Uuid;
+
+pub use self::facts::FoundFact;
 
 /// Candidates fetched beyond the limit, in case some have changed since.
 const SPARE: usize = 20;
@@ -42,6 +45,8 @@ pub struct Question<'a> {
     pub meaning: Meaning<'a>,
     /// The most events to return.
     pub limit: usize,
+    /// The most facts to return.
+    pub facts: usize,
 }
 
 /// How far the search by meaning went.
@@ -84,6 +89,11 @@ pub struct Found {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pack {
     pub events: Vec<Found>,
+    /// One for each value that is valid and known now.
+    pub facts: Vec<FoundFact>,
+    /// Facts that match may have been left out: for the limit, the text budget, or
+    /// because too much would have to be read.
+    pub more_facts: bool,
     /// False if the scope has events that the search could not see yet.
     pub up_to_date: bool,
     pub semantic: Semantic,
@@ -123,7 +133,7 @@ impl Recall {
         clock: impl FnOnce() -> Timestamp,
     ) -> Result<Candidates, RecallError> {
         self.store.check_access(identity, scope, Action::Recall, clock)?;
-        let Question { text, meaning, limit } = *question;
+        let Question { text, meaning, limit, .. } = *question;
         let semantic = match meaning {
             Meaning::Off => Semantic::Off,
             Meaning::Unavailable => Semantic::Unavailable,
@@ -175,11 +185,11 @@ impl Recall {
         let mut near = Vec::with_capacity(nearest.found.len());
         let mut partial = behind || nearest.skipped;
         for hit in nearest.found {
-            // Its content has changed, so its old meaning says nothing. This is
-            // no sign that the text index is behind.
+            // If its content has changed, its old meaning says nothing, and it has no
+            // new one here. This is no sign that the text index is behind.
             match self.store.event_revision(tenant, hit.event_id) {
                 Ok(now) if now == Some(hit.sequence) => near.push((hit.event_id, hit.sequence)),
-                Ok(_) => {}
+                Ok(now) => partial |= now.is_some(),
                 // One damaged event must not hide the others.
                 Err(error) if error.is_damage() => partial = true,
                 Err(error) => return Err(error),
@@ -203,7 +213,17 @@ impl Recall {
         for (scope, allowed) in scopes {
             let pack = if allowed {
                 let found = self.search(identity, &scope, question, &clock);
-                permitted(found.and_then(|found| self.deliver(identity, found, share, &clock)))?
+                permitted(found.and_then(|found| {
+                    // First, as they are short and never cut.
+                    let most = if question.limit == 0 { share } else { share / 2 };
+                    let facts = self.facts(identity, &scope, question, most, &clock)?;
+                    let left = share - facts.bytes;
+                    let mut pack = self.deliver(identity, found, left, &clock)?;
+                    pack.up_to_date &= facts.up_to_date;
+                    pack.more_facts = facts.more;
+                    pack.facts = facts.found;
+                    Ok(pack)
+                }))?
             } else {
                 None
             };
@@ -237,7 +257,7 @@ impl Recall {
             })?;
             up_to_date &= unchanged;
         }
-        Ok(Pack { events, up_to_date, semantic })
+        Ok(Pack { events, facts: Vec::new(), more_facts: false, up_to_date, semantic })
     }
 }
 

@@ -65,6 +65,31 @@ There is a [Python client](sdk/python/README.md) without dependencies.
 The API is described in
 [api/openapi.yaml](api/openapi.yaml).
 
+## Facts that can be corrected
+
+A fact has a value for a span of time. A correction replaces it without losing what
+was known before:
+
+```bash
+fact() {
+  curl -fsS -X POST "http://127.0.0.1:3141/v1/$1" \
+    -H "Authorization: Bearer $ANVAY_DEMO_TOKEN" \
+    -H 'Content-Type: application/json' -d "$2"; echo
+}
+claim='"scope": "org:demo/dept:sales/agent:prospector", "subject": "atlas", "predicate": "budget"'
+fact facts "{$claim, \"value\": 500000, \"verified\": true,
+  \"valid\": {\"from\": \"2026-01-01T00:00:00Z\"}}"
+fact facts/correct "{$claim, \"value\": 800000, \"based_on\": 1,
+  \"valid\": {\"from\": \"2026-02-01T00:00:00Z\"}}"
+fact facts/ask "{$claim, \"valid_at\": \"2026-01-20T00:00:00Z\"}"
+fact facts/ask "{$claim, \"valid_at\": \"2026-02-05T00:00:00Z\"}"
+```
+
+The answers are 500000 and 800000. Add `known_at`, with the `recorded_at` of the first
+reply, to ask what was known before the correction. Facts have no part in search by
+meaning. Opening a store with this version adds a place for facts, and older versions
+cannot open it afterwards.
+
 ## Search by meaning
 
 This is off by default. To turn it on, name an endpoint that accepts
@@ -72,7 +97,7 @@ This is off by default. To turn it on, name an endpoint that accepts
 
 ```bash
 export ANVAY_EMBEDDING_KEY=...   # only if the endpoint needs one
-./target/release/anvaydb serve --data-dir ./demo-data \
+./target/release/anvaydb serve --data-dir ./demo-data --profile demo \
   --embedding-url https://embeddings.example/v1/embeddings \
   --embedding-model example-model --embedding-dimension 1536
 ```

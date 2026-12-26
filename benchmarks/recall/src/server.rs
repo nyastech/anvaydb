@@ -65,7 +65,7 @@ impl Server {
         Ok(server)
     }
 
-    async fn post(&self, workspace: usize, path: &str, body: &Value) -> Result<Response> {
+    pub async fn post(&self, workspace: usize, path: &str, body: &Value) -> Result<Response> {
         let request = self.http.post(format!("{}{path}", self.base));
         Ok(request.bearer_auth(token(tenant(workspace))).json(body).send().await?)
     }

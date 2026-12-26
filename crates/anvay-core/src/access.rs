@@ -11,6 +11,10 @@ pub enum Action {
     Recall,
     /// See and replay failed background work.
     Operate,
+    /// Record unverified facts.
+    Assert,
+    /// Record verified facts and correct them.
+    Decide,
 }
 
 /// Permission for one principal to do one thing in exactly one scope.

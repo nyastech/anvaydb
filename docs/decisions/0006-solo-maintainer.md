@@ -24,8 +24,12 @@ This is weaker than review by a second person: a mistake that both the author's
 tools and the reviewing agent miss will reach `main`. Other gates are unchanged.
 A 0.1 release still needs a clean install by someone other than the implementer.
 
-## Benchmark machine for phases 2 and 3
+## Benchmark machine
 The owner also allowed the development machine for phase 2 and, on 2026-12-24,
-for phase 3 evidence. Decision 0004's conditions and rejection rules apply
-unchanged. Later phases need a
-dedicated machine or a new decision.
+for phase 3 evidence. On 2026-12-25 they allowed it for phase 4 and for phase 5,
+each before its run, and then for all later phases: they use the machine for
+nothing but this project. Decision 0004's conditions and rejection rules apply
+unchanged.
+
+The phase 4 evidence names this decision, but the permission was written down
+here only afterwards, in phase 5.

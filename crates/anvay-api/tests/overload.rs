@@ -41,6 +41,14 @@ async fn stalled_uploads_delay_captures_only_for_a_limited_time() {
     let payload = body("k", "a");
     let mut waiting = Box::pin(capture(&server.base, TOKEN, &payload));
     assert!(tokio::time::timeout(Duration::from_secs(1), &mut waiting).await.is_err());
+    // Facts wait for the same slots, since they are written under the same lock.
+    let fact = json!({
+        "scope": SCOPE, "subject": "a", "predicate": "b", "value": 1,
+        "valid": { "from": "2026-01-01T00:00:00Z" },
+    });
+    let request = reqwest::Client::new().post(format!("{}/v1/facts", server.base));
+    let mut fact = Box::pin(request.bearer_auth(TOKEN).json(&fact).send());
+    assert!(tokio::time::timeout(Duration::from_secs(1), &mut fact).await.is_err());
     // Behind two rounds of stalled uploads, a capture is refused, not queued on.
     let _second = stall_every_slot(address);
     tokio::time::sleep(Duration::from_millis(500)).await;

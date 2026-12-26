@@ -9,6 +9,6 @@ mod sealed;
 mod words;
 
 pub use follow::{Progress, TextIndex, Unavailable};
-pub use generation::{Document, Entry, Generation, IndexError, Positions, Update};
+pub use generation::{Document, Entry, Generation, IndexError, Layer, Positions, Update};
 pub use rank::Hit;
 pub use words::{Words, split};

@@ -25,6 +25,8 @@ use crate::events::{is_json, read_body};
 
 /// More than one event takes besides its text, with 16 labels.
 const EVENT_BYTES: usize = 10 * 1024;
+/// More than one fact takes besides its text, with 16 sources and a reason.
+const FACT_BYTES: usize = 4 * 1024;
 /// Recalls are short, and callers would rather have a refusal than a late answer.
 const SLOT_TIMEOUT: Duration = Duration::from_secs(5);
 /// After this, a recall goes on without the query's meaning.
@@ -36,7 +38,11 @@ const LEAST_REPLY: usize = 1024 * 1024;
 
 /// More than the reply takes. Text can grow sixfold as JSON.
 fn reply_bytes(ask: &Ask, scopes: usize) -> usize {
-    let most = 6 * (ask.budgets.max_text_bytes + scopes * (ask.events() + 1) * EVENT_BYTES);
+    // A fact has its text twice: in one line and in parts.
+    let text = 2 * ask.budgets.max_text_bytes;
+    let events = (ask.events() + 1) * EVENT_BYTES;
+    let facts = ask.facts() * FACT_BYTES;
+    let most = 6 * (text + scopes * (events + facts));
     most.max(LEAST_REPLY)
 }
 
@@ -110,7 +116,8 @@ async fn answer(
             (Embedded::Failed, _) => Meaning::Unavailable,
             _ => Meaning::Off,
         };
-        let question = Question { text: &ask.query, meaning, limit: ask.events() };
+        let question =
+            Question { text: &ask.query, meaning, limit: ask.events(), facts: ask.facts() };
         let budget = ask.budgets.max_text_bytes;
         render(state.recall.each(&identity, scopes, &question, budget, now)?, &ask)
     })

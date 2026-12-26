@@ -12,6 +12,12 @@ pub enum StoreError {
     PayloadMismatch { existing_event_id: Uuid },
     #[error("another actor already used this idempotency key in this scope")]
     KeyTaken,
+    #[error("idempotency key was already used for a different change of a fact")]
+    FactKeyReused,
+    #[error("the claim already has a verified value for this time; correct it instead")]
+    FactConflict { revision: u64 },
+    #[error("the claim is not at the revision that the correction is based on")]
+    FactChanged { revision: u64 },
     #[error("this job has not failed")]
     JobNotFailed,
     #[error("store format {found} is not supported; this build supports {supported}")]

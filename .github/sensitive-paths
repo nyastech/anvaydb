@@ -12,6 +12,8 @@ verification/*/workload.toml
 crates/anvay-core/src/access.rs
 crates/anvay-core/src/scope.rs
 crates/anvay-storage/src/access.rs
+crates/anvay-storage/src/facts.rs
+crates/anvay-storage/src/facts/*
 crates/anvay-storage/src/format.rs
 crates/anvay-storage/src/keys.rs
 crates/anvay-storage/src/operate.rs

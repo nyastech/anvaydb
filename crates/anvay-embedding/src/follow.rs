@@ -117,7 +117,11 @@ fn read(
         position = logged.sequence;
         let (Change::Insert { event_id }
         | Change::Replace { event_id }
-        | Change::Remove { event_id }) = logged.change;
+        | Change::Remove { event_id }) = logged.change
+        else {
+            // Facts get no vectors.
+            continue;
+        };
         if events.contains_key(&event_id) {
             continue;
         }

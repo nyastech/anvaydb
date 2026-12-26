@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-from ._errors import AnvayError, ConnectionFailed, RequestTimeout, from_answer
+from ._errors import AnvayError, ConnectionFailed, RequestTimeout, from_answer, not_understood
 
 LAYERS = ("events", "episodes", "facts", "beliefs", "understanding")
 
@@ -41,6 +41,83 @@ class Event:
 
 
 @dataclass(frozen=True)
+class Basis:
+    """Who made a change, and on what grounds."""
+
+    actor: str
+    sources: tuple[str, ...]
+    reason: str | None
+
+
+@dataclass(frozen=True)
+class Version:
+    """One value of a claim: when it held, and when that was known. An end that is
+    ``None`` is open."""
+
+    value: str | int | float | bool
+    verified: bool
+    valid_from: str
+    valid_to: str | None
+    recorded_from: str
+    recorded_to: str | None
+    actor: str
+    #: Events that support it.
+    sources: tuple[str, ...]
+    reason: str | None
+    #: Who corrected or withdrew it, or replaced it by another unverified
+    #: statement, if it is no longer known.
+    closed_by: Basis | None = None
+
+
+@dataclass(frozen=True)
+class ClaimState:
+    """A claim, and those of its versions that answer the question."""
+
+    claim_id: str
+    subject: str
+    predicate: str
+    qualifiers: Mapping[str, str]
+    #: "one" or "many" verified values at a time, or ``None`` if it had none yet.
+    cardinality: str | None
+    #: Give this to ``correct_fact``. It is the present one, also when asking
+    #: about the past. Unverified values do not change it.
+    revision: int
+    versions: tuple[Version, ...]
+
+
+@dataclass(frozen=True)
+class Answer:
+    claims: tuple[ClaimState, ...]
+    #: There may be further claims. Name more of the claim to find it.
+    more: bool
+    #: A claim was left out because its stored data is damaged.
+    unreadable: bool = False
+
+
+@dataclass(frozen=True)
+class Recorded:
+    claim_id: str
+    #: Of the verified values. ``None`` after an unverified one.
+    revision: int | None
+    recorded_at: str
+    #: The same request was carried out before, and this is its result.
+    replayed: bool
+
+
+@dataclass(frozen=True)
+class Fact:
+    """A recalled fact that is valid and known now. Its text is untrusted."""
+
+    claim_id: str
+    text: str
+    subject: str
+    predicate: str
+    qualifiers: Mapping[str, str]
+    revision: int
+    version: Version
+
+
+@dataclass(frozen=True)
 class Pack:
     """What a recall found, best first."""
 
@@ -52,6 +129,9 @@ class Pack:
     semantic: str
     #: Every requested layer as the server sent it.
     layers: Mapping[str, list[Any]] = field(repr=False)
+    facts: tuple[Fact, ...] = ()
+    #: Facts that match may have been left out.
+    more_facts: bool = False
 
 
 def _event(item: Mapping[str, Any]) -> Event:
@@ -69,13 +149,60 @@ def _event(item: Mapping[str, Any]) -> Event:
     )
 
 
+def _basis(item: Mapping[str, Any]) -> Basis:
+    return Basis(actor=item["actor"], sources=tuple(item["sources"]), reason=item["reason"])
+
+
+def _version(item: Mapping[str, Any]) -> Version:
+    valid, recorded, closed_by = item["valid"], item["recorded"], item["closed_by"]
+    return Version(
+        value=item["value"],
+        verified=item["verified"],
+        valid_from=valid["from"],
+        valid_to=valid["to"],
+        recorded_from=recorded["from"],
+        recorded_to=recorded["to"],
+        actor=item["actor"],
+        sources=tuple(item["sources"]),
+        reason=item["reason"],
+        closed_by=None if closed_by is None else _basis(closed_by),
+    )
+
+
+def _fact(item: Mapping[str, Any]) -> Fact:
+    return Fact(
+        claim_id=item["id"],
+        text=item["text"],
+        subject=item["subject"],
+        predicate=item["predicate"],
+        qualifiers=item["qualifiers"],
+        revision=item["revision"],
+        version=_version(item),
+    )
+
+
+def _claim(item: Mapping[str, Any]) -> ClaimState:
+    return ClaimState(
+        claim_id=item["claim_id"],
+        subject=item["subject"],
+        predicate=item["predicate"],
+        qualifiers=item["qualifiers"],
+        cardinality=item["cardinality"],
+        revision=item["revision"],
+        versions=tuple(_version(version) for version in item["versions"]),
+    )
+
+
 def _pack(found: Mapping[str, Any]) -> Pack:
     layers = found["layers"]
     return Pack(
         events=tuple(_event(item) for item in layers.get("events", [])),
         up_to_date=found["index"]["up_to_date"],
-        semantic=found["semantic"],
+        # Servers from before search by meaning do not send it.
+        semantic=found.get("semantic", "off"),
         layers=layers,
+        facts=tuple(_fact(item) for item in layers.get("facts", [])),
+        more_facts=found.get("more_facts", False),
     )
 
 
@@ -88,14 +215,40 @@ def _budgets(limits: Mapping[str, int] | None, max_text_bytes: int | None) -> di
     return budgets
 
 
-def _time(value: str | datetime | None) -> str:
+def _time(value: str | datetime | None, name: str = "observed_at") -> str:
     if isinstance(value, str):
         return value
     if value is None:
         value = datetime.now(timezone.utc)
     if value.tzinfo is None:
-        raise ValueError("observed_at needs a time zone")
+        raise ValueError(f"{name} needs a time zone")
     return value.isoformat()
+
+
+def _change(
+    scope: str,
+    subject: str,
+    predicate: str,
+    value: Any,
+    valid_from: str | datetime,
+    valid_to: str | datetime | None,
+    qualifiers: Mapping[str, str] | None,
+    sources: Iterable[str],
+) -> dict[str, Any]:
+    if valid_from is None:
+        raise ValueError("valid_from must be given")
+    valid = {"from": _time(valid_from, "valid_from")}
+    if valid_to is not None:
+        valid["to"] = _time(valid_to, "valid_to")
+    return {
+        "scope": scope,
+        "subject": subject,
+        "predicate": predicate,
+        "qualifiers": dict(qualifiers or {}),
+        "value": value,
+        "valid": valid,
+        "sources": list(sources),
+    }
 
 
 def _left(deadline: float) -> float:
@@ -179,7 +332,9 @@ class Client:
     def ready(self, *, timeout: float | None = None) -> bool:
         """Whether the server can store events now."""
         try:
-            return self._send("GET", "/v1/admin/ready", timeout=timeout)["status"] == "ready"
+            found = self._send("GET", "/v1/admin/ready", timeout=timeout)
+            with not_understood():
+                return found["status"] == "ready"
         except AnvayError:
             return False
 
@@ -214,7 +369,8 @@ class Client:
         if idempotency_key is not None:
             body["idempotency_key"] = idempotency_key
         found = self._send("POST", "/v1/experience?wait=captured", body, timeout=timeout)
-        return Captured(event_id=found["event_id"], replayed=found["replayed"])
+        with not_understood():
+            return Captured(event_id=found["event_id"], replayed=found["replayed"])
 
     def recall(
         self,
@@ -230,7 +386,9 @@ class Client:
         if the server has an embedding provider, a similar meaning."""
         budgets = _budgets(limits, max_text_bytes)
         body = {"scope": scope, "query": query, "include": list(include), "budgets": budgets}
-        return _pack(self._send("POST", "/v1/recall", body, timeout=timeout))
+        found = self._send("POST", "/v1/recall", body, timeout=timeout)
+        with not_understood():
+            return _pack(found)
 
     def recall_batch(
         self,
@@ -248,10 +406,137 @@ class Client:
         budgets = _budgets(limits, max_text_bytes)
         body = {"scopes": list(scopes), "query": query, "include": list(include), "budgets": budgets}
         found = self._send("POST", "/v1/recall/batch", body, timeout=timeout)
-        return {
-            entry["scope"]: _pack(entry) if entry["status"] == "ok" else None
-            for entry in found["results"]
-        }
+        with not_understood():
+            return {
+                entry["scope"]: _pack(entry) if entry["status"] == "ok" else None
+                for entry in found["results"]
+            }
+
+    def record_fact(
+        self,
+        scope: str,
+        subject: str,
+        predicate: str,
+        value: str | int | float | bool,
+        *,
+        valid_from: str | datetime,
+        valid_to: str | datetime | None = None,
+        qualifiers: Mapping[str, str] | None = None,
+        verified: bool = False,
+        cardinality: str = "one",
+        sources: Iterable[str] = (),
+        reason: str | None = None,
+        idempotency_key: str | None = None,
+        timeout: float | None = None,
+    ) -> Recorded:
+        """Records a value of a claim. If a verified one would contradict another,
+        this raises ``Conflict`` with the code ``FACT_CONFLICT``."""
+        body = _change(scope, subject, predicate, value, valid_from, valid_to, qualifiers, sources)
+        body |= {"verified": verified, "cardinality": cardinality}
+        return self._change_fact("/v1/facts", body, reason, idempotency_key, timeout)
+
+    def correct_fact(
+        self,
+        scope: str,
+        subject: str,
+        predicate: str,
+        value: str | int | float | bool,
+        *,
+        based_on: int,
+        valid_from: str | datetime,
+        valid_to: str | datetime | None = None,
+        qualifiers: Mapping[str, str] | None = None,
+        replaces: str | int | float | bool | None = None,
+        sources: Iterable[str] = (),
+        reason: str | None = None,
+        idempotency_key: str | None = None,
+        timeout: float | None = None,
+    ) -> Recorded:
+        """Replaces what is known for this time. What was known before can still be
+        asked about. If the claim is not at the revision ``based_on``, this raises
+        ``Conflict`` with the code ``FACT_CHANGED``. A claim with many values also
+        needs ``replaces``."""
+        if value is None:
+            raise ValueError("use withdraw_fact to leave no value")
+        body = _change(scope, subject, predicate, value, valid_from, valid_to, qualifiers, sources)
+        body["based_on"] = based_on
+        if replaces is not None:
+            body["replaces"] = replaces
+        return self._change_fact("/v1/facts/correct", body, reason, idempotency_key, timeout)
+
+    def withdraw_fact(
+        self,
+        scope: str,
+        subject: str,
+        predicate: str,
+        *,
+        based_on: int,
+        valid_from: str | datetime,
+        valid_to: str | datetime | None = None,
+        qualifiers: Mapping[str, str] | None = None,
+        replaces: str | int | float | bool | None = None,
+        sources: Iterable[str] = (),
+        reason: str | None = None,
+        idempotency_key: str | None = None,
+        timeout: float | None = None,
+    ) -> Recorded:
+        """Like ``correct_fact``, but leaves no value for this time."""
+        body = _change(scope, subject, predicate, None, valid_from, valid_to, qualifiers, sources)
+        body["based_on"] = based_on
+        if replaces is not None:
+            body["replaces"] = replaces
+        return self._change_fact("/v1/facts/correct", body, reason, idempotency_key, timeout)
+
+    def _change_fact(
+        self,
+        path: str,
+        body: dict[str, Any],
+        reason: str | None,
+        idempotency_key: str | None,
+        timeout: float | None,
+    ) -> Recorded:
+        if reason is not None:
+            body["reason"] = reason
+        if idempotency_key is not None:
+            body["idempotency_key"] = idempotency_key
+        found = self._send("POST", path, body, timeout=timeout)
+        with not_understood():
+            return Recorded(
+                claim_id=found["claim_id"],
+                revision=found["revision"],
+                recorded_at=found["recorded_at"],
+                replayed=found["replayed"],
+            )
+
+    def ask(
+        self,
+        scope: str,
+        subject: str,
+        predicate: str | None = None,
+        *,
+        qualifiers: Mapping[str, str] | None = None,
+        valid_at: str | datetime | None = None,
+        known_at: str | datetime | None = None,
+        limit: int | None = None,
+        timeout: float | None = None,
+    ) -> Answer:
+        """What held at ``valid_at``, as far as it was known at ``known_at``. Without
+        them, what holds now by all that is known."""
+        body: dict[str, Any] = {"scope": scope, "subject": subject}
+        if predicate is not None:
+            body["predicate"] = predicate
+        if qualifiers:
+            body["qualifiers"] = dict(qualifiers)
+        if valid_at is not None:
+            body["valid_at"] = _time(valid_at, "valid_at")
+        if known_at is not None:
+            body["known_at"] = _time(known_at, "known_at")
+        if limit is not None:
+            body["limit"] = limit
+        found = self._send("POST", "/v1/facts/ask", body, timeout=timeout)
+        with not_understood():
+            claims = tuple(_claim(item) for item in found["claims"])
+            return Answer(claims=claims, more=found["more"], unreadable=found["unreadable"])
 
     def event(self, event_id: str, *, timeout: float | None = None) -> dict[str, Any]:
         """The complete event, with its content as it was captured."""
@@ -268,7 +553,9 @@ class Client:
             left = deadline - time.monotonic()
             if left <= 0:
                 raise RequestTimeout("the event was not indexed in time")
-            status = self.status(event_id, timeout=min(left, self._timeout))["status"]
+            found = self.status(event_id, timeout=min(left, self._timeout))
+            with not_understood():
+                status = found["status"]
             if status == "indexed":
                 return
             if status == "failed":

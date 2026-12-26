@@ -1,10 +1,13 @@
+use std::collections::BTreeMap;
+
 use anvay_core::{Modality, Principal, ScopePath};
-use anvay_recall::{Found, Pack, Semantic};
+use anvay_recall::{Found, FoundFact, Pack, Semantic};
 use serde::Serialize;
 use uuid::Uuid;
 
 use super::body::Layer;
 use crate::error::ApiError;
+use crate::facts::{VersionBody, version};
 use crate::jobs::time;
 
 #[derive(Serialize)]
@@ -25,6 +28,38 @@ struct Item<'a> {
     recorded_at: String,
 }
 
+/// A fact, with the same names for its text and time as an event.
+#[derive(Serialize)]
+struct FactItem<'a> {
+    id: Uuid,
+    text: &'a str,
+    subject: &'a str,
+    predicate: &'a str,
+    qualifiers: &'a BTreeMap<String, String>,
+    revision: u64,
+    context: FactContext,
+    #[serde(flatten)]
+    version: VersionBody<'a>,
+}
+
+#[derive(Serialize)]
+struct FactContext {
+    observed_at: String,
+}
+
+fn fact(found: &FoundFact) -> Result<FactItem<'_>, ApiError> {
+    Ok(FactItem {
+        id: found.claim_id,
+        text: &found.text,
+        subject: &found.claim.subject,
+        predicate: &found.claim.predicate,
+        qualifiers: &found.claim.qualifiers,
+        revision: found.revision,
+        context: FactContext { observed_at: time(found.version.recorded.from)? },
+        version: version(&found.version)?,
+    })
+}
+
 /// A layer that was not asked for is left out.
 #[derive(Serialize)]
 struct Layers<'a> {
@@ -33,7 +68,7 @@ struct Layers<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     episodes: Option<[(); 0]>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    facts: Option<[(); 0]>,
+    facts: Option<Vec<FactItem<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     beliefs: Option<[(); 0]>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -49,6 +84,7 @@ struct Index {
 #[derive(Serialize)]
 struct Answer<'a> {
     layers: Layers<'a>,
+    more_facts: bool,
     index: Index,
     semantic: &'static str,
 }
@@ -83,11 +119,12 @@ fn item(found: &Found) -> Result<Item<'_>, ApiError> {
 
 fn answer<'a>(pack: &'a Pack, include: &[Layer]) -> Result<Answer<'a>, ApiError> {
     let events: Vec<_> = pack.events.iter().map(item).collect::<Result<_, _>>()?;
+    let facts: Vec<_> = pack.facts.iter().map(fact).collect::<Result<_, _>>()?;
     let empty = |layer| include.contains(&layer).then_some([]);
     let layers = Layers {
         events: include.contains(&Layer::Events).then_some(events),
         episodes: empty(Layer::Episodes),
-        facts: empty(Layer::Facts),
+        facts: include.contains(&Layer::Facts).then_some(facts),
         beliefs: empty(Layer::Beliefs),
         understanding: empty(Layer::Understanding),
     };
@@ -97,7 +134,8 @@ fn answer<'a>(pack: &'a Pack, include: &[Layer]) -> Result<Answer<'a>, ApiError>
         Semantic::Partial => "partial",
         Semantic::Unavailable => "unavailable",
     };
-    Ok(Answer { layers, index: Index { up_to_date: pack.up_to_date }, semantic })
+    let index = Index { up_to_date: pack.up_to_date };
+    Ok(Answer { layers, more_facts: pack.more_facts, index, semantic })
 }
 
 pub fn render(pack: &Pack, include: &[Layer]) -> Result<Vec<u8>, ApiError> {

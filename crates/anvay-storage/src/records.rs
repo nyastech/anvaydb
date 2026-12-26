@@ -116,7 +116,17 @@ pub struct QueueEntry {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Change {
-    Insert { event_id: Uuid },
-    Replace { event_id: Uuid },
-    Remove { event_id: Uuid },
+    Insert {
+        event_id: Uuid,
+    },
+    Replace {
+        event_id: Uuid,
+    },
+    Remove {
+        event_id: Uuid,
+    },
+    /// A claim was added or has other versions now.
+    Claim {
+        claim_id: Uuid,
+    },
 }

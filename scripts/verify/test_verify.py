@@ -335,6 +335,35 @@ class GateTest(unittest.TestCase):
         for unusable in ([[], 1], [[[True, True]] * 8, 1], [[[True, 1]], 1], [[[None, True]], 1], [[[True, True]], 0]):
             self.assertIn("unusable", check([mixed, unusable], metrics)[0])
 
+    def test_fact_reports_must_support_their_metrics(self):
+        workload = {"runs": 2, "claims": 10, "most_versions": 3, "corrections_per_second": 1, "questions_per_second": 4}
+        workload |= {"scopes": 2, "clients": 3}
+        times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}
+        run = {
+            "claims": 10, "most_versions": 3, "questions": 8, "question": times, "corrections": 2,
+            "correction": times, "errors": 0, "unauthorized": 0, "peak_rss_kib": 9,
+            "scopes": 2, "clients": 3, "read_back": 2,
+        }
+        runs = [run | {"run": number} for number in range(2)]
+        changes = [[True, True, 5, 0]] * 3 + [[False, False, 5, 0]]
+        metrics = {
+            "oracle_changes": 4, "oracle_mismatches": 0, "fact_runs": 2, "questions": 16, "question_p95_ms": 2.0,
+            "correction_p95_ms": 2.0, "fact_errors": 0, "unauthorized_results": 0,
+        }
+        check = lambda runs, changes, metrics=metrics: verify.check_facts(workload, runs, changes, metrics)
+        self.assertEqual(check(runs, changes), [])
+        for name in metrics:
+            self.assertTrue(check(runs, changes, metrics | {name: metrics[name] + 1}))
+        for wrong in ([True, False, 5, 0], [True, True, 5, 1]):
+            self.assertIn("oracle_mismatches", check(runs, changes[1:] + [wrong])[0])
+        for changed in ({"claims": 9}, {"most_versions": 2}, {"corrections": 1}, {"peak_rss_kib": 0}, {"scopes": 1}, {"clients": 4}, {"read_back": 1}):
+            self.assertIn("did not measure", check([runs[0], runs[1] | changed], changes)[0])
+        self.assertIn("exactly once", check(runs[:1] * 2, changes)[0])
+        self.assertIn("too few", check(runs, changes[:3])[0])
+        self.assertIn("too few", check(runs, [])[0])
+        for unusable in ([1, True, 5, 0], [True, True, 0, 0], [True, True, 5, -1]):
+            self.assertIn("unusable", check(runs, changes + [unusable])[0])
+
     def test_vector_reports_must_support_their_metrics(self):
         workload = {"runs": 2, "selectivity": ["largest", "smallest"], "queries_per_group": 5, "workspaces": 10}
         times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}
@@ -357,6 +386,8 @@ class GateTest(unittest.TestCase):
             ({"groups": [group | {"queries": 4}, small]}, "the workload"),
             ({"groups": [group | {"vectors": 19}, small]}, "do not differ"),
             ({"groups": [group, small | {"vectors": 31}]}, "do not differ"),
+            ({"groups": [group, small | {"vectors": 11}]}, "do not add up"),
+            ({"groups": [group | {"vectors": 101}, small]}, "do not add up"),
             ({"groups": [group, small | {"mismatches": 1}]}, "exact_mismatches does not match"),
             ({"groups": [group | {"search": times | {"p95": 9.0}}, small]}, "contradictory"),
         ))
