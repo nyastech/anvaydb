@@ -246,20 +246,24 @@ async fn v08b_06_only_feedback_in_plain_words_is_sent() {
 async fn v08b_07_nothing_is_said_about_an_event_that_is_gone_by_then() {
     let setup = start(tempfile::tempdir().unwrap()).await;
     let tenant = setup.agent.tenant();
-    setup.model.set(Behaviour::Wait(list(&[proposal()])));
     let erase = async |id: &str| {
         let body = json!({ "scope": SCOPE, "event_ids": [id] });
         let request = Client::new().post(format!("{}/v1/events/erase", setup.base));
         let reply = request.bearer_auth(TOKEN).json(&body).send().await.unwrap();
         assert_eq!(reply.status(), 202);
     };
-    for (n, (status, code)) in
-        [(404, "NOT_FOUND"), (404, "NOT_FOUND"), (403, "FORBIDDEN")].into_iter().enumerate()
+    for (n, (status, code)) in [(404, "NOT_FOUND"), (404, "NOT_FOUND"), (403, "FORBIDDEN")]
+        .repeat(2)
+        .into_iter()
+        .enumerate()
     {
+        // The second time, the model fails as well.
+        let says = if n < 3 { list(&[proposal()]) } else { "nonsense".to_owned() };
+        setup.model.set(Behaviour::Wait(says));
         let id = setup.add(&format!("{REVIEW} {n}")).await;
         let waiting = setup.spawn(TOKEN, &id);
         setup.model.wait_for(n + 1).await;
-        let revoked = [None, Some(Action::Lookup), Some(Action::Capture)][n];
+        let revoked = [None, Some(Action::Lookup), Some(Action::Capture)][n % 3];
         match revoked {
             None => erase(&id).await,
             Some(action) => setup.store.put_grant(tenant, &grant(ACTOR, action, true)).unwrap(),
