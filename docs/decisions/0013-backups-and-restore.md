@@ -47,6 +47,8 @@ restored store serves nothing until it has all of them.
   says the same, and goes on with the mark.
 - If the marks of a store are missing although it has had some, that is a wrong or an empty
   place, not a new one, and nothing is published. To move a place, copy what is in it.
+- If the ledger does not have what its mark says, as after its disk was replaced, the server stores all of it
+  again from its own copy before anything new. It looks for that at a start and before each change.
 - An erasure is reported as complete only when its entry is stored too. Until then its status is
   `recording`. Changes that are not
   yet stored are counted in the metrics, with the age of the oldest.
@@ -71,8 +73,9 @@ restored store serves nothing until it has all of them.
 - S3 keeps the parts of an unfinished upload, which no list shows. The server gives such an upload up
   when a copy fails, but cannot if it is killed. **A bucket needs a lifecycle rule that aborts
   incomplete multipart uploads,** or what was erased can stay there.
-- One that cannot be used, such as a damaged one, does not count among those that are kept. It is deleted
-  once it is older than all of them.
+- One that cannot be used, because its manifest was changed or a file is missing or cut short, does not count among those that are kept. It is deleted
+  once it is older than all of them. Files are not read again after they were copied, so other damage shows
+  only in a restore. **Try one now and then.**
 - If the keys may not delete, new checkpoints are still made, with an error for each old one that stays.
 - No erasure completes on the server while a checkpoint is being copied, since the
   staged files can still have the data.

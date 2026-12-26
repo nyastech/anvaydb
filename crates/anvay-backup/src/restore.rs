@@ -1,6 +1,6 @@
 //! Makes a store from a checkpoint, with every change of access and every erasure since.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -223,10 +223,15 @@ async fn marked(
     if mark.sequence < own.sequence {
         return Err(isolated("the mark is older than the checkpoint"));
     }
+    let mut ends: BTreeMap<_, Vec<&Part>> = BTreeMap::new();
+    for part in parts {
+        ends.entry(part.end()).or_default().push(part);
+    }
     let (mut way, mut at) = (Vec::new(), mark);
     while at.sequence > own.sequence {
         let mut before = None;
-        for part in parts.iter().filter(|part| part.ends_at(at)) {
+        let hash = at.hash.to_string();
+        for part in ends.get(&(at.sequence, hash.as_str())).into_iter().flatten() {
             let entries = part.read(ledger).await?;
             if let Some(first) = entries.as_ref().and_then(|entries| entries.first()) {
                 before = Some((part, first.before()?));
@@ -237,7 +242,7 @@ async fn marked(
             let missing = format!("the ledger has no intact entries up to number {}", at.sequence);
             return Err(isolated(missing));
         };
-        way.push(part.clone());
+        way.push(Part::clone(part));
         at = earlier;
     }
     if at.sequence == own.sequence && at != own {

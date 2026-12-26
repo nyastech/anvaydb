@@ -7,6 +7,7 @@ mod support;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 
 use support::{Disks, Shop};
 
@@ -34,13 +35,19 @@ async fn v10b_18_checkpoints_go_on_if_old_ones_cannot_be_deleted() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn v10b_18_a_checkpoint_that_cannot_be_used_pushes_out_no_other() {
+    pushes_out_no_other(|folder| fs::write(folder.join("manifest.json"), "{}").unwrap()).await;
+    pushes_out_no_other(|folder| fs::remove_file(folder.join("db/CURRENT")).unwrap()).await;
+    pushes_out_no_other(|folder| fs::write(folder.join("FORMAT"), "").unwrap()).await;
+}
+
+async fn pushes_out_no_other(damage: impl Fn(&Path)) {
     let disks = Disks::new();
     let mut shop = Shop::new(&disks.at("data"), disks.places());
     let good = shop.back_up(2).await.unwrap().id;
     let bad = shop.back_up(2).await.unwrap().id;
     let folder = disks.at("checkpoints").join(shop.store.store_id().to_string());
     let there = |id: uuid::Uuid| folder.join(id.to_string()).exists();
-    fs::write(folder.join(bad.to_string()).join("manifest.json"), "{}").unwrap();
+    damage(&folder.join(bad.to_string()));
     let third = shop.back_up(2).await.unwrap().id;
     assert!(there(good) && there(bad) && there(third));
     // Once two newer ones can be used, neither of the first two is needed.

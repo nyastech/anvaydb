@@ -342,3 +342,29 @@ async fn v10b_08_the_newest_of_many_marks_is_found_also_with_a_gap() {
         &marks[10].with_file_name(format!("{:020}.json", 12))
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_09_a_ledger_that_was_lost_is_stored_again() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    let lose = || {
+        fs::remove_dir_all(disks.at("ledger")).unwrap();
+        fs::create_dir(disks.at("ledger")).unwrap();
+    };
+    shop.put(Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
+    // While it runs, and then before a start.
+    lose();
+    shop.put(Action::Promote, true);
+    shop.publisher.publish().await.unwrap();
+    let changes = restore_newest(&disks.places(), &disks.at("one")).await.unwrap().changes;
+    assert_eq!(changes, 2);
+    drop(shop);
+    lose();
+    let mut shop = Shop::reopen(&disks.at("one"), disks.places());
+    shop.publisher.publish().await.unwrap();
+    drop(shop);
+    let changes = restore_newest(&disks.places(), &disks.at("two")).await.unwrap().changes;
+    assert_eq!(changes, 2);
+}

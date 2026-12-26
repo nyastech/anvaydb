@@ -5,8 +5,8 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::BackupError;
 use crate::place::Place;
+use crate::{BackupError, Places};
 
 const VERSION: u32 = 1;
 
@@ -39,9 +39,7 @@ impl Mark {
     pub async fn newest(place: &Place, store_id: Uuid) -> Result<Option<Self>, BackupError> {
         // There can be a very long list of them, so the first tries only find where to begin.
         // They have no gaps, but if there is one, the list still has all after it.
-        let there = async |number| {
-            place.read(&mark_key(store_id, number)).await.map(|found| found.is_some())
-        };
+        let there = async |number| place.has(&mark_key(store_id, number)).await;
         let (mut known, mut step) = (0, 1);
         while there(known + step).await? {
             known += step;
@@ -130,21 +128,50 @@ impl Part {
         self.last == head.sequence && self.hash == head.hash.to_string()
     }
 
+    /// Where it ends, as number and hash.
+    pub fn end(&self) -> (u64, &str) {
+        (self.last, &self.hash)
+    }
+
+    pub async fn is_in(&self, place: &Place) -> Result<bool, BackupError> {
+        place.has(&self.key()).await
+    }
+
+    /// The part that ends where the mark is, if the ledger has it.
+    pub async fn of_mark(places: &Places, mark: &Mark) -> Result<Option<Self>, BackupError> {
+        let Places { ledger, mark: marks, .. } = places;
+        let earlier = match mark.number {
+            0 | 1 => None,
+            number => Mark::read(marks, mark.store_id, number - 1).await?,
+        };
+        // It nearly always begins after the mark before. The whole list can be long.
+        for from in [earlier.map_or(0, |earlier| earlier.head.sequence), 0] {
+            let from = format!("{}/{from:020}", mark.store_id);
+            let keys = ledger.list_after(&mark.store_id.to_string(), &from).await?;
+            let mut parts = keys.iter().filter_map(|key| Self::parse(mark.store_id, key));
+            if let Some(part) = parts.find(|part| part.ends_at(mark.head)) {
+                return Ok(Some(part));
+            }
+        }
+        Ok(None)
+    }
+
     /// Stores entries, which must not be empty and follow each other.
     pub async fn create(
         place: &Place, store_id: Uuid, writer: Uuid, entries: &[ControlEntry],
-    ) -> Result<ControlHead, BackupError> {
+    ) -> Result<(Self, ControlHead), BackupError> {
         let nothing = || place.unexpected("there is nothing to store");
         let first = entries.first().ok_or_else(nothing)?.sequence;
         let head = entries.last().ok_or_else(nothing)?.head();
         let hash = head.hash.to_string();
-        let key = Self { store_id, first, last: head.sequence, hash, writer }.key();
+        let part = Self { store_id, first, last: head.sequence, hash, writer };
+        let key = part.key();
         let bytes: Bytes = entries.iter().fold(String::new(), |all, e| all + &e.json + "\n").into();
         match place.create(&key, bytes.clone()).await? {
             Some(there) if there != bytes => {
                 Err(place.unexpected(format!("{key} is not what this store has")))
             }
-            _ => Ok(head),
+            _ => Ok((part, head)),
         }
     }
 

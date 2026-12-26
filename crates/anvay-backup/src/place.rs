@@ -1,6 +1,6 @@
 //! One place outside the store. Everything in it is created once and never replaced.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 use std::fs::DirBuilder;
 use std::io::ErrorKind;
@@ -294,21 +294,34 @@ impl Place {
 
     /// Every key under this one, or all, in order.
     pub async fn list(&self, under: &str) -> Result<Vec<String>, BackupError> {
-        self.list_after(under, under).await
+        Ok(self.sizes(under, under).await?.into_keys().collect())
     }
 
     /// Every key under this one that comes after another, in order.
     pub async fn list_after(&self, under: &str, key: &str) -> Result<Vec<String>, BackupError> {
+        Ok(self.sizes(under, key).await?.into_keys().collect())
+    }
+
+    /// The same, with how many bytes each has.
+    pub async fn sizes(
+        &self, under: &str, key: &str,
+    ) -> Result<BTreeMap<String, u64>, BackupError> {
         let (store, prefix) = self.open(None).await?;
         let (under, after) = (Self::at(&prefix, under), Self::at(&prefix, key));
         let found = store.list_with_offset(Some(&under), &after).map_ok(|object| {
             let parts = object.location.parts().skip(prefix.parts().count());
-            parts.collect::<Path>().to_string()
+            (parts.collect::<Path>().to_string(), object.size)
         });
-        let mut keys: Vec<_> =
-            self.within(found.try_collect()).await?.map_err(|error| self.failed(&error))?;
-        keys.sort_unstable();
-        Ok(keys)
+        self.within(found.try_collect()).await?.map_err(|error| self.failed(&error))
+    }
+
+    pub async fn has(&self, key: &str) -> Result<bool, BackupError> {
+        let (store, prefix) = self.open(None).await?;
+        match self.within(store.head(&Self::at(&prefix, key))).await? {
+            Ok(_) => Ok(true),
+            Err(Error::NotFound { .. }) => Ok(false),
+            Err(error) => Err(self.failed(&error)),
+        }
     }
 
     pub async fn delete(&self, key: &str) -> Result<(), BackupError> {

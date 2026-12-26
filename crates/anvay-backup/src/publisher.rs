@@ -17,13 +17,15 @@ pub struct Publisher {
     places: Arc<Places>,
     /// The newest mark, once it is known to be of this store.
     mark: Option<Mark>,
+    /// What the ledger must have, to be the one that the mark is about.
+    part: Option<Part>,
 }
 
 impl Publisher {
     #[must_use]
     pub fn new(store: Arc<Store>, places: Arc<Places>) -> Self {
         store.expect_stored();
-        Self { store, places, mark: None }
+        Self { store, places, mark: None, part: None }
     }
 
     /// Checks that no other copy of the store has gone on with the ledger.
@@ -101,7 +103,10 @@ impl Publisher {
         if self.mark.is_none() {
             self.begin().await?;
         }
-        while let Some(mark) = &self.mark {
+        if self.part.is_none() {
+            self.expect_ledger().await?;
+        }
+        while let Some(mark) = self.mark.clone() {
             let (store, from) = (Arc::clone(&self.store), mark.head.sequence);
             let entries = blocking(move || {
                 // This is asked often, and there is hardly ever something new.
@@ -114,12 +119,44 @@ impl Publisher {
             if entries.is_empty() {
                 return Ok(());
             }
-            self.confirm(mark).await?;
-            let Places { ledger, mark: marks, .. } = &*self.places;
-            let head = Part::create(ledger, mark.store_id, mark.writer, &entries).await?;
+            self.confirm(&mark).await?;
+            self.expect_ledger().await?;
+            let ledger = &self.places.ledger;
+            let (part, head) = Part::create(ledger, mark.store_id, mark.writer, &entries).await?;
+            self.part = Some(part);
             let next = mark.next(mark.writer, head);
-            let there = next.create(marks).await?;
+            let there = next.create(&self.places.mark).await?;
             self.adopt(there.unwrap_or(next)).await?;
+        }
+        Ok(())
+    }
+
+    /// Stores all up to the mark again if the ledger does not have it, as when its disk was
+    /// replaced. What came after it would be worth nothing without that.
+    async fn expect_ledger(&mut self) -> Result<(), BackupError> {
+        let Some(mark) = self.mark.clone() else { return Ok(()) };
+        let (ledger, store) = (&self.places.ledger, Arc::clone(&self.store));
+        let mut from = blocking(move || store.control_base()).await?.sequence;
+        let end = mark.head.sequence;
+        if from >= end {
+            return Ok(());
+        }
+        if let Some(part) = &self.part
+            && part.is_in(ledger).await?
+        {
+            return Ok(());
+        }
+        self.part = Part::of_mark(&self.places, &mark).await?;
+        if self.part.is_some() {
+            return Ok(());
+        }
+        tracing::warn!("the ledger lacks what its mark says, so all of it is stored again");
+        while from < end {
+            let store = Arc::clone(&self.store);
+            let mut entries = blocking(move || store.control_after(from, MOST_BYTES)).await?;
+            entries.retain(|entry| entry.sequence <= end);
+            let (part, head) = Part::create(ledger, mark.store_id, mark.writer, &entries).await?;
+            (self.part, from) = (Some(part), head.sequence);
         }
         Ok(())
     }

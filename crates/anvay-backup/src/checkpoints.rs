@@ -1,6 +1,6 @@
 //! Checkpoints in the place for them. Each has a folder, and counts once its manifest is there.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -119,11 +119,43 @@ fn parse(key: &str) -> Option<(Uuid, Uuid, bool)> {
     Some((store_id, id, parts.next()? == MANIFEST))
 }
 
-/// The complete checkpoints of a store, from the oldest.
-async fn complete(place: &Place, store_id: Uuid) -> Result<BTreeSet<Uuid>, BackupError> {
-    let keys = place.list(&store_id.to_string()).await?;
-    let complete = |key: &String| parse(key).filter(|(.., complete)| *complete);
-    Ok(keys.iter().filter_map(complete).map(|(_, id, _)| id).collect())
+/// The files that are there for one store, with their sizes.
+struct There(BTreeMap<String, u64>);
+
+impl There {
+    async fn list(place: &Place, store_id: Uuid) -> Result<Self, BackupError> {
+        let store = store_id.to_string();
+        Ok(Self(place.sizes(&store, &store).await?))
+    }
+
+    /// The complete checkpoints, from the oldest.
+    fn complete(&self) -> BTreeSet<Uuid> {
+        let complete = |key: &String| parse(key).filter(|(.., complete)| *complete);
+        self.0.keys().filter_map(complete).map(|(_, id, _)| id).collect()
+    }
+
+    /// The manifest, if the checkpoint can be restored as far as that can be told without
+    /// reading all of its files.
+    async fn usable(
+        &self, places: &Places, store_id: Uuid, id: Uuid,
+    ) -> Result<Option<Manifest>, BackupError> {
+        let manifest = match Manifest::read(places, store_id, id).await {
+            Ok(manifest) => manifest,
+            Err(error @ BackupError::Unexpected { .. }) => {
+                tracing::error!(%error, %id, "a checkpoint cannot be used");
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        let folder = folder(store_id, id);
+        let is_there =
+            |file: &File| self.0.get(&format!("{folder}/{}", file.path)) == Some(&file.size);
+        if manifest.files.iter().all(is_there) {
+            return Ok(Some(manifest));
+        }
+        tracing::error!(%id, "a checkpoint cannot be used: a file is missing or cut short");
+        Ok(None)
+    }
 }
 
 /// Every complete checkpoint of every store in this place, as store and checkpoint.
@@ -140,13 +172,11 @@ pub async fn all(place: &Place) -> Result<BTreeSet<(Uuid, Uuid)>, BackupError> {
 pub async fn newest_made_at(
     places: &Places, store_id: Uuid,
 ) -> Result<Option<Timestamp>, BackupError> {
-    let place = backup(places)?;
-    for id in complete(place, store_id).await?.into_iter().rev() {
-        match Manifest::read(places, store_id, id).await {
-            Ok(manifest) => return Ok(Some(manifest.made_at)),
-            // One that cannot be used must not keep others from being made.
-            Err(error @ BackupError::Unexpected { .. }) => tracing::error!(%error, %id),
-            Err(error) => return Err(error),
+    let there = There::list(backup(places)?, store_id).await?;
+    for id in there.complete().into_iter().rev() {
+        // One that cannot be used must not keep others from being made.
+        if let Some(manifest) = there.usable(places, store_id, id).await? {
+            return Ok(Some(manifest.made_at));
         }
     }
     Ok(None)
@@ -287,14 +317,13 @@ async fn prune(
     places: &Places, store_id: Uuid, keep: usize, newest: Uuid,
 ) -> Result<(), BackupError> {
     let place = backup(places)?;
-    let complete = complete(place, store_id).await?;
+    let there = There::list(place, store_id).await?;
+    let complete = there.complete();
     let mut kept = BTreeSet::new();
     for id in complete.iter().rev() {
-        match Manifest::read(places, store_id, *id).await {
-            Ok(_) => kept.insert(*id),
-            Err(BackupError::Unexpected { .. }) => continue,
-            Err(error) => return Err(error),
-        };
+        if there.usable(places, store_id, *id).await?.is_some() {
+            kept.insert(*id);
+        }
         if kept.len() == keep.max(1) {
             break;
         }
