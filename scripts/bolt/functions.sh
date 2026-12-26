@@ -99,7 +99,7 @@ stamp() {
 }
 
 run_tests() {
-    local digest status=0 results=(target/nextest/default/tests.xml target/tmp/v02{a,b}-metrics.json target/tmp/v{07,10a}-metrics.json)
+    local digest status=0 results=(target/nextest/default/tests.xml target/tmp/v02{a,b}-metrics.json target/tmp/v{07,08a,10a}-metrics.json)
     unstamp "${results[@]}"
     digest="$(provenance)"
     cargo nextest run --workspace --locked --no-fail-fast || status=$?
