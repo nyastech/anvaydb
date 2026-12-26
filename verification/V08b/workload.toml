@@ -1,0 +1,16 @@
+seed = 20261230
+# Answers of a stand-in for the model.
+answers = 5000
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "answers"
+min = 5000
+
+[[gate]]
+metric = "answer_mismatches"
+max = 0
+
+[[gate]]
+metric = "unsupported_suggestions"
+max = 0
