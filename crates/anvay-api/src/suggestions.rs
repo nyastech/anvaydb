@@ -102,12 +102,12 @@ pub async fn suggest(
     let answer = suggester.suggest(&sent).await.map_err(|error| {
         tracing::warn!(%error, "no reviews could be suggested");
         ApiError::model_failed()
-    })?;
-    // It may have been erased, or access revoked, while the model had it.
+    });
+    // First, since this says more than that the model failed too. It may have been erased, or access revoked, while the model had it.
     if state.storage(move |store| text(store, &identity, id)).await?? != sent {
         return Err(ApiError::not_found());
     }
-    let Suggestions { proposals, truncated } = answer;
+    let Suggestions { proposals, truncated } = answer?;
     let body = SuggestionsBody {
         event_id: id,
         model: suggester.model(),

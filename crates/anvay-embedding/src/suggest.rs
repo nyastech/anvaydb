@@ -110,6 +110,7 @@ struct Choice {
 #[derive(Deserialize)]
 struct Reply {
     content: Option<String>,
+    refusal: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -226,7 +227,10 @@ impl Suggester {
         let answer = self.endpoint.ask(&body, MAX_ANSWER_BYTES).await?;
         let completion: Completion = serde_json::from_slice(&answer)
             .map_err(|_| ProviderError::Unusable("it does not have the expected form"))?;
-        let choice = completion.choices.into_iter().next();
-        choice.and_then(|choice| choice.message.content).ok_or(NOT_A_LIST)
+        let choice = completion.choices.into_iter().next().ok_or(NOT_A_LIST)?;
+        if choice.message.refusal.is_some_and(|refusal| !refusal.is_empty()) {
+            return Err(ProviderError::Unusable("the model refused"));
+        }
+        choice.message.content.ok_or(NOT_A_LIST)
     }
 }
