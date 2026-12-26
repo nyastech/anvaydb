@@ -1,5 +1,6 @@
 //! Makes a store from a checkpoint, with every change of access and every erasure since.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -47,8 +48,7 @@ fn isolated(why: impl Into<String>) -> BackupError {
 pub async fn restore(
     places: &Places, data_dir: &Path, wanted: Wanted,
 ) -> Result<Restored, BackupError> {
-    let place = backup(places)?;
-    let manifest = choose(place, data_dir, wanted).await?;
+    let manifest = choose(places, data_dir, wanted).await?;
     let isolation = copy(places, data_dir, &manifest).await?;
     let path = data_dir.to_owned();
     let options = Options { isolated: true, ..Options::default() };
@@ -69,7 +69,7 @@ pub async fn restore(
 }
 
 /// The checkpoint that is in the folder already, or the one that is wanted.
-async fn choose(place: &Place, path: &Path, wanted: Wanted) -> Result<Manifest, BackupError> {
+async fn choose(places: &Places, path: &Path, wanted: Wanted) -> Result<Manifest, BackupError> {
     let wanted_id = wanted.checkpoint;
     if let Some((id, details)) = Isolation::copied(path)?
         && wanted_id.is_none_or(|wanted| wanted == id)
@@ -81,7 +81,7 @@ async fn choose(place: &Place, path: &Path, wanted: Wanted) -> Result<Manifest, 
         }
         return Ok(manifest);
     }
-    let found = all(place).await?;
+    let found = all(backup(places)?).await?;
     let mut fitting = found.iter().filter(|(store_id, id)| {
         wanted.store_id.is_none_or(|wanted| wanted == *store_id)
             && wanted_id.is_none_or(|wanted| wanted == *id)
@@ -96,7 +96,7 @@ async fn choose(place: &Place, path: &Path, wanted: Wanted) -> Result<Manifest, 
         let several = "there are checkpoints of several stores; name one of them";
         return Err(BackupError::NoCheckpoint(several.to_owned()));
     }
-    Manifest::read(place, *store_id, *id).await
+    Manifest::read(places, *store_id, *id).await
 }
 
 /// Copies every file of the checkpoint, and checks each.
@@ -143,15 +143,14 @@ async fn apply(
         && store.control_head_at(mark.head.sequence)? == Some(mark.head);
     let mut way =
         if accepted { Vec::new() } else { marked(&places.ledger, &parts, own, mark.head).await? };
-    let after = |part: &&Part| part.writer == mark.writer && part.last > mark.head.sequence;
-    let last = parts.iter().filter(after).map(|part| part.last).chain([own.sequence]).max();
+    let after = after_mark(places, &mark, &parts).await?;
+    let last = after.iter().map(|part| part.last).chain([own.sequence]).max();
     let changes = last.unwrap_or(0).saturating_sub(mark.head.sequence);
     if changes > 0 && !accept_unmarked {
         return Err(isolated(format!(
             "the ledger has {changes} changes after its mark, which nothing confirms"
         )));
     }
-    let after: Vec<_> = parts.iter().filter(after).collect();
     let (unmarked, end) = unmarked(&places.ledger, &after, mark.head).await?;
     let over = after.iter().filter(|part| part.last > end.sequence).count();
     if over > 0 {
@@ -164,6 +163,13 @@ async fn apply(
     if store.control_head()? != end {
         return Err(isolated("the ledger does not lead to the mark"));
     }
+    take_over(places, store, &mark, end).await
+}
+
+/// Makes the next mark as another copy of the store than all before.
+async fn take_over(
+    places: &Places, store: &Arc<Store>, mark: &Mark, end: ControlHead,
+) -> Result<(), BackupError> {
     let new = Arc::clone(store);
     let writer = blocking(move || new.replace_control_writer()).await?;
     if mark.next(writer, end).create(&places.mark).await?.is_some() {
@@ -171,6 +177,26 @@ async fn apply(
     }
     let noted = Arc::clone(store);
     blocking(move || noted.note_stored(end.sequence)).await
+}
+
+/// The parts with something after this mark that count. A copy of the store that has made an
+/// earlier mark was replaced, and what it still added does not. If one has made no mark up
+/// to this, then this is not the newest that there was.
+async fn after_mark<'a>(
+    places: &Places, mark: &Mark, parts: &'a [Part],
+) -> Result<Vec<&'a Part>, BackupError> {
+    let after = parts.iter().filter(|part| part.last > mark.head.sequence);
+    let mut unknown: BTreeSet<_> = after.clone().map(|part| part.writer).collect();
+    unknown.remove(&mark.writer);
+    let mut number = mark.number;
+    while !unknown.is_empty() && number > 1 {
+        number -= 1;
+        if let Some(earlier) = Mark::read(&places.mark, mark.store_id, number).await? {
+            unknown.remove(&earlier.writer);
+        }
+    }
+    let counts = |part: &&Part| part.writer == mark.writer || unknown.contains(&part.writer);
+    Ok(after.filter(counts).collect())
 }
 
 /// Applies the entries that the store does not have yet.

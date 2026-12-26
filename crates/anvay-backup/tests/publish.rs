@@ -76,10 +76,10 @@ async fn v10b_08_a_stop_between_the_ledger_and_the_mark_is_made_good() {
     let parts = files(&disks.at("ledger"));
     drop(shop);
     // The mark was not made yet, and more has changed until the next start.
-    fs::remove_file(files(&disks.at("mark")).last().unwrap()).unwrap();
+    fs::remove_file(disks.marks().last().unwrap()).unwrap();
     assert_stored(&disks, "new-1").await;
     assert_eq!(files(&disks.at("ledger")), parts);
-    fs::remove_file(files(&disks.at("mark")).last().unwrap()).unwrap();
+    fs::remove_file(disks.marks().last().unwrap()).unwrap();
     let shop = Shop::reopen(&disks.at("data"), disks.places());
     shop.put(Action::Promote, true);
     drop(shop);
@@ -132,12 +132,12 @@ async fn v10b_09_an_empty_place_for_the_mark_is_not_taken_for_a_new_one() {
     shop.put(Action::Promote, false);
     assert!(shop.publisher.publish().await.is_err());
     assert_eq!(shop.store.pending_control().unwrap().changes, 1);
-    assert_eq!(files(&disks.at("mark")).len(), 0);
+    assert_eq!(disks.marks().len(), 0);
     drop(shop);
     let mut shop = Shop::reopen(&disks.at("data"), disks.places());
     let refused = shop.publisher.publish().await.unwrap_err().to_string();
     assert!(refused.contains("missing"), "{refused}");
-    assert_eq!(files(&disks.at("mark")).len(), 0);
+    assert_eq!(disks.marks().len(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -149,14 +149,14 @@ async fn v10b_10_a_late_mark_does_not_replace_a_newer_one() {
     other.check().await.unwrap();
     shop.put(Action::Promote, false);
     other.publish().await.unwrap();
-    let marks = files(&disks.at("mark"));
+    let marks = disks.marks();
     let newest = fs::read(marks.last().unwrap()).unwrap();
     shop.put(Action::Promote, true);
     // This one still knows the mark before. The newest was made by the same copy of the store,
     // as if its answer had been lost, so it goes on from there.
     shop.publisher.publish().await.unwrap();
     assert_eq!(fs::read(marks.last().unwrap()).unwrap(), newest);
-    assert_eq!(files(&disks.at("mark")).len(), marks.len() + 1);
+    assert_eq!(disks.marks().len(), marks.len() + 1);
     assert_eq!(shop.store.pending_control().unwrap().changes, 0);
 }
 

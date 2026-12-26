@@ -60,6 +60,9 @@ restored store serves nothing until it has all of them.
 - Every file is copied, read back and compared by hash. The manifest is written last, and only
   once the mark covers all changes in the checkpoint. **A checkpoint without a manifest does not
   exist.**
+- The hash of the manifest goes to the place of the mark, before the manifest itself. A restore trusts no
+  checkpoint without it, so who can write only to the place for checkpoints can take them away but not
+  change what is in them, such as who has access.
 - The newest 7 are kept by default, and older ones are deleted. **Until then they still
   contain what was erased.** An erasure that is complete says nothing about backups. The
   documents of the API say so.
@@ -90,7 +93,8 @@ right then, but nothing outside the ledger confirms the last entries, and who ca
 could have added a grant. So the store stays isolated, and the message says how many changes
 this is about. `--accept-unmarked` applies them and makes the mark. Entries that do not follow the mark
 are passed over then: a server on a copy of the same disk can have left them. If the ledger goes on in
-two ways, neither is taken. The log says how many parts were left out.
+two ways, neither is taken. Changes from a server that no mark knows count here too: then the mark is
+older than the ledger, as if its place was itself restored from a backup. The log says how many parts were left out.
 
 Running it again continues where it stopped.
 

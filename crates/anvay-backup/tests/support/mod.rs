@@ -38,6 +38,13 @@ impl Disks {
         self.0.path().join(name)
     }
 
+    /// The files of the marks, in order.
+    pub fn marks(&self) -> Vec<PathBuf> {
+        let mut marks = files(&self.at("mark"));
+        marks.retain(|file| file.extension().is_some_and(|end| end == "json"));
+        marks
+    }
+
     pub fn url(&self, name: &str) -> (String, Keys) {
         (format!("file://{}", self.at(name).display()), Keys::default())
     }

@@ -36,6 +36,9 @@ const SILENCE: Duration = Duration::from_secs(60);
 const RETRYING: Duration = Duration::from_secs(180);
 /// How long a folder may take to answer, as on a disk of another machine.
 const OPEN: Duration = Duration::from_secs(10);
+/// How long one step may take after that, such as a part of a file or completing it. While
+/// one hangs, the staged files of a checkpoint keep every erasure from being complete.
+const STEP: Duration = Duration::from_secs(600);
 /// Calls that may wait for that at once.
 const OPENING: usize = 4;
 const RETRIES: usize = 2;
@@ -70,22 +73,22 @@ pub struct Sum {
     pub sha256: String,
 }
 
-struct Summing {
+pub struct Summing {
     size: u64,
     hash: Sha256,
 }
 
 impl Summing {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self { size: 0, hash: Sha256::new() }
     }
 
-    fn add(&mut self, bytes: &[u8]) {
+    pub fn add(&mut self, bytes: &[u8]) {
         self.size += bytes.len() as u64;
         self.hash.update(bytes);
     }
 
-    fn sum(self) -> Sum {
+    pub fn sum(self) -> Sum {
         let sha256 = self.hash.finalize().iter().fold(String::new(), |mut text, byte| {
             // Writing to a string cannot fail.
             let _ = write!(text, "{byte:02x}");
@@ -247,8 +250,7 @@ impl Place {
             });
             opened.await.ok()
         };
-        let late = || BackupError::Place { place: self.name, why: "it does not answer".to_owned() };
-        let opened = timeout(OPEN, open).await.ok().flatten().ok_or_else(late)?;
+        let opened = timeout(OPEN, open).await.ok().flatten().ok_or_else(|| self.silent())?;
         let opened = opened.map_err(|error| self.failed(&error))?;
         Ok((Arc::new(opened), Path::default()))
     }
@@ -257,11 +259,20 @@ impl Place {
         prefix.parts().chain(Path::from(key).parts()).collect()
     }
 
+    async fn within<T>(&self, step: impl Future<Output = T>) -> Result<T, BackupError> {
+        timeout(STEP, step).await.map_err(|_| self.silent())
+    }
+
+    fn silent(&self) -> BackupError {
+        BackupError::Place { place: self.name, why: "it does not answer".to_owned() }
+    }
+
     /// Stores something new. If the key is taken already, returns what is there.
     pub async fn create(&self, key: &str, bytes: Bytes) -> Result<Option<Bytes>, BackupError> {
         let (store, prefix) = self.open(Some(key)).await?;
         let path = Self::at(&prefix, key);
-        match store.put_opts(&path, bytes.into(), PutMode::Create.into()).await {
+        let put = store.put_opts(&path, bytes.into(), PutMode::Create.into());
+        match self.within(put).await? {
             Ok(_) => Ok(None),
             Err(Error::AlreadyExists { .. }) => {
                 let there = self.read(key).await?;
@@ -274,7 +285,7 @@ impl Place {
     pub async fn read(&self, key: &str) -> Result<Option<Bytes>, BackupError> {
         let (store, prefix) = self.open(None).await?;
         let read = async { store.get(&Self::at(&prefix, key)).await?.bytes().await };
-        match read.await {
+        match self.within(read).await? {
             Ok(bytes) => Ok(Some(bytes)),
             Err(Error::NotFound { .. }) => Ok(None),
             Err(error) => Err(self.failed(&error)),
@@ -289,14 +300,15 @@ impl Place {
             let parts = object.location.parts().skip(prefix.parts().count());
             parts.collect::<Path>().to_string()
         });
-        let mut keys: Vec<_> = found.try_collect().await.map_err(|error| self.failed(&error))?;
+        let mut keys: Vec<_> =
+            self.within(found.try_collect()).await?.map_err(|error| self.failed(&error))?;
         keys.sort_unstable();
         Ok(keys)
     }
 
     pub async fn delete(&self, key: &str) -> Result<(), BackupError> {
         let (store, prefix) = self.open(None).await?;
-        match store.delete(&Self::at(&prefix, key)).await {
+        match self.within(store.delete(&Self::at(&prefix, key))).await? {
             Err(Error::NotFound { .. }) | Ok(()) => Ok(()),
             Err(error) => Err(self.failed(&error)),
         }
@@ -306,11 +318,11 @@ impl Place {
     pub async fn names(&self, under: &str) -> Result<BTreeSet<String>, BackupError> {
         let mut names = BTreeSet::new();
         if let Location::Folder { folder, .. } = &self.location {
-            let mut entries = match tokio::fs::read_dir(folder.join(under)).await {
+            let mut entries = match self.within(tokio::fs::read_dir(folder.join(under))).await? {
                 Err(error) if error.kind() == ErrorKind::NotFound => return Ok(names),
                 entries => entries?,
             };
-            while let Some(entry) = entries.next_entry().await? {
+            while let Some(entry) = self.within(entries.next_entry()).await?? {
                 names.extend(entry.file_name().into_string());
             }
             return Ok(names);
@@ -328,7 +340,7 @@ impl Place {
     pub async fn delete_all(&self, under: &str) -> Result<(), BackupError> {
         if let Location::Folder { folder, .. } = &self.location {
             // The list leaves out files that were not completed, and they can have anything.
-            return match tokio::fs::remove_dir_all(folder.join(under)).await {
+            return match self.within(tokio::fs::remove_dir_all(folder.join(under))).await? {
                 Err(error) if error.kind() != ErrorKind::NotFound => Err(error.into()),
                 _ => Ok(()),
             };
@@ -343,7 +355,8 @@ impl Place {
     pub async fn upload(&self, key: &str, from: &FilePath) -> Result<Sum, BackupError> {
         let (store, prefix) = self.open(Some(key)).await?;
         let file = File::open(from).await?;
-        let upload = store.put_multipart(&Self::at(&prefix, key)).await;
+        let to = Self::at(&prefix, key);
+        let upload = self.within(store.put_multipart(&to)).await?;
         let mut upload = Unfinished(Some(upload.map_err(|error| self.failed(&error))?));
         let sent = self.send(file, &mut upload).await;
         if sent.is_err()
@@ -366,14 +379,14 @@ impl Place {
             }
             sum.add(&part);
             if sending.len() >= PARTS {
-                self.sent(sending.join_next().await)?;
+                self.sent(self.within(sending.join_next()).await?)?;
             }
             sending.spawn(upload.put_part(part.into()));
         }
-        while let Some(done) = sending.join_next().await {
+        while let Some(done) = self.within(sending.join_next()).await? {
             self.sent(Some(done))?;
         }
-        upload.complete().await.map_err(|error| self.failed(&error))?;
+        self.within(upload.complete()).await?.map_err(|error| self.failed(&error))?;
         Ok(sum.sum())
     }
 
@@ -388,14 +401,17 @@ impl Place {
     /// Reads a file from there, and writes it to `to` if that is given, which is synced.
     pub async fn download(&self, key: &str, to: Option<&FilePath>) -> Result<Sum, BackupError> {
         let (store, prefix) = self.open(None).await?;
-        let got = store.get(&Self::at(&prefix, key)).await;
+        let from = Self::at(&prefix, key);
+        let got = self.within(store.get(&from)).await?;
         let mut parts = got.map_err(|error| self.failed(&error))?.into_stream();
         let mut file = match to {
             Some(to) => Some(File::create_new(to).await?),
             None => None,
         };
         let mut sum = Summing::new();
-        while let Some(bytes) = parts.try_next().await.map_err(|error| self.failed(&error))? {
+        while let Some(bytes) =
+            self.within(parts.try_next()).await?.map_err(|error| self.failed(&error))?
+        {
             sum.add(&bytes);
             if let Some(file) = &mut file {
                 file.write_all(&bytes).await?;
@@ -424,7 +440,7 @@ impl Drop for Unfinished {
 
 async fn abort(upload: &mut dyn MultipartUpload) {
     // The error itself could have a key in it.
-    if upload.abort().await.is_err() {
+    if !matches!(timeout(OPEN, upload.abort()).await, Ok(Ok(()))) {
         tracing::warn!("the parts of an unfinished upload could not be removed");
     }
 }

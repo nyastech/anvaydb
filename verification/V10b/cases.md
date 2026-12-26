@@ -9,9 +9,9 @@ withdrawn. Then the disk is lost.
 | V10b-01 | Restore a checkpoint from before the erasure, and look for the event by ID, search, facts, beliefs and episodes | It is nowhere, before and after the purge, and in no file afterwards |
 | V10b-02 | Use the withdrawn grant and the withdrawn credential on the restored store | Refused; what was granted since works |
 | V10b-03 | Restore with a ledger that is correct but older than the mark | Isolated; no server opens it |
-| V10b-04 | Restore while the mark cannot be reached, or is missing | Isolated; run again once it is there, it continues and ends |
+| V10b-04 | Restore while the mark cannot be reached, or is missing | Refused before anything is copied, or isolated if it was there until then; run again once it is there, it continues and ends |
 | V10b-05 | Remove, change, swap or add an entry of the ledger; restore with the ledger of another store | Isolated |
-| V10b-06 | Give a ledger that is ahead of its mark | Isolated, with the number of changes; the server that wrote it, or a restore that is told to accept them, advances the mark |
+| V10b-06 | Give a ledger that is ahead of its mark, also with changes from a server that no mark knows | Isolated, with the number of changes; the server that wrote it, or a restore that is told to accept them, advances the mark |
 | V10b-07 | Restore a checkpoint that already has every change | Ends at once; nothing is applied twice |
 | V10b-08 | Stop the server at each write of a change, of the ledger and of the mark | At the next start all is published once; no change is lost or skipped |
 | V10b-09 | Make the ledger, then the mark, unreachable, and erase and revoke | Both take effect at once and are pending; the erasure is not complete; both are stored once the place is back |
@@ -26,3 +26,4 @@ withdrawn. Then the disk is lost.
 | V10b-18 | Keep the newest 2 of 4 checkpoints | Two are left, and both can be restored |
 | V10b-19 | Capture, recall and erase while a checkpoint is made | All go on; the checkpoint is consistent |
 | V10b-20 | Do all of it with an S3 stand-in | Same results; each place gets only its own credentials |
+| V10b-21 | Change a checkpoint together with its manifest, so that they agree | Refused before anything is copied |

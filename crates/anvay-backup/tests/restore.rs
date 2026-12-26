@@ -107,6 +107,11 @@ async fn v10b_03_04_06_a_ledger_and_mark_that_do_not_agree_isolate_the_store() {
     fs::create_dir(disks.at("empty")).unwrap();
     let none = restore_newest(&places("ledger", "empty"), &to).await;
     assert_isolated(&none, &to, "no mark");
+    // Without the mark, nothing tells whether the checkpoint is as it was made.
+    for mark in ["not-mounted", "empty"] {
+        restore_newest(&places("ledger", mark), &disks.at("other")).await.unwrap_err();
+        assert!(!disks.at("other").exists());
+    }
     let ahead = restore_newest(&places("ledger", "older-mark"), &to).await;
     assert_isolated(&ahead, &to, "1 changes after its mark");
     // Told to accept it, and also with the right mark, it goes on and ends.
@@ -312,7 +317,7 @@ async fn v10b_06_15_accepting_unmarked_changes_can_be_continued() {
     drop(shop);
     fs::remove_dir_all(disks.at("mark")).unwrap();
     fs::rename(disks.at("older-mark"), disks.at("mark")).unwrap();
-    let marks = files(&disks.at("mark"))[0].parent().unwrap().to_owned();
+    let marks = disks.marks()[0].parent().unwrap().to_owned();
     let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
     let to = disks.at("new");
     // The new mark cannot be made, once all is applied.
@@ -440,4 +445,45 @@ async fn v10b_18_checkpoints_go_on_if_old_ones_cannot_be_deleted() {
     fs::set_permissions(&old, fs::Permissions::from_mode(0o700)).unwrap();
     shop.back_up(1).await.unwrap();
     assert_eq!(count(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_06_marks_from_before_another_restore_do_not_undo_what_came_after() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.put(Action::Promote, false);
+    shop.back_up(7).await.unwrap();
+    drop(shop);
+    copy_folder(&disks.at("mark"), &disks.at("older-marks"));
+    restore_newest(&disks.places(), &disks.at("second")).await.unwrap();
+    let mut second = Shop::reopen(&disks.at("second"), disks.places());
+    second.put(Action::Promote, true);
+    second.publisher.publish().await.unwrap();
+    drop(second);
+    fs::remove_dir_all(disks.at("mark")).unwrap();
+    copy_folder(&disks.at("older-marks"), &disks.at("mark"));
+    let to = disks.at("third");
+    assert_isolated(&restore_newest(&disks.places(), &to).await, &to, "1 changes after its mark");
+    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
+    restore(&disks.places(), &to, accepted).await.unwrap();
+    let third = Shop::reopen(&to, disks.places());
+    let may =
+        third.store.check_access(&third.caller, &scope(store::SCOPE), Action::Promote, || NOW);
+    may.unwrap_err();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_21_a_checkpoint_that_was_changed_with_its_manifest_is_refused() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    drop(shop);
+    let all = files(&disks.at("checkpoints"));
+    let manifest = all.iter().find(|file| file.ends_with("manifest.json")).unwrap();
+    // Still a manifest that says the truth about its files.
+    let text = fs::read_to_string(manifest).unwrap();
+    fs::write(manifest, text.replace("\"server\":\"", "\"server\":\"9")).unwrap();
+    let refused = restore_newest(&disks.places(), &disks.at("new")).await.unwrap_err().to_string();
+    assert!(refused.contains("cannot be trusted"), "{refused}");
+    assert!(!disks.at("new").exists());
 }

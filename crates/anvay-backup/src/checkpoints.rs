@@ -9,7 +9,7 @@ use anvay_storage::{Checkpoint, ControlHead, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::place::{Place, Sum};
+use crate::place::{Place, Sum, Summing};
 use crate::{BackupError, Places, blocking};
 
 const VERSION: u32 = 1;
@@ -63,6 +63,16 @@ pub fn folder(store_id: Uuid, id: Uuid) -> String {
     format!("{store_id}/{id}")
 }
 
+fn fingerprint_key(store_id: Uuid, id: Uuid) -> String {
+    format!("{store_id}/checkpoints/{id}.sha256")
+}
+
+fn fingerprint(manifest: &[u8]) -> String {
+    let mut sum = Summing::new();
+    sum.add(manifest);
+    sum.sum().sha256
+}
+
 impl Manifest {
     /// To go on with a restore, also once the checkpoint is gone.
     pub fn to_details(&self) -> Result<String, StoreError> {
@@ -73,10 +83,18 @@ impl Manifest {
         serde_json::from_str(details).map_err(|_| StoreError::Corrupt)
     }
 
-    pub async fn read(place: &Place, store_id: Uuid, id: Uuid) -> Result<Self, BackupError> {
+    /// Fails unless it is as it was made, by what the place of the mark has about it. The
+    /// hashes of the files are only as good as the manifest that they are in.
+    pub async fn read(places: &Places, store_id: Uuid, id: Uuid) -> Result<Self, BackupError> {
+        let place = backup(places)?;
         let key = format!("{}/{MANIFEST}", folder(store_id, id));
         let gone = || BackupError::NoCheckpoint(format!("checkpoint {id} is not there"));
         let bytes = place.read(&key).await?.ok_or_else(gone)?;
+        let known = places.mark.read(&fingerprint_key(store_id, id)).await?;
+        if known.is_none_or(|known| known != fingerprint(&bytes)) {
+            let changed = "the place for the mark does not have the hash of this checkpoint";
+            return Err(place.unexpected(format!("{key} cannot be trusted: {changed}")));
+        }
         Self::parse(&bytes, store_id, id)
             .ok_or_else(|| place.unexpected(format!("{key} cannot be used by this version")))
     }
@@ -123,7 +141,7 @@ pub async fn newest_made_at(
 ) -> Result<Option<Timestamp>, BackupError> {
     let place = backup(places)?;
     for id in complete(place, store_id).await?.into_iter().rev() {
-        match Manifest::read(place, store_id, id).await {
+        match Manifest::read(places, store_id, id).await {
             Ok(manifest) => return Ok(Some(manifest.made_at)),
             // One that cannot be used must not keep others from being made.
             Err(error @ BackupError::Unexpected { .. }) => tracing::error!(%error, %id),
@@ -172,7 +190,7 @@ pub async fn back_up(
         let files = copy(place, &folder(store.store_id(), id), files).await?;
         remove(checkpoint).await?;
         ledger.cover(head.sequence).await?;
-        complete_with(place, store.store_id(), id, made_at, head, files).await
+        complete_with(places, store.store_id(), id, made_at, head, files).await
     };
     let kept = match copied.await {
         Ok(kept) => kept,
@@ -190,9 +208,10 @@ pub async fn back_up(
 
 /// Writes the manifest, with which the checkpoint counts.
 async fn complete_with(
-    place: &Place, store_id: Uuid, id: Uuid, made_at: Timestamp, head: ControlHead,
+    places: &Places, store_id: Uuid, id: Uuid, made_at: Timestamp, head: ControlHead,
     files: Vec<File>,
 ) -> Result<Kept, BackupError> {
+    let place = backup(places)?;
     let bytes = files.iter().map(|file| file.size).sum();
     let manifest = Manifest {
         version: VERSION,
@@ -205,6 +224,13 @@ async fn complete_with(
     };
     let manifest = serde_json::to_vec(&manifest);
     let manifest = manifest.map_err(|error| place.unexpected(error.to_string()))?;
+    // First, since a checkpoint counts once its manifest is there. These are never deleted,
+    // as nothing in the place of the mark is.
+    let known = fingerprint(&manifest);
+    let there = places.mark.create(&fingerprint_key(store_id, id), known.clone().into()).await?;
+    if there.is_some_and(|there| there != known) {
+        return Err(places.mark.unexpected("it has another hash for this checkpoint"));
+    }
     let key = format!("{}/{MANIFEST}", folder(store_id, id));
     let there = place.create(&key, manifest.clone().into()).await?;
     if there.is_some_and(|there| there != manifest) {
