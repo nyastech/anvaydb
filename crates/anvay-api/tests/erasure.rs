@@ -247,3 +247,35 @@ async fn v10a_14_15_16_refusals_tell_nothing_and_change_nothing() {
     }
     finished(base, &erased).await;
 }
+
+#[tokio::test]
+async fn v10a_19_an_erasure_that_fails_does_not_slow_down_the_others() {
+    let dir = tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let damaged = add(&server.base, "1", "door").await;
+    let made = post(&server.base, TOKEN, "facts", &fact("door", "red", &[&damaged])).await;
+    assert_eq!(made.status(), 201);
+    assert!(server.terminate(Duration::from_secs(20)).unwrap().success());
+    {
+        let (options, path) = (rocksdb::Options::default(), dir.path().join("db"));
+        let families = rocksdb::DB::list_cf(&options, &path).unwrap();
+        let database = rocksdb::DB::open_cf(&options, &path, families).unwrap();
+        let knowledge = database.cf_handle("knowledge").unwrap();
+        let mut known = database.iterator_cf(knowledge, rocksdb::IteratorMode::Start);
+        // The version of the fact.
+        let (key, _) = known.find_map(|entry| entry.ok().filter(|(key, _)| key[0] == 19)).unwrap();
+        database.put_cf(knowledge, key, b"\x01{").unwrap();
+    }
+    let server = Server::start(dir.path());
+    let failing = erase(&server.base, &[&damaged]).await;
+    sleep(Duration::from_secs(1)).await;
+    let started = Instant::now();
+    let healthy = add(&server.base, "2", "door").await;
+    let erased = erase(&server.base, &[&healthy]).await;
+    finished(&server.base, &erased).await;
+    // It would wait 5 and then 10 seconds together with the other one.
+    assert!(started.elapsed() < Duration::from_secs(12), "{:?}", started.elapsed());
+    let id = failing["erasures"][0].as_str().unwrap();
+    let state: Value = erasure(&server.base, TOKEN, id).await.json().await.unwrap();
+    assert_eq!(state["status"], "purging");
+}

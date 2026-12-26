@@ -165,6 +165,8 @@ impl Store {
             self.put(&mut batch, ERASURES, &erased_key(tenant, *event_id), &entry)?;
             self.log_change(&mut batch, tenant, change, Change::Remove { event_id: *event_id })?;
         }
+        // Until the search has followed, erased events can take the places of others there.
+        self.mark_scope(&mut batch, tenant, scope, last_change)?;
         let sequences = || found.iter().map(|(_, sequence)| *sequence);
         let erasure = Erasure {
             scope: scope.clone(),
@@ -202,15 +204,27 @@ impl Store {
         }
     }
 
-    /// Every erasure that is not complete, over all tenants. One that cannot be read is
-    /// left out, and logged.
+    /// Every erasure that is not complete, over all tenants, without damaged ones.
     ///
     /// # Errors
     /// Fails if the scan fails.
     pub fn unfinished_erasures(&self) -> Result<Vec<Unfinished>, StoreError> {
+        Ok(self.scan_unfinished()?.0)
+    }
+
+    /// The erasures that cannot complete, because their own record cannot be read. What
+    /// they hide stays hidden.
+    ///
+    /// # Errors
+    /// Fails if the scan fails.
+    pub fn damaged_erasures(&self) -> Result<Vec<Uuid>, StoreError> {
+        Ok(self.scan_unfinished()?.1)
+    }
+
+    fn scan_unfinished(&self) -> Result<(Vec<Unfinished>, Vec<Uuid>), StoreError> {
         let prefix = Key::global(Kind::Unfinished).into_bytes();
         let mode = IteratorMode::From(&prefix, Direction::Forward);
-        let mut unfinished = Vec::new();
+        let (mut unfinished, mut damaged) = (Vec::new(), Vec::new());
         for entry in self.db.iterator_cf(self.family(ERASURES)?, mode) {
             let (key, _) = entry?;
             let Some(ids) = key.strip_prefix(prefix.as_slice()) else { break };
@@ -220,10 +234,10 @@ impl Store {
             match self.get(ERASURES, &erasure_key(tenant, id)) {
                 Ok(Some(erasure)) => unfinished.push(Unfinished { tenant, id, erasure }),
                 Err(error) if !error.is_damage() => return Err(error),
-                _ => tracing::error!(%id, "an erasure cannot be read, so it cannot complete"),
+                _ => damaged.push(id),
             }
         }
-        Ok(unfinished)
+        Ok((unfinished, damaged))
     }
 
     fn erased_event(

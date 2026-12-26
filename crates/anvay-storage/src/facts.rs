@@ -2,6 +2,7 @@
 //! `docs/decisions/0009-facts-and-time.md`.
 
 mod history;
+mod listing;
 mod purge;
 mod read;
 
@@ -76,7 +77,7 @@ struct Head {
     revision: u64,
     /// The number of its latest entry in the change log.
     sequence: u64,
-    /// The same for the latest change of a verified value, or 0.
+    /// The same for the latest change of a verified value or erasure of any, or 0.
     verified_sequence: u64,
     /// When it first and last changed.
     created_at: Timestamp,
@@ -95,7 +96,9 @@ impl Head {
             });
         let cardinality = match change {
             Change::Record { verified: true, cardinality, .. } => Some(*cardinality),
-            _ => cardinality,
+            Change::Record { .. } => cardinality,
+            // Without one, the value that had decided it is erased.
+            Change::Correct { .. } => cardinality.or(Some(Cardinality::One)),
         };
         let revision = revision + u64::from(change.is_verified());
         let verified_sequence = if change.is_verified() { sequence } else { verified_sequence };

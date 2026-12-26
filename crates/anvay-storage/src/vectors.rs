@@ -232,6 +232,17 @@ impl Store {
         if self.db.cf_handle(VECTORS).is_some() { self.vector_sets() } else { Ok(Vec::new()) }
     }
 
+    /// Where vectors of dropped sets were. Their bytes stay in files until these are
+    /// rewritten.
+    pub(crate) fn dropped_vector_sets(&self, sets: &[VectorSet]) -> Result<Vec<Key>, StoreError> {
+        if self.db.cf_handle(VECTORS).is_none() {
+            return Ok(Vec::new());
+        }
+        let newest = self.get::<u32>(META, NEWEST_VECTOR_SET)?.unwrap_or(0);
+        let dropped = (1..=newest).filter(|id| sets.iter().all(|set| set.id != *id));
+        Ok(dropped.map(|id| Key::global(Kind::Vector).fixed(&id.to_be_bytes())).collect())
+    }
+
     /// Deletes the vectors of an event that no longer exists, of every model. Those of
     /// a model that is not in use follow no change log.
     pub(crate) fn delete_vectors(

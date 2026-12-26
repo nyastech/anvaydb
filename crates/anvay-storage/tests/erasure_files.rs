@@ -8,7 +8,6 @@ mod support;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::{Duration, Instant};
 
 use anvay_core::CaptureRequest;
 use anvay_storage::{
@@ -101,11 +100,6 @@ fn v10a_11_an_acknowledged_erasure_survives_a_crash_at_every_write() {
         let counts = store.record_counts(caller.tenant()).unwrap();
         assert_eq!(counts.events, 70 - expected.0, "{commits}");
         if expected.0 == 70 {
-            // RocksDB removes old files a moment later.
-            let end = Instant::now() + Duration::from_secs(5);
-            while !files_with(dir.path(), b"v5Kd9Wq3").is_empty() && Instant::now() < end {
-                std::thread::sleep(Duration::from_millis(5));
-            }
             let left = files_with(dir.path(), b"v5Kd9Wq3");
             assert_eq!(left, Vec::<String>::new(), "{commits}");
         }
@@ -137,19 +131,28 @@ fn erased_bytes_leave_every_file_of_the_database() {
         VectorUpdate { event_id: *event_id, embedded: Some((sequence, vector)) }
     });
     store.store_vectors(&set, tenant, 2, &updates.collect::<Vec<_>>()).unwrap();
+    // Of a model that was given up before the erasure.
+    let dropped = VectorSpace { model: "older".into(), ..space.clone() };
+    let dropped = store.vector_set(&dropped).unwrap();
+    let sequence = store.event_revision(tenant, ids[0]).unwrap().unwrap();
+    let vector = Embedded::Vector(UnitVector::new(vec![0.96, 0.28]).unwrap());
+    let update = VectorUpdate { event_id: ids[0], embedded: Some((sequence, vector)) };
+    store.store_vectors(&dropped, tenant, 2, &[update]).unwrap();
     let mut fact = from(ids[0], record(json!("v5Kd9Wq3"), ALWAYS));
     fact.claim.subject = "n3Xs6Lc1".into();
     send(&store, &caller, &fact, 10);
     fact.change = correct(Some(json!("m2Pb4Tj8")), span(5, 9), 1).change;
     send(&store, &caller, &fact, 20);
     let secrets = ["q8Zr2Hf4", "v5Kd9Wq3", "n3Xs6Lc1", "m2Pb4Tj8", "r7Gy5Nd2"];
-    let vector = [0.6_f32.to_le_bytes(), 0.8_f32.to_le_bytes()].concat();
+    let vectors = [[0.6_f32, 0.8], [0.96, 0.28]].map(|pair| pair.map(f32::to_le_bytes).concat());
     // Reopening writes all of it to files that only a rewriting can replace.
     drop(store);
     let store = Store::open(dir.path(), options()).unwrap();
+    store.drop_vector_set(&dropped).unwrap();
     let set = store.vector_set(&space).unwrap();
     let left = |private: &[u8]| files_with(dir.path(), private);
-    let private = || secrets.iter().map(|secret| secret.as_bytes()).chain([vector.as_slice()]);
+    let private =
+        || secrets.iter().map(|secret| secret.as_bytes()).chain(vectors.iter().map(Vec::as_slice));
     for private in private() {
         assert_ne!(left(private), Vec::<String>::new(), "or this test would show nothing");
     }
@@ -157,11 +160,6 @@ fn erased_bytes_leave_every_file_of_the_database() {
     purge(&store);
     let purged = store.unfinished_erasures().unwrap();
     assert!(store.rewrite_files(&purged).unwrap());
-    // RocksDB removes old files a moment later.
-    let end = Instant::now() + Duration::from_secs(5);
-    while private().any(|private| !left(private).is_empty()) && Instant::now() < end {
-        std::thread::sleep(Duration::from_millis(5));
-    }
     for private in private() {
         assert_eq!(left(private), Vec::<String>::new());
     }

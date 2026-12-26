@@ -1,3 +1,4 @@
+use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -5,11 +6,12 @@ use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use std::{io, thread};
 
-use anvay_index::TextIndex;
-use anvay_storage::{ErasureState, Store, Unfinished};
+use anvay_index::{IndexError, TextIndex};
+use anvay_storage::{ErasureState, Store, StoreError, Unfinished};
 use anvay_worker::now;
 use tokio::sync::oneshot;
 use tokio::time::timeout;
+use uuid::Uuid;
 
 const IDLE: Duration = Duration::from_millis(200);
 /// Doubled for every further failure.
@@ -29,76 +31,112 @@ pub struct Purger {
     ended: oneshot::Receiver<()>,
 }
 
+/// When to try again what has failed.
+struct Later {
+    at: Instant,
+    /// After the next failure.
+    wait: Duration,
+}
+
+impl Later {
+    fn after(earlier: Option<&Self>) -> Self {
+        let wait = earlier.map_or(AFTER_FAILURE, |earlier| earlier.wait);
+        Self { at: Instant::now() + wait, wait: (2 * wait).min(LONGEST) }
+    }
+}
+
 struct Work {
     store: Arc<Store>,
     index: Arc<TextIndex>,
     stopping: Arc<AtomicBool>,
+    /// Erasures that failed. The others do not wait for them.
+    failed: HashMap<Uuid, Later>,
+    /// Those that are known to be damaged, so that each is logged once.
+    damaged: HashSet<Uuid>,
     /// When files may be rewritten again.
     next_rewrite: Instant,
+    rewrite_failed: Option<Later>,
 }
 
 impl Work {
-    /// Purges every erasure as far as possible. Returns whether all went well. One that
-    /// fails does not hold up the others.
-    fn round(&mut self) -> bool {
-        let mut well = true;
-        let Some(unfinished) = self.unfinished() else { return false };
+    fn new(store: Arc<Store>, index: Arc<TextIndex>, stopping: Arc<AtomicBool>) -> Self {
+        let (failed, damaged) = (HashMap::new(), HashSet::new());
+        let next_rewrite = Instant::now();
+        Self { store, index, stopping, failed, damaged, next_rewrite, rewrite_failed: None }
+    }
+
+    /// Purges every erasure as far as possible, and rewrites files if it is time to.
+    fn round(&mut self) -> Result<(), StoreError> {
+        for id in self.store.damaged_erasures()? {
+            if self.damaged.insert(id) {
+                tracing::error!(%id, "an erasure cannot be read, so it cannot complete");
+            }
+        }
+        let unfinished = self.store.unfinished_erasures()?;
+        self.failed.retain(|id, _| unfinished.iter().any(|unfinished| unfinished.id == *id));
         for Unfinished { tenant, id, .. } in unfinished {
-            loop {
-                if self.stopping.load(Ordering::Relaxed) {
-                    return true;
-                }
-                let start = Instant::now();
-                let step = self.store.purge_step(tenant, id);
-                // So that captures wait for the disk at most half of the time.
-                thread::sleep(start.elapsed().min(LONGEST_PAUSE));
-                match step {
-                    Ok(true) => {}
-                    Ok(false) => break,
-                    Err(error) => {
-                        tracing::error!(%id, %error, "an erasure could not be purged");
-                        well = false;
-                        break;
-                    }
+            if self.failed.get(&id).is_some_and(|later| Instant::now() < later.at) {
+                continue;
+            }
+            match self.purge(tenant, id) {
+                Ok(()) => drop(self.failed.remove(&id)),
+                Err(error) => {
+                    tracing::error!(%id, %error, "an erasure could not be purged");
+                    self.failed.insert(id, Later::after(self.failed.get(&id)));
                 }
             }
         }
-        well & self.rewrite()
+        if Instant::now() < self.next_rewrite || self.stopping.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let start = Instant::now();
+        match self.rewrite() {
+            Ok(()) => {
+                self.rewrite_failed = None;
+                self.next_rewrite = Instant::now() + start.elapsed() * REST;
+            }
+            Err(error) => {
+                tracing::error!(%error, "erased data could not be removed from files");
+                let later = Later::after(self.rewrite_failed.as_ref());
+                self.next_rewrite = later.at;
+                self.rewrite_failed = Some(later);
+            }
+        }
+        Ok(())
     }
 
-    fn unfinished(&self) -> Option<Vec<Unfinished>> {
-        let logged = |error| tracing::error!(%error, "the erasures could not be read");
-        self.store.unfinished_erasures().map_err(logged).ok()
+    fn purge(&self, tenant: Uuid, id: Uuid) -> Result<(), StoreError> {
+        while !self.stopping.load(Ordering::Relaxed) {
+            let start = Instant::now();
+            let more = self.store.purge_step(tenant, id)?;
+            // So that captures wait for the disk at most half of the time.
+            thread::sleep(start.elapsed().min(LONGEST_PAUSE));
+            if !more {
+                break;
+            }
+        }
+        Ok(())
     }
 
     /// Rewrites the files for all that is purged, once the text index has followed.
-    fn rewrite(&mut self) -> bool {
-        if Instant::now() < self.next_rewrite {
-            return true;
-        }
-        let Some(mut ready) = self.unfinished() else { return false };
+    fn rewrite(&self) -> Result<(), IndexError> {
+        let mut ready = self.store.unfinished_erasures()?;
         ready.retain(|Unfinished { tenant, erasure, .. }| {
             matches!(erasure.state, ErasureState::Purged { last_change }
                 if self.index.position(*tenant).is_some_and(|position| position >= last_change))
         });
         if ready.is_empty() {
-            return true;
+            return Ok(());
         }
         let start = Instant::now();
-        let index = self.index.rewrite().map_err(|error| {
-            tracing::error!(%error, "erased text could not be removed from the index");
-        });
-        let indexed = start.elapsed();
-        let done = index.and_then(|index| {
-            let failed = |error| tracing::error!(%error, "erased data could not be removed");
-            let files = index && self.store.rewrite_files(&ready).map_err(failed)?;
-            if files { self.store.complete_erasures(&ready, now).map_err(failed) } else { Ok(()) }
-        });
-        let (erasures, index, all) =
-            (ready.len(), indexed.as_millis(), start.elapsed().as_millis());
-        tracing::info!(erasures, index_ms = index, all_ms = all, "rewrote files with erased data");
-        self.next_rewrite = Instant::now() + start.elapsed() * REST;
-        done.is_ok()
+        let index = self.index.rewrite()?;
+        let index_ms = start.elapsed().as_millis();
+        if index && self.store.rewrite_files(&ready)? {
+            self.store.complete_erasures(&ready, now)?;
+        }
+        let (erasures, all_ms) = (ready.len(), start.elapsed().as_millis());
+        tracing::info!(erasures, index_ms, all_ms, "rewrote files with erased data");
+        Ok(())
     }
 }
 
@@ -107,20 +145,26 @@ impl Purger {
         let (stop, stopped) = mpsc::channel();
         let (ending, ended) = oneshot::channel();
         let stopping = Arc::new(AtomicBool::new(false));
-        let next_rewrite = Instant::now();
-        let mut work = Work { store, index, stopping: Arc::clone(&stopping), next_rewrite };
+        let mut work = Work::new(store, index, Arc::clone(&stopping));
         // Not a runtime task, since the runtime would wait for it.
         thread::Builder::new().name("purger".into()).spawn(move || {
-            let (mut wait, mut after_failure) = (IDLE, AFTER_FAILURE);
+            let (mut wait, mut failed) = (IDLE, None);
             // A dropped sender also means stop.
             while stopped.recv_timeout(wait) == Err(RecvTimeoutError::Timeout) {
                 // A panic must not end purging while the server goes on.
-                if catch_unwind(AssertUnwindSafe(|| work.round())).unwrap_or(false) {
-                    (wait, after_failure) = (IDLE, AFTER_FAILURE);
-                } else {
-                    wait = after_failure;
-                    after_failure = (2 * after_failure).min(LONGEST);
-                }
+                let round = catch_unwind(AssertUnwindSafe(|| work.round()));
+                let error = match round {
+                    Ok(Ok(())) => {
+                        (wait, failed) = (IDLE, None);
+                        continue;
+                    }
+                    Ok(Err(error)) => error.to_string(),
+                    Err(_) => "it panicked".to_owned(),
+                };
+                tracing::error!(error, "erasures could not be purged");
+                let later = Later::after(failed.as_ref());
+                wait = later.at.saturating_duration_since(Instant::now());
+                failed = Some(later);
             }
             drop(work);
             let _ = ending.send(());

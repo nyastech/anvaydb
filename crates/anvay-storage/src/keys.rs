@@ -43,7 +43,7 @@ pub enum Kind {
     /// The scope that an event's vector is under.
     VectorPlace = 14,
     VectorPosition = 15,
-    /// The newest change that added or replaced an event of a scope.
+    /// The newest change that added, replaced or erased an event of a scope.
     NewestInScope = 16,
     /// A claim, ordered by scope, subject and predicate.
     Claim = 17,

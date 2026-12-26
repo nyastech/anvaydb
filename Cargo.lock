@@ -84,6 +84,7 @@ dependencies = [
  "bytes",
  "clap",
  "reqwest",
+ "rocksdb",
  "serde",
  "serde_json",
  "tempfile",

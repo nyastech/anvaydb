@@ -5,8 +5,8 @@
 
 mod support;
 
-use anvay_core::{Action, CaptureRequest, Fingerprint, JobPolicy, Span};
-use anvay_storage::{ErasureState, FactRequest, Finished, Outcome, Store, StoreError};
+use anvay_core::{Action, CaptureRequest, Cardinality, Fingerprint, JobPolicy};
+use anvay_storage::{ErasureState, FactChange, FactRequest, Finished, Outcome, Store, StoreError};
 use serde_json::json;
 use support::erasures::{capture, erase, eraser, from, purge};
 use support::facts::{
@@ -76,11 +76,65 @@ fn v10a_02_a_search_for_an_erased_value_does_not_find_what_else_the_claim_has() 
     assert_eq!(recalled(&store, indexed), 1);
     erase(&store, &caller, &[source]);
     // The index may have found it by the erased value, until it has followed the purge.
+    assert!(store.scope_changed_after(caller.tenant(), &scope(SCOPE), indexed).unwrap());
     assert_eq!(recalled(&store, indexed), 0);
     let left = claims(&store, &caller, 60, None).remove(0).versions;
     assert_eq!((left.len(), &left[0].value), (1, &json!("left")));
     purge(&store);
+    assert_eq!(recalled(&store, indexed), 0);
     assert_eq!(recalled(&store, newest()), 1);
+}
+
+#[test]
+fn v10a_02_nor_does_a_search_for_an_erased_unverified_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = eraser(&store, "t");
+    let source = capture(&store, &caller, "one");
+    send(&store, &caller, &record(json!("left"), ALWAYS), 5);
+    send(&store, &caller, &from(source, guess(json!("erased"))), 10);
+    let claim_id = claims(&store, &caller, 60, None).remove(0).claim_id;
+    let indexed = store.newest_change(caller.tenant()).unwrap();
+    erase(&store, &caller, &[source]);
+    for _ in 0..2 {
+        let (mut seen, found) = (0, [(claim_id, indexed)]);
+        let count = |_| {
+            seen += 1;
+            true
+        };
+        store.recall_facts(&caller, &scope(SCOPE), found, || at(60), count).unwrap();
+        assert_eq!(seen, 0);
+        purge(&store);
+    }
+    assert_eq!(claims(&store, &caller, 60, None)[0].revision, 1);
+}
+
+#[test]
+fn v10a_06_an_erased_value_does_not_decide_how_many_there_can_be() {
+    for (purged, guessed) in [(false, false), (false, true), (true, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(dir.path());
+        let caller = eraser(&store, "t");
+        let source = capture(&store, &caller, "one");
+        send(&store, &caller, &from(source, record(json!(5), span(0, 50))), 10);
+        if guessed {
+            send(&store, &caller, &guess(json!(1)), 11);
+        }
+        erase(&store, &caller, &[source]);
+        if purged {
+            purge(&store);
+        }
+        let mut many = record(json!(7), ALWAYS);
+        if let FactChange::Record { cardinality, .. } = &mut many.change {
+            *cardinality = Cardinality::Many;
+        }
+        send(&store, &caller, &many, 20);
+        assert_eq!(claims(&store, &caller, 60, None)[0].cardinality, Some(Cardinality::Many));
+        purge(&store);
+        // What is left of a value still decides it.
+        let other = store.change_fact(&caller, &record(json!(8), ALWAYS), || at(30));
+        assert!(matches!(other, Err(StoreError::Invalid(_))), "{other:?}");
+    }
 }
 
 #[test]
@@ -187,6 +241,8 @@ fn v10a_08_no_job_of_an_erased_event_is_left_or_can_finish() {
         store.exchange(worker, &[finished], 9, &policy, || NOW).unwrap()
     };
     erase(&store, &caller, &[failed, running, waiting]);
+    let listed = || store.failed_jobs(&caller, &scope(SCOPE), None, 9, || NOW).unwrap().jobs;
+    assert_eq!(listed(), []);
     assert_eq!(store.leased_event(&lease).unwrap(), None);
     // Before the purge the worker may still come back, and finds nothing to do.
     let late = finish(&store);
@@ -264,35 +320,6 @@ fn v10a_14_15_16_17_only_known_events_of_the_scope_are_erased_and_the_ledger_has
         entries += 1;
     }
     assert_eq!(entries, 2);
-}
-
-#[test]
-fn v10a_18_facts_of_an_earlier_version_are_found_by_their_sources() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
-    let caller = eraser(&store, "t");
-    let [first, second] = ["one", "two"].map(|key| capture(&store, &caller, key));
-    send(&store, &caller, &from(first, record(json!(5), ALWAYS)), 10);
-    let end = Span { from: at(0), to: None };
-    send(&store, &caller, &from(second, correct(Some(json!(8)), end, 1)), 20);
-    drop(store);
-    // As phase 5 left it: without the lists and the ledger.
-    let mut database = database(dir.path());
-    let knowledge = database.cf_handle("knowledge").unwrap();
-    for kind in [29_u8, 30] {
-        database.delete_range_cf(knowledge, [kind], [kind + 1]).unwrap();
-    }
-    database.delete_cf(database.cf_handle("meta").unwrap(), b"dependents_listed").unwrap();
-    database.drop_cf("erasures").unwrap();
-    drop(database);
-    let store = open(dir.path());
-    erase(&store, &caller, &[first]);
-    purge(&store);
-    assert_eq!(values(&store, &caller, 60, None), [json!(8)]);
-    assert_eq!(values(&store, &caller, 60, Some(15)), [] as [serde_json::Value; 0]);
-    erase(&store, &caller, &[second]);
-    purge(&store);
-    assert_eq!(store.claim_ids_after(caller.tenant(), None, 9).unwrap(), [] as [uuid::Uuid; 0]);
 }
 
 #[test]

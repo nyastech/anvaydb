@@ -1,6 +1,6 @@
 //! Rewrites the files that still have purged data in them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 use std::thread::sleep;
@@ -19,11 +19,15 @@ use crate::{Store, StoreError, wal};
 
 /// How long to wait for reads that began before, and for the old logs to go.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// How long deleting a file takes, once it is under way.
+const SOON: Duration = Duration::from_secs(1);
 const PAUSE: Duration = Duration::from_millis(20);
 
 /// Waits until `done`, or returns `false` once the time is up.
-fn wait_until(mut done: impl FnMut() -> Result<bool, StoreError>) -> Result<bool, StoreError> {
-    let end = Instant::now() + PATIENCE;
+fn wait_until(
+    patience: Duration, mut done: impl FnMut() -> Result<bool, StoreError>,
+) -> Result<bool, StoreError> {
+    let end = Instant::now() + patience;
     while !done()? {
         if Instant::now() > end {
             return Ok(false);
@@ -33,15 +37,19 @@ fn wait_until(mut done: impl FnMut() -> Result<bool, StoreError>) -> Result<bool
     Ok(true)
 }
 
-/// The numbers of all manifests that are still there.
-fn manifests(database: &Path) -> Result<Vec<u64>, StoreError> {
-    let mut numbers = Vec::new();
+/// The numbers of all files that are still there and have such a name.
+fn numbers(database: &Path, before: &str, after: &str) -> Result<BTreeSet<u64>, StoreError> {
+    let mut numbers = BTreeSet::new();
     for entry in fs::read_dir(database)? {
         let name = entry?.file_name();
-        let digits = name.to_str().and_then(|name| name.strip_prefix("MANIFEST-"));
+        let digits = name.to_str().and_then(|name| name.strip_prefix(before)?.strip_suffix(after));
         numbers.extend(digits.and_then(|digits| digits.parse::<u64>().ok()));
     }
     Ok(numbers)
+}
+
+fn manifests(database: &Path) -> Result<BTreeSet<u64>, StoreError> {
+    numbers(database, "MANIFEST-", "")
 }
 
 /// Keys of one column family, from the first to the last.
@@ -91,26 +99,43 @@ impl Store {
             let oldest = self.db.property_int_value(OLDEST_SNAPSHOT_TIME)?.unwrap_or(0);
             Ok(oldest == 0 || oldest > start)
         };
-        if !wait_until(readers_gone)? {
+        if !wait_until(PATIENCE, readers_gone)? {
             return Ok(false);
         }
         let database = self.data_dir().join("db");
         let log = self.start_new_log()?;
-        if !wait_until(|| Ok(wal::oldest(&database)? >= log))? {
+        if !wait_until(PATIENCE, || Ok(wal::oldest(&database)? >= log))? {
             return Ok(false);
         }
+        let before = numbers(&database, "", ".sst")?;
         for range in self.together(self.touched(erasures)?)? {
             if !self.compact(&range)? {
                 return Ok(false);
             }
         }
-        self.start_new_manifest(&database)
+        // A replaced file stays until the last read that uses it has ended.
+        let live = self.db.live_files()?;
+        let live: BTreeSet<_> = live.iter().map(|file| number(&file.name)).collect();
+        let replaced: BTreeSet<_> = before.difference(&live).copied().collect();
+        let gone = || Ok(numbers(&database, "", ".sst")?.is_disjoint(&replaced));
+        let end = Instant::now() + PATIENCE;
+        // While it writes another file, RocksDB leaves deleting to its next job, which may
+        // be hours away. This gives it one.
+        while self.start_new_manifest(&database)? {
+            if wait_until(SOON, gone)? {
+                return Ok(true);
+            }
+            if Instant::now() > end {
+                break;
+            }
+        }
+        Ok(false)
     }
 
     /// The present manifest still names the files that were just replaced, with their first
     /// and last keys. A new one begins with the files that there are now.
     fn start_new_manifest(&self, database: &Path) -> Result<bool, StoreError> {
-        let newest = manifests(database)?.into_iter().max().unwrap_or(0);
+        let newest = manifests(database)?.last().copied().unwrap_or(0);
         {
             let _guard = self.begin()?;
             // Almost nothing is in this family, so this holds up writes only briefly.
@@ -118,7 +143,7 @@ impl Store {
             self.db.flush_cf(self.family(META)?)?;
             self.commit(self.probe()?)?;
         }
-        wait_until(|| {
+        wait_until(PATIENCE, || {
             let left = manifests(database)?;
             Ok(!left.is_empty() && left.iter().all(|number| *number > newest))
         })
@@ -162,7 +187,8 @@ impl Store {
             *entry = (entry.0.min(*events_from), entry.1.max(*events_to), entry.2 || *had_facts);
         }
         let sets = self.any_vector_sets()?;
-        let mut ranges = Vec::new();
+        let dropped = self.dropped_vector_sets(&sets)?.into_iter();
+        let mut ranges: Vec<_> = dropped.map(|set| Range::all(VECTORS, set)).collect();
         for ((tenant, scope), (first, last, facts)) in scopes {
             let (from, to) = (event_key(tenant, scope, first), event_key(tenant, scope, last));
             ranges.push(Range { family: EVENTS, from, to });

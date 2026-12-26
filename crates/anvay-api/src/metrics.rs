@@ -115,7 +115,8 @@ async fn metrics(State(source): State<Arc<Source>>) -> impl IntoResponse {
         };
         let unfinished = store.unfinished_erasures()?;
         let oldest = unfinished.iter().map(|waiting| waiting.erasure.requested_at).min();
-        let more = render_erasures(unfinished.len(), oldest) + &embedding;
+        let more = render_erasures(unfinished.len() + store.damaged_erasures()?.len(), oldest)
+            + &embedding;
         Ok::<_, IndexError>((store.queue_stats(now())?, index.lag()?, more))
     })
     .await;
