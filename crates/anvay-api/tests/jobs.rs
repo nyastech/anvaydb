@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anvay_api::{Config, Limits};
+use anvay_api::{Config, Limits, Models};
 use anvay_core::{Action, Fingerprint, Grant, JobError, JobPolicy, Principal, ScopePath};
 use anvay_storage::{Event, Options, Store};
 use anvay_worker::Processor;
@@ -77,7 +77,7 @@ async fn serve(store: Arc<Store>, provider: &Arc<Provider>) -> Local {
         processor: Remote(Arc::clone(provider)),
         jobs: options,
         limits: Limits::default(),
-        embeddings: None,
+        models: Models::default(),
     };
     let running = Running::start(store, config, public, Some(metrics));
     Local { base, metrics: metrics_url, running }

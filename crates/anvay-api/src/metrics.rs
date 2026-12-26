@@ -2,7 +2,7 @@ use std::fmt::Write;
 use std::sync::Arc;
 
 use anvay_core::Timestamp;
-use anvay_embedding::{Embeddings, Totals as Embedded};
+use anvay_embedding::{Calls, Totals as Embedded};
 use anvay_index::{IndexError, TextIndex};
 use anvay_storage::{QueueStats, Store};
 use anvay_worker::{Counters, Totals, now};
@@ -14,22 +14,23 @@ use axum::response::IntoResponse;
 use axum::routing::get;
 use tokio::sync::Mutex;
 
+use crate::Models;
+
 /// Counting reads the whole queue, so only one request at a time does it.
 struct Source {
     store: Arc<Store>,
     counters: Arc<Counters>,
     index: Arc<TextIndex>,
-    embeddings: Option<Arc<Embeddings>>,
+    models: Models,
     turn: Arc<Mutex<()>>,
 }
 
 /// Totals for the whole server, without a login. Serve it only on an address
 /// that the operator alone can reach.
 pub fn router(
-    store: Arc<Store>, index: Arc<TextIndex>, embeddings: Option<Arc<Embeddings>>,
-    counters: Arc<Counters>,
+    store: Arc<Store>, index: Arc<TextIndex>, models: Models, counters: Arc<Counters>,
 ) -> Router {
-    let source = Arc::new(Source { store, counters, index, embeddings, turn: Arc::default() });
+    let source = Arc::new(Source { store, counters, index, models, turn: Arc::default() });
     Router::new().route("/metrics", get(metrics)).with_state(source)
 }
 
@@ -101,11 +102,20 @@ fn render_embeddings(lag: u64, totals: Embedded) -> String {
     text
 }
 
+fn render_suggestions(calls: Calls) -> String {
+    let Calls { made, failed } = calls;
+    let (all, failures) = ("anvay_suggestion_calls_total", "anvay_suggestion_failures_total");
+    format!(
+        "# HELP {all} Calls to the model that suggests reviews.\n# TYPE {all} counter\n{all} {made}\n\
+         # HELP {failures} Those without a usable answer.\n# TYPE {failures} counter\n{failures} {failed}\n"
+    )
+}
+
 async fn metrics(State(source): State<Arc<Source>>) -> impl IntoResponse {
     let turn = Arc::clone(&source.turn).lock_owned().await;
     let store = Arc::clone(&source.store);
     let index = Arc::clone(&source.index);
-    let embeddings = source.embeddings.clone();
+    let embeddings = source.models.embeddings.clone();
     let stats = tokio::task::spawn_blocking(move || {
         // Held by the count itself: a disconnected client must not free it early.
         let _turn = turn;
@@ -122,7 +132,8 @@ async fn metrics(State(source): State<Arc<Source>>) -> impl IntoResponse {
     .await;
     if let Ok(Ok((stats, lag, more))) = stats {
         let text = render(stats, lag, source.counters.totals(), source.store.is_writable());
-        let text = text + &more;
+        let calls = source.models.suggester.as_ref().map(|suggester| suggester.calls());
+        let text = text + &more + &calls.map_or_else(String::new, render_suggestions);
         Ok(([(CONTENT_TYPE, "text/plain; version=0.0.4")], text))
     } else {
         tracing::error!("the job queue or the index lag could not be counted");

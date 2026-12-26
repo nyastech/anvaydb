@@ -171,6 +171,30 @@ class Episode:
 
 
 @dataclass(frozen=True)
+class Suggestion:
+    """How a model would write a part of a text as a review. It can be wrong, and it
+    does not say who judged."""
+
+    subject: str
+    decision: str
+    campaign: Mapping[str, str]
+    #: The words that it rests on: ``text[start:end]``.
+    quote: str
+    start: int
+    end: int
+
+
+@dataclass(frozen=True)
+class Suggestions:
+    model: str
+    suggestions: tuple[Suggestion, ...]
+    #: How many broke a rule, repeated another or were too many.
+    left_out: int
+    #: Only the beginning of the text was sent to the model.
+    truncated: bool
+
+
+@dataclass(frozen=True)
 class Promoted:
     """A policy that a person made of a belief."""
 
@@ -745,6 +769,31 @@ class Client:
     def event(self, event_id: str, *, timeout: float | None = None) -> dict[str, Any]:
         """The complete event, with its content as it was captured."""
         return self._send("GET", f"/v1/events/{quote(event_id, safe='')}", timeout=timeout)
+
+    def suggest_reviews(self, event_id: str, *, timeout: float = 60.0) -> Suggestions:
+        """Lets the server's model suggest structured reviews for an event with a review in
+        plain words. The event's text is sent to that model each time. Nothing is stored or
+        counts until somebody captures a ``review``. Raises :class:`ApiError` with status
+        501 if the server has no model, and 502 if the model failed."""
+        path = f"/v1/events/{quote(event_id, safe='')}/suggest-reviews"
+        found = self._send("POST", path, timeout=timeout)
+        with not_understood():
+            return Suggestions(
+                model=found["model"],
+                suggestions=tuple(
+                    Suggestion(
+                        subject=item["subject"],
+                        decision=item["decision"],
+                        campaign=dict(item["campaign"]),
+                        quote=item["quote"],
+                        start=item["start"],
+                        end=item["end"],
+                    )
+                    for item in found["suggestions"]
+                ),
+                left_out=found["left_out"],
+                truncated=found["truncated"],
+            )
 
     def status(self, event_id: str, *, timeout: float | None = None) -> dict[str, Any]:
         """How far the event's background processing is."""

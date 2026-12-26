@@ -28,9 +28,8 @@ what it says is only ever a proposal.
   keeps.
 
 ## What is sent
-- Only events of modality `feedback` with text content. An event with JSON content
-  is refused with 409 `NOTHING_TO_SUGGEST`, since it can hold a structured review itself,
-  and so is a text without words.
+- Only events of modality `feedback` with text content. Any other is refused
+  with 409 `NOTHING_TO_SUGGEST`. JSON content can hold a structured review itself.
 - The instructions, and the first 16 KiB of the text. Not the scope, the actor, the
   labels, the times or any other event. The answer says if the text was cut.
 - The caller needs `Lookup` and `Capture` in the scope of the event: to read it, and to be
@@ -48,19 +47,19 @@ answer is data that is checked, and nothing in it is carried out.
   proposal. A quote shows where a proposal comes from, and not that it is right.
 - Subject and campaign follow the rules of decision 0011, and are returned in the form in
   which they would count.
-- A proposal that breaks a rule is dropped, and the answer says how many were. Repeated
-  ones appear once. At most 8 are returned.
+- A proposal that breaks a rule is left out. Repeated ones appear once, and at most 8 are
+  returned. The answer says how many were left out in all.
 - A model is not asked who the reviewer is, or when they decided. The person or agent that
   captures the review says so.
 - A model that leaves out the campaign proposes a lesson that holds everywhere. Whether
   that is meant, only the reader can tell.
 
 ## While the model works
-- No lock and no storage call is held. The call has 60 seconds. It is made once and never
+- No lock and no storage call is held. The call has 30 seconds, or up to 50 if the operator
+  says so, since a request without a reply is closed after 60. It is made once and never
   repeated by the server.
 - Afterwards the event is read again under the caller's access. If it was erased
-  meanwhile, or access was revoked, the answer is the same 404 as if it had never been
-  there.
+  meanwhile, or access was revoked, the answer is the one that a new request would get.
 - At most 8 such calls run at once, and 2 for one caller. Others wait up to 5 seconds and
   then get 503 `SERVER_BUSY`. Captures and recalls do not share these places.
 - If the model cannot be reached, refuses or answers with something unusable, the reply is

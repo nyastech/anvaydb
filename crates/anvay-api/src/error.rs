@@ -62,6 +62,28 @@ impl ApiError {
         Self::new(StatusCode::NOT_FOUND, "NOT_FOUND", "not found")
     }
 
+    /// The operator has to turn this on.
+    pub fn suggestions_off() -> Self {
+        Self::new(
+            StatusCode::NOT_IMPLEMENTED,
+            "SUGGESTIONS_OFF",
+            "this server has no model that suggests reviews",
+        )
+    }
+
+    pub fn nothing_to_suggest() -> Self {
+        Self::new(
+            StatusCode::CONFLICT,
+            "NOTHING_TO_SUGGEST",
+            "only feedback in plain words can be turned into reviews",
+        )
+    }
+
+    /// Never an empty list, which would look like the text judged nothing.
+    pub fn model_failed() -> Self {
+        Self::new(StatusCode::BAD_GATEWAY, "MODEL_FAILED", "the model gave no usable answer")
+    }
+
     /// Never an empty success, which would look like nothing was remembered.
     pub fn index_rebuilding() -> Self {
         Self::new(

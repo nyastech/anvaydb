@@ -19,11 +19,12 @@ mod ready;
 mod recall;
 mod replies;
 mod serve;
+mod suggestions;
 mod unique;
 
 use std::sync::Arc;
 
-use anvay_embedding::Embeddings;
+use anvay_embedding::{Embeddings, Suggester};
 use anvay_index::TextIndex;
 use anvay_recall::Recall;
 use anvay_storage::{Store, StoreError};
@@ -61,6 +62,13 @@ const MAX_LOOKUPS: usize = 16;
 /// time.
 const MAX_RECALLS: usize = 8;
 
+/// The optional models of a server. Without them, texts and queries are never sent anywhere.
+#[derive(Clone, Default)]
+pub struct Models {
+    pub embeddings: Option<Arc<Embeddings>>,
+    pub suggester: Option<Arc<Suggester>>,
+}
+
 #[derive(Clone)]
 struct AppState {
     store: Arc<Store>,
@@ -71,11 +79,31 @@ struct AppState {
     recall: Recall,
     index: Arc<TextIndex>,
     embeddings: Option<Arc<Embeddings>>,
+    suggester: Option<Arc<Suggester>>,
+    /// Places for calls to the model that suggests reviews.
+    suggestions: Arc<Replies>,
     replies: Arc<Replies>,
     readiness: Readiness,
 }
 
 impl AppState {
+    fn new(store: Arc<Store>, index: Arc<TextIndex>, models: Models, limits: Limits) -> Self {
+        Self {
+            recall: Recall::new(Arc::clone(&store), Arc::clone(&index)),
+            recalls: Arc::new(Semaphore::new(MAX_RECALLS)),
+            replies: Arc::new(Replies::new(limits)),
+            index,
+            embeddings: models.embeddings,
+            suggester: models.suggester,
+            suggestions: Arc::new(suggestions::places()),
+            store,
+            storage_calls: Arc::new(Semaphore::new(MAX_STORAGE_CALLS)),
+            captures: Arc::new(Semaphore::new(MAX_CAPTURES)),
+            lookups: Arc::new(Semaphore::new(MAX_LOOKUPS)),
+            readiness: Readiness::default(),
+        }
+    }
+
     /// Runs a blocking storage call off the async threads.
     async fn storage<T: Send + 'static>(
         &self, call: impl FnOnce(&Store) -> Result<T, StoreError> + Send + 'static,
@@ -102,21 +130,8 @@ async fn forbid_caching(mut response: Response) -> Response {
     response
 }
 
-pub fn router(
-    store: Arc<Store>, index: Arc<TextIndex>, embeddings: Option<Arc<Embeddings>>, limits: Limits,
-) -> Router {
-    let state = AppState {
-        recall: Recall::new(Arc::clone(&store), Arc::clone(&index)),
-        recalls: Arc::new(Semaphore::new(MAX_RECALLS)),
-        replies: Arc::new(Replies::new(limits)),
-        index,
-        embeddings,
-        store,
-        storage_calls: Arc::new(Semaphore::new(MAX_STORAGE_CALLS)),
-        captures: Arc::new(Semaphore::new(MAX_CAPTURES)),
-        lookups: Arc::new(Semaphore::new(MAX_LOOKUPS)),
-        readiness: Readiness::default(),
-    };
+pub fn router(store: Arc<Store>, index: Arc<TextIndex>, models: Models, limits: Limits) -> Router {
+    let state = AppState::new(store, index, models, limits);
     Router::new()
         .route("/v1/admin/ready", get(ready::ready))
         .route("/v1/experience", post(events::capture))
@@ -141,6 +156,7 @@ pub fn router(
         .route("/v1/events/{event_id}", get(events::lookup))
         .route("/v1/events/{event_id}/status", get(jobs::status))
         .route("/v1/events/{event_id}/replay", post(jobs::replay))
+        .route("/v1/events/{event_id}/suggest-reviews", post(suggestions::suggest))
         .route("/v1/jobs/failed", get(jobs::failed))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .layer(map_response(forbid_caching))
