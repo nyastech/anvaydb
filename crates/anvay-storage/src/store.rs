@@ -1,8 +1,10 @@
 use std::collections::HashSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use rocksdb::{
     BlockBasedOptions, ColumnFamily, ColumnFamilyDescriptor, DB, DBCompressionType, DBRecoveryMode,
@@ -22,6 +24,9 @@ use crate::records::{decode, encode};
 use crate::share::Passenger;
 use crate::wal::LiveLog;
 use crate::{StoreError, wal};
+
+/// How long work in the background lets others go first, at most.
+const BACKGROUND_PATIENCE: Duration = Duration::from_millis(100);
 
 /// Where a test can interrupt a commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,6 +78,8 @@ pub struct Store {
     data_dir: PathBuf,
     id: Uuid,
     coordinator: Mutex<()>,
+    /// How many writers want the coordinator lock.
+    waiting: AtomicUsize,
     pub(crate) queue: Mutex<QueueIndex>,
     pub(crate) passenger: Mutex<Option<Passenger>>,
     /// Tenants whose newest change by scope is unknown because of damage.
@@ -132,6 +139,9 @@ fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, Store
     // cheap: it is small, and files change only with every flush or compaction.
     let mut options = rocksdb::Options::default()
         .get_options_from_string("max_manifest_file_size=0;max_manifest_space_amp_pct=0")?;
+    // Large files reach the disk in small portions, or one long sync would hold up the
+    // short ones that captures wait for.
+    options.set_bytes_per_sync(1024 * 1024);
     // Once initialized, missing files mean lost data, never a new store.
     options.create_if_missing(!format.initialized);
     options.create_missing_column_families(!format.initialized);
@@ -166,6 +176,15 @@ fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, Store
     Ok(db)
 }
 
+/// What a new store starts with.
+fn first_records(db: &DB, store_id: Uuid) -> Result<WriteBatch, StoreError> {
+    let mut batch = WriteBatch::default();
+    batch.put_cf(family(db, META)?, STORE_ID, encode(&store_id)?);
+    // There is nothing to list yet.
+    batch.put_cf(family(db, META)?, DEPENDENTS_LISTED, encode(&true)?);
+    Ok(batch)
+}
+
 impl Store {
     /// Opens or creates the store in `data_dir`.
     ///
@@ -188,11 +207,7 @@ impl Store {
                 return Err(StoreError::Inconsistent("database has no identity"));
             }
             None => {
-                let mut batch = WriteBatch::default();
-                batch.put_cf(family(&db, META)?, STORE_ID, encode(&format.store_id)?);
-                // There is nothing to list yet.
-                batch.put_cf(family(&db, META)?, DEPENDENTS_LISTED, encode(&true)?);
-                db.write_opt(batch, &durable())?;
+                db.write_opt(first_records(&db, format.store_id)?, &durable())?;
                 directory.record_write(&mut log)?;
             }
         }
@@ -203,6 +218,7 @@ impl Store {
             data_dir: data_dir.to_owned(),
             id: format.store_id,
             coordinator: Mutex::new(()),
+            waiting: AtomicUsize::default(),
             queue: Mutex::default(),
             passenger: Mutex::default(),
             unmarked: Mutex::default(),
@@ -247,13 +263,26 @@ impl Store {
     /// Takes the coordinator lock. Hold it from the first conditional read
     /// until the commit returns.
     pub(crate) fn begin(&self) -> Result<MutexGuard<'_, ()>, StoreError> {
+        self.waiting.fetch_add(1, Ordering::Relaxed);
         // The lock guards no data, so a panicked holder leaves nothing torn.
         let guard = self.coordinator.lock().unwrap_or_else(PoisonError::into_inner);
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
         if self.writable.load(Ordering::Acquire) {
             Ok(guard)
         } else {
             Err(StoreError::WritesDisabled)
         }
+    }
+
+    /// Like [`Self::begin`], for work in the background with many writes in a row. The lock
+    /// is not fair: without this, whoever just released it gets it again before a request
+    /// that waits for it has woken up.
+    pub(crate) fn begin_last(&self) -> Result<MutexGuard<'_, ()>, StoreError> {
+        let end = Instant::now() + BACKGROUND_PATIENCE;
+        while self.waiting.load(Ordering::Relaxed) > 0 && Instant::now() < end {
+            sleep(Duration::from_micros(100));
+        }
+        self.begin()
     }
 
     /// Writes one synced batch. After a failure the durable outcome is unknown,

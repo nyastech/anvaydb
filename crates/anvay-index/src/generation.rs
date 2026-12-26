@@ -340,7 +340,7 @@ impl Generation {
             // It fails if the segment is part of another merge, and then the check below
             // tells.
             if let Err(error) = merging.wait() {
-                tracing::warn!(%error, "a part of the text index was not rewritten");
+                tracing::debug!(%error, "a part of the text index was not rewritten");
             }
         }
         // Searches must no longer use the old files either.

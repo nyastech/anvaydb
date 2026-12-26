@@ -15,6 +15,8 @@ const IDLE: Duration = Duration::from_millis(200);
 /// Doubled for every further failure.
 const AFTER_FAILURE: Duration = Duration::from_secs(5);
 const LONGEST: Duration = Duration::from_secs(60);
+/// Between the steps of a purge. It must not hold up a stop for long.
+const LONGEST_PAUSE: Duration = Duration::from_millis(500);
 /// After rewriting files, the disk rests for this many times as long.
 const REST: u32 = 9;
 /// Rewriting a file can take longer. It is then abandoned, as in a crash.
@@ -46,7 +48,11 @@ impl Work {
                 if self.stopping.load(Ordering::Relaxed) {
                     return true;
                 }
-                match self.store.purge_step(tenant, id) {
+                let start = Instant::now();
+                let step = self.store.purge_step(tenant, id);
+                // So that captures wait for the disk at most half of the time.
+                thread::sleep(start.elapsed().min(LONGEST_PAUSE));
+                match step {
                     Ok(true) => {}
                     Ok(false) => break,
                     Err(error) => {
@@ -82,11 +88,15 @@ impl Work {
         let index = self.index.rewrite().map_err(|error| {
             tracing::error!(%error, "erased text could not be removed from the index");
         });
+        let indexed = start.elapsed();
         let done = index.and_then(|index| {
             let failed = |error| tracing::error!(%error, "erased data could not be removed");
             let files = index && self.store.rewrite_files(&ready).map_err(failed)?;
             if files { self.store.complete_erasures(&ready, now).map_err(failed) } else { Ok(()) }
         });
+        let (erasures, index, all) =
+            (ready.len(), indexed.as_millis(), start.elapsed().as_millis());
+        tracing::info!(erasures, index_ms = index, all_ms = all, "rewrote files with erased data");
         self.next_rewrite = Instant::now() + start.elapsed() * REST;
         done.is_ok()
     }

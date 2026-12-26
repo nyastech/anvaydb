@@ -121,7 +121,7 @@ impl Store {
             }
             listed => {
                 listed?;
-                let _guard = self.begin()?;
+                let _guard = self.begin_last()?;
                 let mut batch = WriteBatch::default();
                 self.put(&mut batch, META, DEPENDENTS_LISTED, &true)?;
                 self.commit(batch)
@@ -150,11 +150,11 @@ impl Store {
                 self.put(&mut batch, KNOWLEDGE, &key.into_bytes(), &true)?;
             }
             if batch.len() >= LISTED_PER_WRITE {
-                let _guard = self.begin()?;
+                let _guard = self.begin_last()?;
                 self.commit(std::mem::take(&mut batch))?;
             }
         }
-        let _guard = self.begin()?;
+        let _guard = self.begin_last()?;
         if batch.is_empty() { Ok(()) } else { self.commit(batch) }
     }
 
@@ -187,7 +187,7 @@ impl Store {
 
     fn purge_claim(&self, space: Space<'_>, claim_id: Uuid) -> Result<(), StoreError> {
         {
-            let _guard = self.begin()?;
+            let _guard = self.begin_last()?;
             self.purge_known(space, claim_id)?;
         }
         // A version that is closed meanwhile was purged above.
@@ -197,7 +197,7 @@ impl Store {
                 after = last;
             }
         }
-        let _guard = self.begin()?;
+        let _guard = self.begin_last()?;
         self.forget_claim(space, claim_id)
     }
 
@@ -241,7 +241,7 @@ impl Store {
     fn purge_closed(
         &self, space: Space<'_>, claim_id: Uuid, kind: Kind, after: &[u8],
     ) -> Result<Option<Vec<u8>>, StoreError> {
-        let _guard = self.begin()?;
+        let _guard = self.begin_last()?;
         let prefix = space.versions(kind, claim_id).into_bytes();
         let mut sources = Sources::new(|event_id| self.is_erased(space.tenant, event_id));
         let mut batch = WriteBatch::default();

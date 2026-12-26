@@ -52,6 +52,35 @@ fn v10a_02_04_a_value_with_only_an_erased_source_is_gone_at_once_and_nothing_rep
 }
 
 #[test]
+fn v10a_02_a_search_for_an_erased_value_does_not_find_what_else_the_claim_has() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = eraser(&store, "t");
+    let source = capture(&store, &caller, "one");
+    send(&store, &caller, &guess(json!("left")), 5);
+    send(&store, &caller, &from(source, record(json!("erased"), ALWAYS)), 10);
+    let claim_id = claims(&store, &caller, 60, None).remove(0).claim_id;
+    let recalled = |store: &Store| {
+        let found = [(claim_id, store.newest_change(caller.tenant()).unwrap())];
+        let mut seen = 0;
+        let count = |_| {
+            seen += 1;
+            true
+        };
+        store.recall_facts(&caller, &scope(SCOPE), found, || at(60), count).unwrap();
+        seen
+    };
+    assert_eq!(recalled(&store), 1);
+    erase(&store, &caller, &[source]);
+    // The index may have found it by the erased value, until it has followed the purge.
+    assert_eq!(recalled(&store), 0);
+    let left = claims(&store, &caller, 60, None).remove(0).versions;
+    assert_eq!((left.len(), &left[0].value), (1, &json!("left")));
+    purge(&store);
+    assert_eq!(recalled(&store), 1);
+}
+
+#[test]
 fn v10a_03_05_what_has_another_source_stays_and_guesses_change_no_revision() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
@@ -122,6 +151,16 @@ fn v10a_07_a_late_retry_brings_nothing_back() {
         purge(&store);
     }
     assert_eq!(store.record_counts(caller.tenant()).unwrap().events, 1);
+    drop(store);
+    // The content could be guessed from its hash.
+    let database = database(dir.path());
+    let without_hash = |family| {
+        let family = database.cf_handle(family).unwrap();
+        let entries = database.iterator_cf(family, rocksdb::IteratorMode::Start);
+        let values = entries.map(|entry| String::from_utf8_lossy(&entry.unwrap().1).into_owned());
+        values.filter(|value| value.contains(r#""fingerprint":null"#)).count()
+    };
+    assert_eq!((without_hash("events"), without_hash("knowledge")), (1, 1));
 }
 
 #[test]

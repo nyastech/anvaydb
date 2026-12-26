@@ -76,7 +76,7 @@ impl Store {
     fn purge_records(
         &self, tenant: Uuid, id: Uuid, mut erasure: Erasure, hidden: &[Hidden], purged_to: u64,
     ) -> Result<bool, StoreError> {
-        let _guard = self.begin()?;
+        let _guard = self.begin_last()?;
         let sets = self.any_vector_sets()?;
         let mut batch = WriteBatch::default();
         let mut queue = Vec::new();

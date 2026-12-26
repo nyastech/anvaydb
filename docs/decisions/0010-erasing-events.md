@@ -55,7 +55,9 @@ names the erasures that already cover its events.
 - Only the key ranges that the erasure touched are compacted, and only the segments of
   the text index with deleted entries. That still can take minutes in a large store, so
   erasures that wait are handled together, and after each round the server rests for
-  nine times as long as it took.
+  nine times as long as it took. Ranges with keys in the same file are compacted as one.
+- A purge has many small writes in a row. Each lets waiting requests go first, and after
+  each step the purge rests as long as the step took.
 - RocksDB's manifest has the first and last key of each file, also of deleted ones, and
   the name of a fact is part of its key. So every flush or compaction starts a new
   manifest, and an erasure is complete only when those from before are gone.

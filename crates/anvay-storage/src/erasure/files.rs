@@ -99,7 +99,7 @@ impl Store {
         if !wait_until(|| Ok(wal::oldest(&database)? >= log))? {
             return Ok(false);
         }
-        for range in self.touched(erasures)? {
+        for range in self.together(self.touched(erasures)?)? {
             if !self.compact(&range)? {
                 return Ok(false);
             }
@@ -178,13 +178,45 @@ impl Store {
         Ok(ranges)
     }
 
+    /// Joins ranges with keys in one file, or that file would be rewritten for each. In a
+    /// small store, one file has many scopes.
+    fn together(&self, mut ranges: Vec<Range>) -> Result<Vec<Range>, StoreError> {
+        let files = self.db.live_files()?;
+        // Files above the lowest level can span many below, which need no rewriting.
+        let lowest = |family: &str| {
+            let of_family = files.iter().filter(|file| file.column_family_name == family);
+            of_family.map(|file| file.level).max()
+        };
+        ranges.sort_unstable_by(|a, b| (a.family, &a.from).cmp(&(b.family, &b.from)));
+        let mut joined: Vec<Range> = Vec::new();
+        for range in ranges {
+            let level = lowest(range.family);
+            let Some(last) = joined.last_mut().filter(|last| last.family == range.family) else {
+                joined.push(range);
+                continue;
+            };
+            let shared = files.iter().any(|file| {
+                file.column_family_name == range.family
+                    && Some(file.level) == level
+                    && file.start_key.as_ref().is_some_and(|start| *start <= last.to)
+                    && file.end_key.as_ref().is_some_and(|end| *end >= range.from)
+            });
+            if shared || range.from <= last.to {
+                last.to = range.to.max(std::mem::take(&mut last.to));
+            } else {
+                joined.push(range);
+            }
+        }
+        Ok(joined)
+    }
+
     /// Returns `false` if a file of the range may not have been rewritten. `RocksDB` does
     /// not say when a compaction fails, but counts it.
     fn compact(&self, range: &Range) -> Result<bool, StoreError> {
         let Range { family, from, to } = range;
         // Compacting can start a new log at any moment. This waits for the present write, so
         // that no single write can see two new logs, which its check could not follow.
-        drop(self.begin()?);
+        drop(self.begin_last()?);
         let errors = || self.db.property_int_value(BACKGROUND_ERRORS);
         let (before, files) = (errors()?, self.db.live_files()?);
         let newest = files.iter().map(|file| number(&file.name)).max().unwrap_or(0);

@@ -144,6 +144,10 @@ fn erased_bytes_leave_every_file_of_the_database() {
     send(&store, &caller, &fact, 20);
     let secrets = ["q8Zr2Hf4", "v5Kd9Wq3", "n3Xs6Lc1", "m2Pb4Tj8", "r7Gy5Nd2"];
     let vector = [0.6_f32.to_le_bytes(), 0.8_f32.to_le_bytes()].concat();
+    // Reopening writes all of it to files that only a rewriting can replace.
+    drop(store);
+    let store = Store::open(dir.path(), options()).unwrap();
+    let set = store.vector_set(&space).unwrap();
     let left = |private: &[u8]| files_with(dir.path(), private);
     let private = || secrets.iter().map(|secret| secret.as_bytes()).chain([vector.as_slice()]);
     for private in private() {
