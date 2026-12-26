@@ -5,6 +5,7 @@
 mod model;
 mod support;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -45,6 +46,10 @@ fn grant(principal: &str, action: Action, revoked: bool) -> Grant {
 /// A server with a model, for an agent, a peer that may do the same, a reader that may not
 /// capture, and a stranger in another tenant.
 async fn start(dir: tempfile::TempDir) -> Setup {
+    start_with(dir, Limits::default()).await
+}
+
+async fn start_with(dir: tempfile::TempDir, limits: Limits) -> Setup {
     let store = Arc::new(Store::open(dir.path(), Options::default()).unwrap());
     let all = [Action::Capture, Action::Lookup, Action::Recall, Action::Erase];
     let tenant = Uuid::now_v7();
@@ -65,7 +70,7 @@ async fn start(dir: tempfile::TempDir) -> Setup {
     let config = Config {
         processor: Fingerprinter,
         jobs: anvay_worker::Options::default(),
-        limits: Limits::default(),
+        limits,
         models: Models { embeddings: None, suggester: Some(Arc::new(model.suggester())) },
     };
     let running = Running::start(Arc::clone(&store), config, listener, None);
@@ -309,6 +314,31 @@ async fn v08b_09_calls_that_hang_take_places_only_from_other_suggestions() {
     for call in waiting {
         assert_eq!(call.await.unwrap().status(), 200);
     }
+    setup.running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v08b_09_replies_count_as_others_do_and_the_largest_fits() {
+    // Room for one reply that is not finished.
+    let limits = Limits { caller_reply_bytes: 200 * 1024, ..Limits::default() };
+    let setup = start_with(tempfile::tempdir().unwrap(), limits).await;
+    let id = setup.add(&"\u{1}".repeat(2_000)).await;
+    let name = |n: usize| format!("{n}{}", "\"".repeat(255));
+    let largest = |n: usize| {
+        let campaign: BTreeMap<_, _> = (0..8).map(|m| (name(m), name(m))).collect();
+        json!({ "subject": name(n), "decision": "approve", "campaign": campaign,
+            "quote": "\u{1}".repeat(1_024) })
+    };
+    let largest: Vec<_> = (0..8).map(largest).collect();
+    setup.model.set(Behaviour::Wait(list(&largest)));
+    let first = setup.spawn(TOKEN, &id);
+    setup.model.wait_for(1).await;
+    assert_error(suggest(&setup.base, TOKEN, &id).await, 503, "SERVER_BUSY").await;
+    assert_eq!(setup.model.calls(), 1);
+    setup.model.release.notify_one();
+    let found = answer(first.await.unwrap()).await;
+    assert_eq!(found["suggestions"].as_array().unwrap().len(), 8);
+    assert!(found.to_string().len() > 100_000);
     setup.running.stop().await;
 }
 

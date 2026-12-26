@@ -6,9 +6,10 @@ use anvay_core::{Decision, Modality};
 use anvay_embedding::{Suggestion, Suggestions};
 use anvay_storage::{Identity, Store, StoreError};
 use anvay_worker::now;
-use axum::Json;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, Request, State};
+use axum::http::header::CONTENT_TYPE;
+use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -23,6 +24,10 @@ use crate::replies::Replies;
 /// Calls to the model at once, and those of one caller. They can take long and cost money.
 const MAX_CALLS: usize = 8;
 const MAX_CALLS_OF_CALLER: usize = 2;
+/// The most that a reply needs besides the name of the model: 8 times a subject and 8 names
+/// with their values of 256 bytes, which may double when written as JSON, and a quote of
+/// 1,024, which may take six times as much.
+const MAX_REPLY: usize = 128 * 1024;
 
 /// Places for calls to the model, shared fairly as the memory for replies is. Each call
 /// takes one.
@@ -91,19 +96,25 @@ fn body(suggestion: &Suggestion) -> SuggestionBody<'_> {
 pub async fn suggest(
     State(state): State<AppState>, Caller(identity): Caller,
     path: Result<Path<String>, PathRejection>, request: Request,
-) -> Result<Json<serde_json::Value>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     let suggester = state.suggester.as_ref().ok_or_else(ApiError::suggestions_off)?;
     let id = event_id(path)?;
     skip_body(request).await?;
-    // Before the event is read, so that waiting requests hold no text.
-    let _place = state.suggestions.reserve(&identity, 1).await?;
+    let most = MAX_REPLY + 6 * suggester.model().len();
+    // Before the event is read, so that waiting requests hold no text, and before the model
+    // is paid. At once, since the two waits and the model must end before the request does.
+    let (_place, reserved) = tokio::try_join!(
+        state.suggestions.reserve(&identity, 1),
+        state.replies.reserve(&identity, most)
+    )?;
     let caller = identity.clone();
     let sent = state.storage(move |store| text(store, &caller, id)).await??;
     let answer = suggester.suggest(&sent).await.map_err(|error| {
         tracing::warn!(%error, "no reviews could be suggested");
         ApiError::model_failed()
     });
-    // First, since this says more than that the model failed too. It may have been erased, or access revoked, while the model had it.
+    // It may have been erased, or access revoked, while the model had it. That comes first,
+    // since it says more than that the model failed too.
     if state.storage(move |store| text(store, &identity, id)).await?? != sent {
         return Err(ApiError::not_found());
     }
@@ -115,5 +126,6 @@ pub async fn suggest(
         left_out: proposals.left_out,
         truncated,
     };
-    serde_json::to_value(body).map(Json).map_err(|_| ApiError::unavailable())
+    let body = serde_json::to_vec(&body).map_err(|_| ApiError::unavailable())?;
+    Ok(([(CONTENT_TYPE, "application/json")], reserved.hold(body)))
 }
