@@ -1,0 +1,69 @@
+# 0010: Erasing events
+
+Status: accepted for phase 6.
+
+## Three steps
+1. **Hidden.** One synced batch removes the locations of the events, adds them to
+   the ledger and tells the index. The request is then acknowledged. Every read
+   starts from a location, so nothing sent afterwards finds the events. Only their
+   IDs are read and written, so 10,000 fit into one request.
+2. **Purged.** In the background, their contents, jobs, vectors, retry
+   fingerprints and all that rests on them are deleted or rewritten.
+3. **Complete.** Deleted data stays in the files of RocksDB and of the text index
+   until these are rewritten. The files that can hold it are rewritten at once, and
+   the old logs are removed. Only then is the erasure reported as complete.
+
+If a later step fails, for example because a record is damaged, the erasure stays
+incomplete and is tried again. What it hides stays hidden.
+
+## What rests on an event
+- A version of a fact that names sources is kept while one of them is left. It then
+  no longer names the erased ones. If none is left, it is erased, including its past
+  versions. A fact that never named a source is not affected.
+- **An erased correction does not bring back the value it replaced.** Someone found
+  that value to be wrong, and an erasure is no reason to believe it again. The claim
+  has no value for that time until one is recorded. Questions about what was known
+  before the correction are still answered.
+- If the sources of a correction are erased, its reason is removed from what it
+  closed.
+- A claim without any version left loses its names. The number of its last revision
+  stays under its ID, so that an old correction cannot match a later claim.
+- Until a scope is purged, every read checks the sources of its facts against the
+  ledger. Afterwards there is nothing left to check, so it costs nothing.
+- Facts are found through a list of what rests on each event. Stores made before get
+  it when they are opened.
+
+## Retries
+A key whose event or fact was erased stays known, or a late retry would bring the
+content back. It gets a 409, `ERASED`. Only the hash of the content is removed. Keys
+are kept, so they should not contain personal data.
+
+## The ledger
+It has an entry for each erased event and each erasure: IDs, scope, actor, times and
+numbers of changes, and never any content. Each erasure takes a number of the control
+sequence, as changes of access do. Phase 7 uses both to apply erasures again after a
+restore. The ledger is in its own column family, `erasures`. Opening a store with
+this version adds it, and older servers can no longer open the store. They would
+ignore the ledger.
+
+## Access
+`Erase` is a new action for exactly one scope. IDs that are unknown or belong to
+another scope are listed as not found, alike. Repeating a request changes nothing and
+names the erasures that already cover its events.
+
+## Rewriting files
+- Only the key ranges that the erasure touched are compacted, and only the segments of
+  the text index with deleted entries. That still can take minutes in a large store, so
+  erasures that wait are handled together, and after each round the server rests for
+  nine times as long as it took.
+- Compaction can move RocksDB to a new log between two writes. The check that the live
+  log still exists therefore keeps that file open, and accepts that it is gone only if
+  RocksDB has started a newer one.
+
+## Limits
+- What was sent to an embedding provider before the erasure is not recalled from there.
+- A reply that was being sent while the erasure was acknowledged still arrives.
+- File systems and disks can keep old blocks. Use an encrypted disk if that matters.
+- Copies made of the data directory are not reached. Phase 7 covers backups.
+- A fact that names no source cannot be erased yet, only withdrawn, and its history
+  stays.
