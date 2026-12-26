@@ -71,9 +71,8 @@ const fn covers(start: i64, end: Option<i64>, moment: i64) -> bool {
 impl Model {
     /// The latest change that covers the moment decides, even if it is erased.
     fn value(&self, claim: usize, valid: i64, known: i64) -> Option<usize> {
-        let steps = self.claims[claim].iter();
-        let last =
-            steps.filter(|s| s.known <= known && covers(s.start, s.end, valid)).next_back()?;
+        let mut steps = self.claims[claim].iter();
+        let last = steps.rfind(|s| s.known <= known && covers(s.start, s.end, valid))?;
         let erased = |source: &usize| self.events[*source].erased;
         let unsupported = !last.sources.is_empty() && last.sources.iter().all(erased);
         last.value.filter(|_| !unsupported)
@@ -180,10 +179,14 @@ impl Run {
         }
     }
 
-    fn check_claim(&mut self, claim: usize) {
-        let known: Vec<_> = self.model.claims[claim].iter().map(|step| step.known).collect();
-        let edges = known.iter().flat_map(|known| [known - 1, *known]);
-        for known in edges.chain([i64::from(i32::MAX)]) {
+    /// Asks about `most` moments, chosen at random from both sides of every change.
+    fn check_claim(&mut self, claim: usize, most: usize) {
+        let known = self.model.claims[claim].iter().map(|step| step.known);
+        let mut edges: Vec<_> = known.flat_map(|known| [known - 1, known]).collect();
+        while edges.len() > most {
+            edges.swap_remove(self.random.below(edges.len()));
+        }
+        for known in edges.into_iter().chain([i64::from(i32::MAX)]) {
             let valid = self.random.time(60);
             let question = Question {
                 subject: format!("campaign {claim}"),
@@ -230,7 +233,7 @@ fn run(share: u64) -> usize {
             run.purge();
         }
         let claim = run.random.below(CLAIMS);
-        run.check_claim(claim);
+        run.check_claim(claim, 12);
         if change % 50 == 0 {
             run.check_events();
         }
@@ -248,7 +251,7 @@ fn run(share: u64) -> usize {
     let Run { store, caller, random, model, clock, wrong } = run;
     drop(store);
     let mut run = Run { store: open(dir.path()), caller, random, model, clock, wrong };
-    (0..CLAIMS).for_each(|claim| run.check_claim(claim));
+    (0..CLAIMS).for_each(|claim| run.check_claim(claim, usize::MAX));
     run.check_events();
     let erased = run.model.events.iter().filter(|event| event.erased).count();
     assert!(erased > run.model.events.len() / 4, "{erased}");

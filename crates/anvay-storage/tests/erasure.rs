@@ -1,75 +1,19 @@
 //! Erasing events, and what becomes of all that rests on them.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+// Each test tells one story from start to end.
+#![allow(clippy::too_many_lines)]
 
 mod support;
 
-use std::path::Path;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
 use anvay_core::{Action, CaptureRequest, Fingerprint, JobPolicy, Span};
-use anvay_storage::{
-    Embedded, Erased, ErasureState, FactRequest, Finished, Identity, Options, Outcome, Store,
-    StoreError, UnitVector, VectorSpace, VectorUpdate,
-};
+use anvay_storage::{ErasureState, FactRequest, Finished, Outcome, Store, StoreError};
 use serde_json::json;
+use support::erasures::{capture, erase, eraser, from, purge};
 use support::facts::{
-    ALWAYS, OTHER, at, claims, correct, decider, guess, record, scope, send, span, values,
+    ALWAYS, OTHER, at, claims, correct, guess, record, scope, send, span, values,
 };
 use support::{NOW, SCOPE, database, grant, login, open, request, tenant_with_access};
 use uuid::Uuid;
-
-fn eraser(store: &Store, token: &str) -> Identity {
-    let caller = decider(store, token);
-    for action in [Action::Erase, Action::Operate] {
-        store.put_grant(caller.tenant(), &grant("agent:one", SCOPE, action)).unwrap();
-    }
-    caller
-}
-
-fn capture(store: &Store, caller: &Identity, key: &str) -> Uuid {
-    let request = CaptureRequest { idempotency_key: Some(key.into()), ..request(key) };
-    store.capture(caller, &request, || NOW).unwrap().event_id
-}
-
-fn erase(store: &Store, caller: &Identity, ids: &[Uuid]) -> Erased {
-    store.erase_events(caller, &scope(SCOPE), ids, || NOW).unwrap()
-}
-
-struct StopOnDrop<'a>(&'a AtomicBool);
-
-impl Drop for StopOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
-
-/// Everything except rewriting files.
-fn purge(store: &Store) {
-    for unfinished in store.unfinished_erasures().unwrap() {
-        while store.purge_step(unfinished.tenant, unfinished.id).unwrap() {}
-    }
-}
-
-fn from(source: Uuid, fact: FactRequest) -> FactRequest {
-    FactRequest { sources: vec![source], reason: Some("because of it".into()), ..fact }
-}
-
-/// What the data directory's files hold, as they are.
-fn files_with(dir: &Path, wanted: &[u8]) -> Vec<String> {
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
-            found.extend(files_with(&path, wanted));
-        } else if let Ok(bytes) = std::fs::read(&path)
-            && bytes.windows(wanted.len()).any(|part| part == wanted)
-        {
-            found.push(path.display().to_string());
-        }
-    }
-    found
-}
 
 #[test]
 fn v10a_02_04_a_value_with_only_an_erased_source_is_gone_at_once_and_nothing_replaces_it() {
@@ -84,7 +28,7 @@ fn v10a_02_04_a_value_with_only_an_erased_source_is_gone_at_once_and_nothing_rep
     for purged in [false, true] {
         let now = |valid| values(&store, &caller, valid, None);
         assert_eq!((now(40), now(60), now(95)), (vec![json!(5)], vec![], vec![json!(5)]));
-        assert!(values(&store, &caller, 60, Some(20)).is_empty());
+        assert_eq!(values(&store, &caller, 60, Some(20)), [] as [serde_json::Value; 0]);
         // The first value was known until then, but no longer why it ended.
         let before = claims(&store, &caller, 60, Some(15)).remove(0).versions.remove(0);
         assert_eq!((before.value, before.recorded), (json!(5), span(10, 20)));
@@ -124,10 +68,10 @@ fn v10a_03_05_what_has_another_source_stays_and_guesses_change_no_revision() {
         purge(&store);
     }
     erase(&store, &caller, &[second]);
-    assert!(claims(&store, &caller, 60, None).is_empty());
+    assert_eq!(claims(&store, &caller, 60, None), [] as [anvay_storage::ClaimState; 0]);
     purge(&store);
-    assert!(claims(&store, &caller, 60, None).is_empty());
-    assert!(store.claim_ids_after(caller.tenant(), None, 9).unwrap().is_empty());
+    assert_eq!(claims(&store, &caller, 60, None), [] as [anvay_storage::ClaimState; 0]);
+    assert_eq!(store.claim_ids_after(caller.tenant(), None, 9).unwrap(), [] as [uuid::Uuid; 0]);
     // A correction from before cannot match what is recorded later.
     assert_eq!(send(&store, &caller, &record(json!(9), ALWAYS), 30), 3);
 }
@@ -210,175 +154,14 @@ fn v10a_08_no_job_of_an_erased_event_is_left_or_can_finish() {
     assert_eq!((later.finished, later.claimed.len(), later.abandoned), (vec![None], 0, 0));
     let counts = store.record_counts(caller.tenant()).unwrap();
     assert_eq!((counts.events, counts.jobs, counts.receipts), (0, 0, 3));
-    assert!(store.failed_jobs(&caller, &scope(SCOPE), None, 9, || NOW).unwrap().jobs.is_empty());
+    assert_eq!(
+        store.failed_jobs(&caller, &scope(SCOPE), None, 9, || NOW).unwrap().jobs,
+        [] as [(uuid::Uuid, anvay_storage::Job); 0]
+    );
     drop(store);
     let store = open(dir.path());
     let stats = store.queue_stats(NOW).unwrap();
     assert_eq!((stats.ready, stats.leased, stats.failed), (0, 0, 0));
-}
-
-/// The third commit or later that fails in this test, by the number given.
-fn failing_after(commits: usize) -> Options {
-    let count = Arc::new(AtomicUsize::new(0));
-    let fault = move |_| {
-        if count.fetch_add(1, Ordering::Relaxed) >= commits {
-            return Err(StoreError::Inconsistent("the power is gone"));
-        }
-        Ok(())
-    };
-    Options { fault: Some(Box::new(fault)), ..Options::default() }
-}
-
-#[test]
-fn v10a_11_an_acknowledged_erasure_survives_a_crash_at_every_write() {
-    let mut ended = false;
-    for commits in 0..200 {
-        let dir = tempfile::tempdir().unwrap();
-        let store = open(dir.path());
-        let caller = eraser(&store, "t");
-        let sources: Vec<_> =
-            (0..70).map(|n| capture(&store, &caller, &format!("secret-{n}"))).collect();
-        send(&store, &caller, &from(sources[0], record(json!("secret"), ALWAYS)), 10);
-        send(&store, &caller, &from(sources[69], correct(Some(json!("x")), span(5, 9), 1)), 20);
-        drop(store);
-
-        let store = Store::open(dir.path(), failing_after(commits)).unwrap();
-        let acknowledged = store.erase_events(&caller, &scope(SCOPE), &sources, || NOW).is_ok();
-        let work = || -> Result<(), StoreError> {
-            for unfinished in store.unfinished_erasures()? {
-                while store.purge_step(unfinished.tenant, unfinished.id)? {}
-            }
-            let purged = store.unfinished_erasures()?;
-            assert!(store.rewrite_files(&purged)?);
-            store.complete_erasures(&purged, || NOW)
-        };
-        ended = acknowledged && work().is_ok();
-        drop(store);
-
-        let store = open(dir.path());
-        let hidden = |store: &Store| {
-            let gone = |id: &&Uuid| store.event(&caller, **id, || NOW).unwrap().is_none();
-            let facts = [None, Some(15)].map(|known| values(store, &caller, 7, known).len());
-            (sources.iter().filter(gone).count(), facts)
-        };
-        let expected = if acknowledged { (70, [0, 0]) } else { hidden(&store) };
-        assert!([(70, [0, 0]), (0, [1, 1])].contains(&expected), "{commits}: {expected:?}");
-        assert_eq!(hidden(&store), expected, "{commits}");
-        purge(&store);
-        let purged = store.unfinished_erasures().unwrap();
-        if !purged.is_empty() {
-            assert!(store.rewrite_files(&purged).unwrap());
-            store.complete_erasures(&purged, || NOW).unwrap();
-        }
-        assert_eq!(hidden(&store), expected, "{commits}");
-        let counts = store.record_counts(caller.tenant()).unwrap();
-        assert_eq!(counts.events, 70 - expected.0, "{commits}");
-        if ended {
-            break;
-        }
-    }
-    assert!(ended);
-}
-
-#[test]
-fn erased_bytes_leave_every_file_of_the_database() {
-    let dir = tempfile::tempdir().unwrap();
-    let options = || Options { vectors: true, ..Options::default() };
-    let store = Store::open(dir.path(), options()).unwrap();
-    let caller = eraser(&store, "t");
-    let tenant = caller.tenant();
-    let space = VectorSpace { model: "old".into(), version: "1".into(), dimension: 2 };
-    let set = store.vector_set(&space).unwrap();
-    let ids = ["q8Zr2event", "kept-7Hw"].map(|key| capture(&store, &caller, key));
-    let numbers = [(0.6_f32, 0.8_f32), (0.28, 0.96)];
-    let updates = ids.iter().zip(numbers).map(|(event_id, (x, y))| {
-        let sequence = store.event_revision(tenant, *event_id).unwrap().unwrap();
-        let vector = Embedded::Vector(UnitVector::new(vec![x, y]).unwrap());
-        VectorUpdate { event_id: *event_id, embedded: Some((sequence, vector)) }
-    });
-    store.store_vectors(&set, tenant, 2, &updates.collect::<Vec<_>>()).unwrap();
-    let mut fact = from(ids[0], record(json!("v5Kd9value"), ALWAYS));
-    fact.claim.subject = "n3Xs6name".into();
-    send(&store, &caller, &fact, 10);
-    fact.change = correct(Some(json!("m2Pb4later")), span(5, 9), 1).change;
-    send(&store, &caller, &fact, 20);
-    let secrets = ["q8Zr2event", "v5Kd9value", "n3Xs6name", "m2Pb4later", "because of it"];
-    let vector = [0.6_f32.to_le_bytes(), 0.8_f32.to_le_bytes()].concat();
-    let left = || {
-        let texts = secrets.iter().map(|secret| files_with(dir.path(), secret.as_bytes()));
-        texts.chain([files_with(dir.path(), &vector)]).flatten().collect::<Vec<_>>()
-    };
-    assert!(!left().is_empty());
-    erase(&store, &caller, &ids[..1]);
-    purge(&store);
-    let purged = store.unfinished_erasures().unwrap();
-    assert!(!left().is_empty(), "or this test would show nothing");
-    assert!(store.rewrite_files(&purged).unwrap());
-    // The key stays, so that a retry is recognized.
-    let other = |file: &String| {
-        let bytes = std::fs::read(file).unwrap();
-        let key = b"q8Zr2event";
-        let texts = secrets[1..].iter().any(|s| bytes.windows(s.len()).any(|p| p == s.as_bytes()));
-        texts
-            || bytes.windows(8).any(|part| part == vector)
-            || !file.ends_with("sst")
-            || !bytes.windows(key.len()).any(|part| part == key)
-    };
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    // RocksDB removes old files a moment later.
-    while left().iter().any(other) && std::time::Instant::now() < end {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    assert_eq!(left().into_iter().filter(other).collect::<Vec<_>>(), Vec::<String>::new());
-    assert!(!files_with(dir.path(), b"kept-7Hw").is_empty());
-    assert_eq!(store.vector_entries(&set, tenant).unwrap().len(), 1);
-    // The log was replaced, and writes go on.
-    capture(&store, &caller, "after");
-    drop(store);
-    let store = Store::open(dir.path(), options()).unwrap();
-    assert_eq!(store.record_counts(tenant).unwrap().events, 2);
-}
-
-#[test]
-fn v10a_13_writes_go_on_while_files_are_rewritten() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = open(dir.path());
-    let caller = eraser(&store, "t");
-    let first = capture(&store, &caller, "first");
-    let written = AtomicUsize::new(0);
-    let done = AtomicBool::new(false);
-    std::thread::scope(|threads| {
-        // Also ends the other thread if a check fails.
-        let _done = StopOnDrop(&done);
-        threads.spawn(|| {
-            for n in 0.. {
-                capture(&store, &caller, &format!("w{n}"));
-                let mut fact = guess(json!(n));
-                fact.claim.subject = format!("s{}", n % 7);
-                send(&store, &caller, &fact, n);
-                written.store(usize::try_from(n).unwrap() + 1, Ordering::Relaxed);
-                if done.load(Ordering::Relaxed) {
-                    break;
-                }
-            }
-        });
-        let mut next = first;
-        for round in 0..15 {
-            let fact = FactRequest { sources: vec![next], ..guess(json!("gone")) };
-            send(&store, &caller, &fact, 1);
-            erase(&store, &caller, &[next]);
-            purge(&store);
-            let purged = store.unfinished_erasures().unwrap();
-            assert!(store.rewrite_files(&purged).unwrap());
-            store.complete_erasures(&purged, || NOW).unwrap();
-            next = capture(&store, &caller, &format!("next {round}"));
-        }
-    });
-    let written = written.into_inner();
-    assert!(written > 30, "{written}");
-    drop(store);
-    let store = open(dir.path());
-    assert_eq!(store.record_counts(caller.tenant()).unwrap().events, written + 1);
 }
 
 #[test]
@@ -431,7 +214,11 @@ fn v10a_14_15_16_17_only_known_events_of_the_scope_are_erased_and_the_ledger_has
     let mut entries = 0;
     for entry in database.iterator_cf(ledger, rocksdb::IteratorMode::Start) {
         let (key, value) = entry.unwrap();
-        assert!(![key, value].iter().any(|part| part.windows(6).any(|part| part == b"secret")));
+        assert!(
+            !<[_; 2]>::from((key, value))
+                .iter()
+                .any(|part| part.windows(6).any(|part| part == b"secret"))
+        );
         entries += 1;
     }
     assert_eq!(entries, 2);
@@ -460,10 +247,10 @@ fn v10a_18_facts_of_an_earlier_version_are_found_by_their_sources() {
     erase(&store, &caller, &[first]);
     purge(&store);
     assert_eq!(values(&store, &caller, 60, None), [json!(8)]);
-    assert!(values(&store, &caller, 60, Some(15)).is_empty());
+    assert_eq!(values(&store, &caller, 60, Some(15)), [] as [serde_json::Value; 0]);
     erase(&store, &caller, &[second]);
     purge(&store);
-    assert!(store.claim_ids_after(caller.tenant(), None, 9).unwrap().is_empty());
+    assert_eq!(store.claim_ids_after(caller.tenant(), None, 9).unwrap(), [] as [uuid::Uuid; 0]);
 }
 
 #[test]
@@ -503,10 +290,10 @@ fn v10a_19_a_damaged_fact_holds_up_only_its_own_erasure() {
     database.put_cf(database.cf_handle("knowledge").unwrap(), &key, value).unwrap();
     drop(database);
     let store = open(dir.path());
-    assert!(values(&store, &caller, 60, None).is_empty());
+    assert_eq!(values(&store, &caller, 60, None), [] as [serde_json::Value; 0]);
     purge(&store);
     assert!(matches!(state(&store), ErasureState::Purged { .. }));
-    assert!(store.claim_ids_after(caller.tenant(), None, 9).unwrap().is_empty());
+    assert_eq!(store.claim_ids_after(caller.tenant(), None, 9).unwrap(), [] as [uuid::Uuid; 0]);
 }
 
 #[test]

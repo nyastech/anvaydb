@@ -1,7 +1,7 @@
 //! What becomes of facts when events that they rest on are erased. See
 //! `docs/decisions/0010-erasing-events.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 
 use anvay_core::{Basis, ScopePath, Version};
@@ -166,40 +166,43 @@ impl Store {
         Ok(())
     }
 
-    /// Purges every claim that names this erased event. Returns whether there were any.
+    /// Purges every claim that names one of these erased events. Returns whether there
+    /// were any. The claims stay on the lists of the events until
+    /// [`Self::forget_dependents`], so that a repetition gives the same answer.
     pub(crate) fn purge_claims_of(
-        &self, tenant: Uuid, scope: &ScopePath, event_id: Uuid,
+        &self, tenant: Uuid, scope: &ScopePath, event_ids: impl Iterator<Item = Uuid>,
     ) -> Result<bool, StoreError> {
-        let prefix = dependents(tenant, event_id).into_bytes();
-        let claims = self.scan::<bool>(KNOWLEDGE, &prefix)?;
-        for (key, _) in &claims {
-            let claim_id = key.last_chunk().ok_or(StoreError::Corrupt)?;
-            self.purge_claim(Space { tenant, scope }, Uuid::from_bytes(*claim_id))?;
+        let mut claims = BTreeSet::new();
+        for event_id in event_ids {
+            let prefix = dependents(tenant, event_id).into_bytes();
+            for (key, _) in self.scan::<bool>(KNOWLEDGE, &prefix)? {
+                claims.insert(Uuid::from_bytes(*key.last_chunk().ok_or(StoreError::Corrupt)?));
+            }
+        }
+        for claim_id in &claims {
+            self.purge_claim(Space { tenant, scope }, *claim_id)?;
         }
         Ok(!claims.is_empty())
     }
 
     fn purge_claim(&self, space: Space<'_>, claim_id: Uuid) -> Result<(), StoreError> {
-        let mut erased = {
+        {
             let _guard = self.begin()?;
-            self.purge_known(space, claim_id)?
-        };
+            self.purge_known(space, claim_id)?;
+        }
         // A version that is closed meanwhile was purged above.
         for kind in [Kind::ClosedByStart, Kind::ClosedByEnd] {
             let mut after = space.versions(kind, claim_id).into_bytes();
-            while let Some(last) = self.purge_closed(space, claim_id, kind, &after, &mut erased)? {
+            while let Some(last) = self.purge_closed(space, claim_id, kind, &after)? {
                 after = last;
             }
         }
         let _guard = self.begin()?;
-        self.forget_claim(space, claim_id, &erased)
+        self.forget_claim(space, claim_id)
     }
 
-    /// Purges the versions known now, and returns the erased events that they named. The
-    /// caller must hold the coordinator lock.
-    pub(super) fn purge_known(
-        &self, space: Space<'_>, claim_id: Uuid,
-    ) -> Result<Vec<Uuid>, StoreError> {
+    /// Purges the versions known now. The caller must hold the coordinator lock.
+    pub(super) fn purge_known(&self, space: Space<'_>, claim_id: Uuid) -> Result<(), StoreError> {
         let mut sources = Sources::new(|event_id| self.is_erased(space.tenant, event_id));
         let mut batch = WriteBatch::default();
         let (mut verified, mut unverified) = (false, false);
@@ -230,16 +233,13 @@ impl Store {
             }
             self.put_head(&mut batch, space, claim_id, &head)?;
         }
-        if !batch.is_empty() {
-            self.commit(batch)?;
-        }
-        Ok(sources.known.into_iter().filter_map(|(id, erased)| erased.then_some(id)).collect())
+        if batch.is_empty() { Ok(()) } else { self.commit(batch) }
     }
 
     /// Purges some of the closed versions after a key. Returns the last one, unless
     /// that was the end.
     fn purge_closed(
-        &self, space: Space<'_>, claim_id: Uuid, kind: Kind, after: &[u8], erased: &mut Vec<Uuid>,
+        &self, space: Space<'_>, claim_id: Uuid, kind: Kind, after: &[u8],
     ) -> Result<Option<Vec<u8>>, StoreError> {
         let _guard = self.begin()?;
         let prefix = space.versions(kind, claim_id).into_bytes();
@@ -267,22 +267,15 @@ impl Store {
         if !batch.is_empty() {
             self.commit(batch)?;
         }
-        erased.extend(sources.known.into_iter().filter_map(|(id, gone)| gone.then_some(id)));
         // Starting again at the last one makes no difference, unless it is the only one.
         Ok(last.filter(|last| last != after))
     }
 
-    /// Takes the claim off the lists of these events, and drops its names if it has no
-    /// version left. The caller must hold the coordinator lock.
-    fn forget_claim(
-        &self, space: Space<'_>, claim_id: Uuid, erased: &[Uuid],
-    ) -> Result<(), StoreError> {
+    /// Drops the names of the claim if it has no version left. The caller must hold the
+    /// coordinator lock.
+    fn forget_claim(&self, space: Space<'_>, claim_id: Uuid) -> Result<(), StoreError> {
         let Space { tenant, .. } = space;
         let mut batch = WriteBatch::default();
-        for event_id in erased {
-            let key = dependents(tenant, *event_id).fixed(claim_id.as_bytes());
-            self.delete(&mut batch, KNOWLEDGE, &key.into_bytes())?;
-        }
         let mut empty = true;
         for kind in [Kind::Known, Kind::ClosedByStart, Kind::ClosedByEnd] {
             let prefix = space.versions(kind, claim_id).into_bytes();

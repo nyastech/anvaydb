@@ -54,9 +54,8 @@ impl Store {
             };
             hidden.push(self.hidden(tenant, &erasure.scope, event_id)?);
         }
-        for Hidden { event_id, .. } in &hidden {
-            erasure.had_facts |= self.purge_claims_of(tenant, &erasure.scope, *event_id)?;
-        }
+        let ids = hidden.iter().map(|hidden| hidden.event_id);
+        erasure.had_facts |= self.purge_claims_of(tenant, &erasure.scope, ids)?;
         let last = purged_to + hidden.len() as u64;
         self.purge_records(tenant, id, erasure, &hidden, last)
     }
