@@ -1,0 +1,31 @@
+# V08a acceptance
+
+- All cases pass.
+- After 5,000 seeded reviews, copies, changes of mind, promotions and erasures, every
+  answer equals that of an independent in-memory model that shares no code with the server.
+- With 100,000 events in 100 scopes, 20,000 of them reviews, while 5 reviews per second are
+  captured and 20 recalls per second ask for events, facts, beliefs and episodes:
+  - The median of run-level p95 of a recall is at most 100 ms, and of a capture 20 ms.
+  - A captured review counts after at most 10 seconds.
+  - No request fails.
+- **Does it help?** On a frozen split, lessons come from earlier campaigns and 2,000 questions
+  from later ones. A fixed rule, the same for both, decides from what a recall returned
+  whether to propose a subject. Recalls of events only are compared with recalls of beliefs, with
+  the same number of bytes:
+  - Repeated rejection rate: the share of proposed subjects that the reviewers had rejected
+    for such a campaign. The upper end of the 95% interval of the change is at most 0.
+  - Wrongly avoided subjects, such as directories in a search for suppliers: the upper end
+    is at most one percentage point.
+  - The split and the rule are committed before the code of recall, and are not changed to fit
+    the result. They are synthetic, so they do not show how much real campaigns gain.
+- Unsupported claims are 0: every belief that is returned has the votes that it shows, from
+  events that the caller can look up.
+- Unsupported policies are 0: none is made without a majority of votes, and none is left
+  whose reviews are all erased.
+- No model is called, so the inference cost is 0.
+- These limits were chosen before the code was written. The source plan sets the budgets of
+  100 ms and 20 ms.
+- Report throughput, p95 and peak memory of capture and recall against phase 6a, naming any
+  change beyond the plan's regression limits. The merge gate does not check them.
+- Measured on an isolated runner, or on the reserved development machine under decisions
+  0004 and 0006. Otherwise this step is BLOCKED.

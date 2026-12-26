@@ -1,0 +1,69 @@
+seed = 20261228
+runs = 5
+events = 100000
+# Of these events, reviews. The others are observations.
+reviews = 20000
+# Of the reviews, copies passed on by other agents.
+copied_percent = 50
+scopes = 100
+beliefs_per_scope = 20
+reviews_per_second = 5
+recalls_per_second = 20
+clients = 16
+# The frozen campaign split: lessons come from the first campaigns only, and are asked
+# for in later ones. Both kinds of recall get the same number of bytes.
+split_queries = 2000
+context_bytes = 4096
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "model_changes"
+min = 5000
+
+[[gate]]
+metric = "model_mismatches"
+max = 0
+
+[[gate]]
+metric = "belief_runs"
+min = 5
+
+[[gate]]
+metric = "belief_recall_p95_ms"
+max = 100
+
+[[gate]]
+metric = "capture_p95_ms"
+max = 20
+
+[[gate]]
+metric = "counted_max_s"
+max = 10
+
+[[gate]]
+metric = "belief_errors"
+max = 0
+
+[[gate]]
+metric = "split_queries"
+min = 2000
+
+[[gate]]
+metric = "repeated_rejection_change_upper"
+max = 0
+
+[[gate]]
+metric = "wrongly_avoided_change_upper"
+max = 0.01
+
+[[gate]]
+metric = "unsupported_claims"
+max = 0
+
+[[gate]]
+metric = "unsupported_policies"
+max = 0
+
+[[gate]]
+metric = "model_calls"
+max = 0
