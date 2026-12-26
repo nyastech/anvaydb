@@ -1,0 +1,28 @@
+# V10b: erasures and access after a restore
+
+A checkpoint is made. Then Asha's review is erased, and the access of an agent is
+withdrawn. Then the disk is lost.
+
+| Case | Action | Required outcome |
+|---|---|---|
+| V10b-00 | Make 200 seeded histories of captures, facts, erasures, grants, credentials and checkpoints, and restore each from a checkpoint | Every answer equals that of an independent model; no erased event and no withdrawn access returns |
+| V10b-01 | Restore a checkpoint from before the erasure, and look for the event by ID, search, facts, beliefs and episodes | It is nowhere, before and after the purge, and in no file afterwards |
+| V10b-02 | Use the withdrawn grant and the withdrawn credential on the restored store | Refused; what was granted since works |
+| V10b-03 | Restore with a ledger that is correct but older than the mark | Isolated; no server opens it |
+| V10b-04 | Restore while the mark cannot be reached, or is missing | Isolated; run again once it is there, it continues and ends |
+| V10b-05 | Remove, change, swap or add an entry of the ledger; restore with the ledger of another store | Isolated |
+| V10b-06 | Give a ledger that is ahead of its mark | Isolated; the server that wrote it advances the mark |
+| V10b-07 | Restore a checkpoint that already has every change | Ends at once; nothing is applied twice |
+| V10b-08 | Stop the server at each write of a change, of the ledger and of the mark | At the next start all is published once; no change is lost or skipped |
+| V10b-09 | Make the ledger, then the mark, unreachable, and erase and revoke | Both take effect at once and are pending; the erasure is not complete; both are stored once the place is back |
+| V10b-10 | Send a late retry of an old mark | Refused; the newer one stays |
+| V10b-11 | Start the old server again after a restore; start a server on an old copy of its disk | It stops and serves nothing more |
+| V10b-12 | Change a byte of a copied file, remove one, or cut one short | No restore; the folder stays isolated |
+| V10b-13 | Stop a backup at each step | No manifest, so it is not offered; the next one succeeds and clears the rest |
+| V10b-14 | Restore into a folder that is not empty | Refused; nothing in it changes |
+| V10b-15 | Stop a restore at each write | Isolated; run again, it ends with the same result |
+| V10b-16 | Open a store of an earlier version, then change access, back up and restore | Its ledger starts there, and the restore has all |
+| V10b-17 | Give places that are the same, inside each other or inside the data directory, or a backup without a ledger | Refused before the store is touched; no key is shown |
+| V10b-18 | Keep the newest 2 of 4 checkpoints | Two are left, and both can be restored |
+| V10b-19 | Capture, recall and erase while a checkpoint is made | All go on; the checkpoint is consistent |
+| V10b-20 | Do all of it with an S3 stand-in | Same results; each place gets only its own credentials |

@@ -1,0 +1,23 @@
+seed = 20261227
+histories = 200
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "histories"
+min = 200
+
+[[gate]]
+metric = "restore_mismatches"
+max = 0
+
+[[gate]]
+metric = "erased_returned"
+max = 0
+
+[[gate]]
+metric = "withdrawn_access_returned"
+max = 0
+
+[[gate]]
+metric = "changes_after_checkpoints"
+min = 200

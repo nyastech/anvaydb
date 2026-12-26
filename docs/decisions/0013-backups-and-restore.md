@@ -1,0 +1,89 @@
+# 0013: Backups, and what a restore must not bring back
+
+Status: accepted for phase 7.
+
+A backup is a copy of the past. Restored as it is, it brings back events that were erased
+and access that was withdrawn since. So these changes are kept apart from the backups, and a
+restored store serves nothing until it has all of them.
+
+## Three places
+| Place | What is in it | Setting |
+|---|---|---|
+| Checkpoints | Copies of the whole database | `--backup-url` |
+| Ledger | Every change of access and every erasure, in order | `--ledger-url` |
+| Mark | How far the ledger goes, and its hash | `--mark-url` |
+
+- Each is a folder (`file:///...`, such as one mounted from another machine) or an S3 bucket
+  (`s3://bucket/prefix`). Each S3 place has credentials of its own, from the environment.
+- They must differ, and none may be inside another or inside the data directory. The server cannot
+  tell whether two of them are on one disk or in one account. **Only the operator can keep them apart,**
+  and that is what the protection rests on.
+- All three are off by default. A ledger needs a mark, and a backup needs both.
+
+## The ledger
+- Each change of access and each erasure has had a number since phase 1. Now it also has an
+  entry with that number in the store, written in the same batch: `control`, a new column
+  family. An older server cannot open the store then.
+- An entry has the hash of the one before, so none can be left out, added or changed without
+  changing the hash of the last one.
+- An entry of access holds the record as it is stored. For a credential, that is the hash of the
+  token, which must be random. An entry of an erasure holds IDs, scope, actor and time, and
+  never contents.
+- A store of an earlier version starts its ledger at its present number. There is no
+  checkpoint from before, since that version could not make one.
+
+## Publishing
+- Order: local commit, ledger, mark, then *stored*. A change takes effect with the
+  local commit and never waits for the other places.
+- Objects of the ledger and marks are only ever created, never replaced: the store
+  refuses to create one that exists. Marks are numbered. The newest one counts, and the next one
+  can be made only by who knows the present one. So a late retry cannot replace a newer mark.
+- After a crash between the ledger and the mark, the next start finds the object, checks that it
+  says the same, and goes on with the mark.
+- An erasure is reported as complete only when its entry is stored too. Changes that are not
+  yet stored are counted in the metrics, with the age of the oldest.
+- **If the volume is lost while changes are pending, they are lost with it.** A restore
+  can neither apply nor notice them. Whoever restores must repeat changes that were never
+  confirmed. Restoring says so.
+
+## Checkpoints
+- Made at an interval, 24 hours by default, or with `anvaydb backup` while the server is
+  stopped. RocksDB links its files into `staging`, so this takes little space and time.
+- Every file is copied, read back and compared by hash. The manifest is written last, and only
+  once the mark covers all changes in the checkpoint. **A checkpoint without a manifest does not
+  exist.**
+- The newest 7 are kept by default, and older ones are deleted. **Until then they still
+  contain what was erased.** An erasure that is complete says nothing about backups. The
+  documents of the API say so.
+- Not encrypted by the server. Use an encrypted bucket or disk.
+- The indexes are not in it. They are built again from the database.
+
+## Restoring
+`anvaydb restore` makes a store in an empty folder. It never changes another store.
+
+1. It writes the file `ISOLATED`. While that is there, no server opens the store.
+2. It copies the newest checkpoint, or the one that is named, and checks each file.
+3. It reads the mark, then the ledger from where the checkpoint ends. The hashes must lead to the
+   mark exactly. If the mark cannot be reached, or the ledger is short, behind, ahead or
+   different, the store stays isolated.
+4. It applies each entry: access as it was last, and erasures as they were made.
+5. It makes the next mark, with a new writer. Then it removes `ISOLATED`.
+
+A ledger that is ahead of its mark is not taken as proof. The server that wrote it can go on from
+there, but a restore cannot tell it from a forged one.
+
+Running it again continues where it stopped.
+
+## Two servers from one store
+After a restore, the old server may still run. The mark names its writer. When a server
+finds a mark of another writer, or one that its own ledger does not lead to, it stops. The same
+happens to a server that was started on an old copy of its disk, since the mark is
+ahead of it. **If the mark cannot be reached at a start, the server starts all the same,** since
+otherwise an outage there would stop it. It checks as soon as it can.
+
+## Limits
+- An erasure hides events that the checkpoint has. For one that was captured after the
+  checkpoint and then erased, the content is not there. If its sender repeats it, it is stored
+  as a new event.
+- All that was captured after the checkpoint is lost. There is no restore to a point in time.
+- Whoever can write to all three places can forge a history.

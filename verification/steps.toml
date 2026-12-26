@@ -86,3 +86,9 @@ id = "V08b"
 parent = "V08"
 phase = 6
 title = "Suggested reviews from free text, behind a flag"
+
+[[step]]
+id = "V10b"
+parent = "V10"
+phase = 7
+title = "Erasures and access after a restore"
