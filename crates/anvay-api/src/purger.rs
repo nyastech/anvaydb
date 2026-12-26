@@ -159,10 +159,15 @@ impl Work {
             return Ok(());
         }
         let start = Instant::now();
-        let index = self.index.rewrite()?;
+        let index = self.index.rewrite();
         let index_ms = start.elapsed().as_millis();
         let erasures = ready.len();
-        if index && let Some(replaced) = self.store.rewrite_files(&ready)? {
+        // Trouble with the text index does not keep the data in other files.
+        let replaced = match index {
+            Ok(false) => None,
+            _ => self.store.rewrite_files(&ready)?,
+        };
+        if index? && let Some(replaced) = replaced {
             self.rewritten = Some((ready, replaced, Instant::now()));
         }
         let all_ms = start.elapsed().as_millis();

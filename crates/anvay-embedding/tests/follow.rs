@@ -277,7 +277,7 @@ async fn v10a_09_a_refused_text_is_not_sent_again_once_its_event_is_gone() {
     // Long enough to be sent again in shorter parts.
     let id = capture(&store, &caller, &"alpha ".repeat(1_000));
     let fake = provider().await;
-    fake.set(Behaviour::RefuseLate(Duration::from_millis(300)));
+    fake.set(Behaviour::RefuseLate(0, Duration::from_millis(300)));
     let embeddings = Arc::new(fake.connect(&store));
     let stepping = Arc::clone(&embeddings);
     let step = tokio::spawn(async move { stepping.step().await });
@@ -289,4 +289,28 @@ async fn v10a_09_a_refused_text_is_not_sent_again_once_its_event_is_gone() {
     let requests = fake.requests.lock().unwrap().clone();
     let with_text = requests.iter().flatten().filter(|text| text.contains("alpha"));
     assert_eq!(with_text.count(), 1, "it was sent again");
+}
+
+#[tokio::test]
+async fn v10a_09_an_erased_event_without_words_costs_no_other_its_vector() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = tenant(&store, "token");
+    let id = capture(&store, &caller, &"alpha ".repeat(1_000));
+    let blank = capture(&store, &caller, "beta");
+    let nothing = anvay_core::Content::Json { data: serde_json::json!([""]) };
+    store.replace_event(caller.tenant(), blank, nothing).unwrap();
+    let fake = provider().await;
+    fake.set(Behaviour::RefuseLate(600, Duration::from_millis(300)));
+    let embeddings = Arc::new(fake.connect(&store));
+    let stepping = Arc::clone(&embeddings);
+    let step = tokio::spawn(async move { stepping.step().await });
+    while fake.requests.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    store.remove_event(caller.tenant(), blank).unwrap();
+    step.await.unwrap().unwrap();
+    catch_up(&embeddings).await;
+    assert_eq!(embeddings.totals().skipped, 0);
+    assert_eq!(find(&store, &embeddings, &caller, "alpha").await, [id]);
 }

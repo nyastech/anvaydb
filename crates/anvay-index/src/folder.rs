@@ -45,7 +45,16 @@ fn read<T: for<'de> Deserialize<'de>>(path: &Path) -> Option<T> {
     serde_json::from_slice(&fs::read(path).ok()?).ok()
 }
 
-fn remove(path: &Path) -> io::Result<()> {
+/// Who made the folder. Nothing if it has no such record, or one that cannot be read.
+fn owner(path: &Path) -> Option<Maker> {
+    read(&path.join(OWNER))
+}
+
+fn is_empty(path: &Path) -> io::Result<bool> {
+    Ok(fs::read_dir(path)?.next().is_none())
+}
+
+fn remove(path: &Path, maker: &Maker) -> io::Result<()> {
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         if entry.file_name() == OWNER {
@@ -58,7 +67,11 @@ fn remove(path: &Path) -> io::Result<()> {
         }
     }
     File::open(path)?.sync_all()?;
-    fs::remove_dir_all(path)
+    fs::remove_file(path.join(OWNER))?;
+    fs::remove_dir(path).inspect_err(|_| {
+        // Something still wrote into it. The next attempt has to know it again.
+        let _ = write_synced(&path.join(OWNER), maker);
+    })
 }
 
 impl Folder {
@@ -106,7 +119,7 @@ impl Folder {
     /// Removes a generation. The owner's name goes last, or what a crash leaves behind
     /// would never be cleaned up.
     pub fn remove(&self, generation: Uuid) -> io::Result<()> {
-        remove(&self.path(generation))
+        remove(&self.path(generation), &self.maker)
     }
 
     /// Makes the removal of files from a generation durable.
@@ -114,23 +127,41 @@ impl Folder {
         File::open(self.path(generation))?.sync_all()
     }
 
-    /// Removes this store's other generations for good. Folders that it did not make, or
-    /// cannot tell, are left alone.
+    /// Removes this store's other generations for good. Folders of another store, or with
+    /// other names, are left alone. It removes as many as it can.
+    ///
+    /// # Errors
+    /// Fails if one is left, or may be: nobody knows whose texts a generation without a
+    /// readable owner has.
     pub fn clean(&self, keep: Option<Uuid>) -> io::Result<()> {
         let keep = keep.map(|generation| self.path(generation));
         let entries = match fs::read_dir(&self.root) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             entries => entries?,
         };
+        let mut cleaned = Ok(());
         for entry in entries {
             let path = entry?.path();
-            let owner = read::<Maker>(&path.join(OWNER));
-            if Some(&path) != keep.as_ref()
-                && owner.is_some_and(|owner| owner.store == self.maker.store)
-            {
-                remove(&path)?;
+            if Some(&path) != keep.as_ref() && path.is_dir() {
+                let one = self.clean_one(&path);
+                cleaned = cleaned.and(one);
             }
         }
-        File::open(&self.root)?.sync_all()
+        File::open(&self.root)?.sync_all()?;
+        cleaned
+    }
+
+    fn clean_one(&self, path: &Path) -> io::Result<()> {
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
+        let removed = match owner(path) {
+            Some(owner) if owner.store == self.maker.store => remove(path, &self.maker),
+            Some(_) => return Ok(()),
+            None if Uuid::try_parse(name).is_err() => return Ok(()),
+            // Making or removing one was cut short.
+            None if is_empty(path)? => fs::remove_dir(path),
+            None => Err(io::Error::other("its owner cannot be read")),
+        };
+        removed
+            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
     }
 }

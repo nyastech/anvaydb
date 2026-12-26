@@ -180,7 +180,7 @@ fn v10a_12_an_earlier_index_that_cannot_be_removed_keeps_its_text_from_counting_
     let dir = tempdir().unwrap();
     let store = open(dir.path());
     let caller = eraser(&store);
-    let id = capture(&store, &caller, "door");
+    let [id, _] = ["door", "door too"].map(|words| capture(&store, &caller, words));
     let index = TextIndex::open(Arc::clone(&store), dir.path());
     catch_up(&index);
     // What a rebuild leaves behind if it cannot remove the index from before.
@@ -201,6 +201,38 @@ fn v10a_12_an_earlier_index_that_cannot_be_removed_keeps_its_text_from_counting_
     set_permissions(&locked, Permissions::from_mode(0o700)).unwrap();
     assert!(!matches!(done, Ok(true)), "it counts as gone");
     assert!(owned, "nobody could tell any more whose it is");
+    // The present index loses the text all the same.
+    assert!(!files.iter().any(|name| live.join(name).exists()));
     assert!(index.rewrite().unwrap());
     assert!(!old.exists());
+}
+
+#[test]
+fn v10a_12_an_index_without_a_readable_owner_keeps_its_text_from_counting_as_gone() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = eraser(&store);
+    capture(&store, &caller, "door");
+    let index = TextIndex::open(Arc::clone(&store), dir.path());
+    catch_up(&index);
+    let live = live_folder(dir.path());
+    let add = || live.with_file_name(Uuid::now_v7().simple().to_string());
+    // Making a folder can be cut short, which leaves nothing in it.
+    let empty = add();
+    std::fs::create_dir(&empty).unwrap();
+    assert!(index.rewrite().unwrap());
+    assert!(!empty.exists());
+    let (missing, damaged) = (add(), add());
+    for folder in [&missing, &damaged] {
+        std::fs::create_dir(folder).unwrap();
+        std::fs::write(folder.join("text"), "door").unwrap();
+    }
+    std::fs::write(damaged.join("OWNER"), "{").unwrap();
+    for folder in [&missing, &damaged] {
+        let error = index.rewrite().unwrap_err();
+        assert!(matches!(&error, anvay_index::IndexError::Folder(_)), "{error}");
+        assert!(folder.join("text").exists(), "it may be of another store");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+    assert!(index.rewrite().unwrap());
 }

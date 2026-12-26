@@ -303,10 +303,12 @@ impl TextIndex {
         let _building = self.building.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(live) = self.live() else { return Ok(false) };
         // An earlier generation that could not be removed still has all its text.
-        self.folder.clean(Some(live.id))?;
+        // What can be removed goes nevertheless.
+        let cleaned = self.folder.clean(Some(live.id));
         let rewritten = live.generation.rewrite()?;
         // Or a power loss could bring the files back.
         self.folder.sync(live.id)?;
+        cleaned?;
         Ok(rewritten)
     }
 

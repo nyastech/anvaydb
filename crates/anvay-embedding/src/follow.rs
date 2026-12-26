@@ -393,10 +393,13 @@ impl Embeddings {
         Ok(result)
     }
 
-    /// Whether the store still has the events as they were read.
+    /// Whether the store still has the events whose texts are sent as they were read.
     async fn is_current(&self, tenant: Uuid, events: &[Pending]) -> Result<bool, EmbeddingError> {
-        let read = |event: &Pending| Some((event.event_id, event.state.as_ref()?.0));
-        let read: Vec<_> = events.iter().filter_map(read).collect();
+        let sent = |event: &Pending| {
+            let (sequence, text) = event.state.as_ref()?;
+            (!text.trim().is_empty()).then_some((event.event_id, *sequence))
+        };
+        let read: Vec<_> = events.iter().filter_map(sent).collect();
         let check = move |store: &Store, _: &VectorSet| {
             for (event_id, sequence) in read {
                 let now = match store.event_to_index(tenant, event_id) {

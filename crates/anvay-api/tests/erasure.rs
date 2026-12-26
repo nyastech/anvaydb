@@ -280,3 +280,31 @@ async fn v10a_19_an_erasure_that_fails_does_not_slow_down_the_others() {
     let state: Value = erasure(&server.base, TOKEN, id).await.json().await.unwrap();
     assert_eq!(state["status"], "purging");
 }
+
+#[tokio::test]
+async fn v10a_19_an_index_folder_that_must_stay_holds_back_only_the_completion() {
+    let dir = tempdir().unwrap();
+    let server = Server::start(dir.path());
+    let gone = add(&server.base, "1", "door q8Zr2Hf4").await;
+    // So that the files stay until they are rewritten.
+    add(&server.base, "2", "door").await;
+    ask_until(&server.base, "door", |answer| ids(answer).len() == 2).await;
+    // Of an index whose owner cannot be told.
+    let stray = dir.path().join("index/text").join(Uuid::now_v7().simple().to_string());
+    std::fs::create_dir(&stray).unwrap();
+    std::fs::write(stray.join("text"), "q8Zr2Hf4").unwrap();
+    let erased = erase(&server.base, &[&gone]).await;
+    let only = [stray.join("text").display().to_string()];
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while files_with(dir.path(), "q8Zr2Hf4") != only {
+        assert!(Instant::now() < deadline, "other files still have it");
+        sleep(Duration::from_millis(100)).await;
+    }
+    // It would complete at once.
+    sleep(Duration::from_secs(1)).await;
+    let id = erased["erasures"][0].as_str().unwrap();
+    let state: Value = erasure(&server.base, TOKEN, id).await.json().await.unwrap();
+    assert_eq!(state["status"], "purging");
+    std::fs::remove_dir_all(&stray).unwrap();
+    finished(&server.base, &erased).await;
+}

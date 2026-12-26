@@ -64,8 +64,9 @@ names the erasures that already cover its events.
 - RocksDB deletes a replaced file only when no read uses it and no older compaction is
   still running. An erasure is complete only when those files are gone too. Others are
   purged meanwhile.
-- The files of an earlier text index have to be gone as well. If one cannot be removed, no
-  erasure completes, and the log says so.
+- The files of an earlier text index have to be gone as well. If one cannot be removed, or
+  nobody can tell whose it is, no erasure completes. The log names the folder. The data is
+  still removed from all other files.
 - Removed files are synced away before an erasure completes, or a power loss could bring
   them back.
 - An erasure that cannot be purged is tried again later and later, without holding up the
@@ -81,8 +82,8 @@ At the first start, the facts and keys that rest on each event are listed once. 
 store can have a damaged fact whose sources cannot be read. No erasure in its scope then
 completes, though its events are hidden at once. The log and the metrics show it. If the
 list of facts itself cannot be read to its end, nobody knows whose facts are missing, so
-this then holds for all scopes until the store is repaired. Such a
-store may also not say which sets of vectors were dropped, so the first erasure rewrites all
+this then holds for all scopes until the store is repaired. A store of an earlier version
+may also not say which sets of vectors were dropped, so the first erasure rewrites all
 files with vectors.
 
 ## Limits

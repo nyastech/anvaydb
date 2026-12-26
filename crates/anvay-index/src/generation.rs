@@ -46,7 +46,7 @@ pub enum IndexError {
     Store(#[from] StoreError),
     #[error("the server is stopping")]
     Stopped,
-    #[error("the index folder cannot be used")]
+    #[error("the index folder cannot be used: {0}")]
     Folder(#[from] std::io::Error),
 }
 

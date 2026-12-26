@@ -42,8 +42,8 @@ pub enum Behaviour {
     /// Works through requests one by one, even if nobody waits any more, and takes
     /// this long for each text.
     InOrder(Duration),
-    /// Refuses everything, but only after this long.
-    RefuseLate(Duration),
+    /// Refuses a request with a longer text than this, but only after this long.
+    RefuseLate(usize, Duration),
     Hang,
 }
 
@@ -96,7 +96,7 @@ async fn trouble(behaviour: Behaviour, texts: &[String]) -> Option<Response> {
             return Some((StatusCode::TEMPORARY_REDIRECT, [("location", url)]).into_response());
         }
         Behaviour::Most(most) if texts.len() > most => std::future::pending::<()>().await,
-        Behaviour::RefuseLate(time) => {
+        Behaviour::RefuseLate(most, time) if texts.iter().any(|text| text.len() > most) => {
             tokio::time::sleep(time).await;
             return Some(StatusCode::BAD_REQUEST.into_response());
         }
