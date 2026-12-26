@@ -8,7 +8,7 @@
 //! the log is damaged.
 
 use std::fs::{self, File};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -220,52 +220,81 @@ fn logs(database: &Path) -> Result<Vec<(u64, PathBuf)>, StoreError> {
 
 /// The log that receives writes.
 pub struct LiveLog {
-    pub number: u64,
+    number: u64,
     path: PathBuf,
-    /// Device and inode. `RocksDB` keeps the file open, so they cannot be reused.
-    identity: (u64, u64),
+    /// Tells whether the log has grown, also once its path is gone.
+    file: File,
     length: u64,
+    /// This process makes `RocksDB` start new logs at the moment, so that the present one
+    /// may be gone before anything is written to a newer one. At any other time, a
+    /// newer log comes with a write, and a missing one was lost.
+    pub may_move: bool,
 }
 
 impl LiveLog {
     /// Finds the newest log. Call it once the database is open.
     pub fn find(database: &Path) -> Result<Self, StoreError> {
         let (number, path) = logs(database)?.pop().ok_or(MISSING)?;
-        let metadata = fs::metadata(&path)?;
-        let identity = (metadata.dev(), metadata.ino());
-        Ok(Self { number, path, identity, length: metadata.len() })
+        let file = File::open(&path)?;
+        let length = file.metadata()?.len();
+        Ok(Self { number, path, file, length, may_move: false })
     }
 
-    /// The log's length, if its path still names the file `RocksDB` writes to.
-    fn current_length(&self) -> Option<u64> {
-        let metadata = fs::metadata(&self.path).ok()?;
-        ((metadata.dev(), metadata.ino()) == self.identity).then_some(metadata.len())
+    pub const fn number(&self) -> u64 {
+        self.number
+    }
+
+    /// Makes sure that what was written to this log is not lost. `RocksDB` moves to a
+    /// newer log before it removes one that it no longer needs. Then this follows.
+    fn check_path(&mut self, database: &Path) -> Result<(), StoreError> {
+        match fs::metadata(&self.path) {
+            Ok(there) => {
+                let own = self.file.metadata()?;
+                let same = (there.dev(), there.ino()) == (own.dev(), own.ino());
+                if same && there.len() >= self.length { Ok(()) } else { Err(MISSING) }
+            }
+            Err(error) if self.may_move && error.kind() == ErrorKind::NotFound => {
+                let newest = Self::find(database)?;
+                if newest.number <= self.number {
+                    return Err(MISSING);
+                }
+                *self = Self { may_move: true, ..newest };
+                Ok(())
+            }
+            Err(_) => Err(MISSING),
+        }
     }
 
     /// Confirms that earlier writes are still on disk, when nothing new is written.
-    pub fn confirm(&self) -> Result<(), StoreError> {
-        let intact = self.current_length().is_some_and(|length| length >= self.length);
-        if intact { Ok(()) } else { Err(MISSING) }
+    pub fn confirm(&mut self, database: &Path) -> Result<(), StoreError> {
+        self.check_path(database)
     }
 
-    /// Confirms that the latest write is in a log that still exists. Writes to
-    /// a deleted or replaced file succeed, but would be gone after a restart. The folder is
-    /// listed only when `RocksDB` has moved to a new log.
-    pub fn follow(&mut self, database: &Path) -> Result<(), StoreError> {
-        if let Some(length) = self.current_length()
-            && length > self.length
-        {
+    /// Confirms that the latest write is in a log that still exists, or that `RocksDB`
+    /// has removed since, and returns its number. Writes to a deleted or replaced file
+    /// succeed, but would be gone after a restart. The folder is listed only when
+    /// `RocksDB` has moved to a new log.
+    pub fn follow(&mut self, database: &Path) -> Result<u64, StoreError> {
+        let length = self.file.metadata()?.len();
+        if length > self.length {
+            let number = self.number;
             self.length = length;
-            return Ok(());
+            self.check_path(database)?;
+            return Ok(number);
         }
         let newest = Self::find(database)?;
         // The write went to the new log, so an empty one is not where it went.
         if newest.number <= self.number || newest.length == 0 {
             return Err(MISSING);
         }
-        *self = newest;
-        Ok(())
+        *self = Self { may_move: self.may_move, ..newest };
+        Ok(self.number)
     }
+}
+
+/// The number of the oldest log that is left.
+pub fn oldest(database: &Path) -> Result<u64, StoreError> {
+    logs(database)?.first().map(|(number, _)| *number).ok_or(MISSING)
 }
 
 /// Refuses a database whose log was damaged anywhere before its final write,

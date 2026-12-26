@@ -163,7 +163,16 @@ fn startup_stops_if_a_lost_page_may_have_held_other_confirmed_writes() {
         assert!(Store::open(dir.path(), Options::default()).is_err(), "{case}");
     };
     let last_page = (small.len() - 1) / 4_096 * 4_096;
-    for pages in 0..3 {
+    let mut starts = vec![0];
+    while let Some(length) = small.get(starts[starts.len() - 1] + 4..).and_then(<[u8]>::first_chunk)
+    {
+        starts.push(starts[starts.len() - 1] + 7 + usize::from(u16::from_le_bytes(*length)));
+    }
+    // If the page starts in a header, this looks like a crash during the last write.
+    let in_header = |from: usize| starts.iter().any(|start| (*start..start + 7).contains(&from));
+    let pages: Vec<_> = (0..5).filter(|pages| !in_header(last_page - pages * 4_096)).collect();
+    assert!(pages.len() >= 3, "{pages:?}");
+    for pages in pages {
         let from = last_page - pages * 4_096;
         refused(&path, blank(&small, from, small.len()), &format!("{pages} more pages"));
     }

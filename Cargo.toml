@@ -56,6 +56,10 @@ debug = "line-tables-only"
 [profile.dev.package."*"]
 debug = false
 
+# Most of the time in tests is spent in it.
+[profile.dev.package.librocksdb-sys]
+opt-level = 3
+
 [profile.release]
 lto = "thin"
 codegen-units = 1

@@ -56,11 +56,19 @@ names the erasures that already cover its events.
   the text index with deleted entries. That still can take minutes in a large store, so
   erasures that wait are handled together, and after each round the server rests for
   nine times as long as it took.
-- Compaction can move RocksDB to a new log between two writes. The check that the live
-  log still exists therefore keeps that file open, and accepts that it is gone only if
-  RocksDB has started a newer one.
+- RocksDB's manifest has the first and last key of each file, also of deleted ones, and
+  the name of a fact is part of its key. So every flush or compaction starts a new
+  manifest, and an erasure is complete only when those from before are gone.
+- Compaction can move RocksDB to a new log between two writes. While files are
+  rewritten, and only then, the check of the live log accepts that it is gone if there
+  is a newer one. A log lost at that very time is noticed at the next start, since
+  RocksDB keeps a list of the logs it needs.
 
 ## Limits
+- The reason given for a version stays while the version does, even if some of its
+  sources are erased.
+- The hash of an erased content can stay in old blocks of files with keys until RocksDB
+  compacts them in its normal course.
 - What was sent to an embedding provider before the erasure is not recalled from there.
 - A reply that was being sent while the erasure was acknowledged still arrives.
 - File systems and disks can keep old blocks. Use an encrypted disk if that matters.

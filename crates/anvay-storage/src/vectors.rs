@@ -46,7 +46,7 @@ impl VectorSet {
         Key::global(kind).fixed(&self.id.to_be_bytes()).fixed(tenant.as_bytes())
     }
 
-    fn scope_key(&self, tenant: Uuid, scope: &ScopePath) -> Key {
+    pub(crate) fn scope_key(&self, tenant: Uuid, scope: &ScopePath) -> Key {
         self.key(Kind::Vector, tenant).text(scope.as_str())
     }
 }
@@ -153,7 +153,7 @@ fn set_key(id: u32) -> Vec<u8> {
 }
 
 /// The first key after all that start with `prefix`.
-fn end_of(mut prefix: Vec<u8>) -> Vec<u8> {
+pub fn end_of(mut prefix: Vec<u8>) -> Vec<u8> {
     while let Some(last) = prefix.pop() {
         if let Some(next) = last.checked_add(1) {
             prefix.push(next);
@@ -225,6 +225,27 @@ impl Store {
             batch.delete_range_cf(self.family(VECTORS)?, start.clone(), end_of(start));
         }
         self.commit(batch)
+    }
+
+    /// Every set, or none if the store never used vectors.
+    pub(crate) fn any_vector_sets(&self) -> Result<Vec<VectorSet>, StoreError> {
+        if self.db.cf_handle(VECTORS).is_some() { self.vector_sets() } else { Ok(Vec::new()) }
+    }
+
+    /// Deletes the vectors of an event that no longer exists, of every model. Those of
+    /// a model that is not in use follow no change log.
+    pub(crate) fn delete_vectors(
+        &self, batch: &mut WriteBatch, sets: &[VectorSet], tenant: Uuid, scope: &ScopePath,
+        event_id: Uuid,
+    ) -> Result<(), StoreError> {
+        for set in sets {
+            let id = event_id.as_bytes();
+            let place = set.key(Kind::VectorPlace, tenant).fixed(id).into_bytes();
+            self.delete(batch, VECTORS, &place)?;
+            let vector = set.scope_key(tenant, scope).fixed(id).into_bytes();
+            self.delete(batch, VECTORS, &vector)?;
+        }
+        Ok(())
     }
 
     /// The tenant's newest change that the set covers.

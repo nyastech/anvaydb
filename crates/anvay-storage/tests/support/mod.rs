@@ -18,7 +18,8 @@ pub fn open(dir: &Path) -> Store {
 /// The closed store's database, to look at or damage what is stored.
 #[allow(dead_code)] // Not every test file needs it.
 pub fn database(dir: &Path) -> rocksdb::DB {
-    let families = ["default", "meta", "access", "events", "jobs", "changes", "knowledge"];
+    let families =
+        ["default", "meta", "access", "events", "jobs", "changes", "knowledge", "erasures"];
     rocksdb::DB::open_cf(&rocksdb::Options::default(), dir.join("db"), families).unwrap()
 }
 

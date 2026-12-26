@@ -69,7 +69,7 @@ fn set_aside(due: Due, error: &rocksdb::Error) -> QueueChange {
     QueueChange { tenant, event_id, removed: Some(at), added: None }
 }
 
-fn job_key(tenant: Uuid, event_id: Uuid) -> Vec<u8> {
+pub fn job_key(tenant: Uuid, event_id: Uuid) -> Vec<u8> {
     Key::tenant(Kind::Job, tenant).fixed(event_id.as_bytes()).into_bytes()
 }
 
@@ -92,7 +92,7 @@ impl Job {
     }
 
     /// When a worker may next claim it. A lease that expires can be taken over.
-    const fn due(&self) -> Option<Timestamp> {
+    pub(crate) const fn due(&self) -> Option<Timestamp> {
         match self.state {
             JobState::Pending { due } => Some(due),
             JobState::Leased { expires_at, .. } => Some(expires_at),
@@ -243,6 +243,10 @@ impl Store {
                 job
             }
             Ok(Some(_)) => return self.unqueue(batch, due), // A leftover entry.
+            // A damaged job can leave its entry behind when its event is erased.
+            Ok(None) | Err(StoreError::Corrupt) if self.is_erased(tenant, event_id)? => {
+                return self.unqueue(batch, due);
+            }
             Ok(None) | Err(StoreError::Corrupt) => return self.condemn(batch, due, now, done),
             Err(error) => return Err(error),
         };

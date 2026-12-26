@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use crate::format::{DataDir, Format, create_private};
 use crate::keys::{
-    CHANGES, CONTROL_SEQUENCE, EVENTS, FAMILIES, JOBS, KNOWLEDGE, Key, Kind, META, STORE_ID,
-    VECTORS,
+    CHANGES, CONTROL_SEQUENCE, DEPENDENTS_LISTED, ERASURES, EVENTS, FAMILIES, JOBS, KNOWLEDGE, Key,
+    Kind, META, STORE_ID, VECTORS,
 };
 use crate::queue::QueueIndex;
 use crate::records::{decode, encode};
@@ -61,8 +61,8 @@ impl Files {
         self.directory.record_write(&mut self.log)
     }
 
-    fn confirm(&self) -> Result<(), StoreError> {
-        self.log.confirm()
+    fn confirm(&mut self) -> Result<(), StoreError> {
+        self.log.confirm(&self.directory.database())
     }
 }
 
@@ -77,6 +77,8 @@ pub struct Store {
     pub(crate) passenger: Mutex<Option<Passenger>>,
     /// Tenants whose newest change by scope is unknown because of damage.
     pub(crate) unmarked: Mutex<HashSet<Uuid>>,
+    /// What rests on each event is unknown because of damage.
+    pub(crate) unlisted: AtomicBool,
     writable: AtomicBool,
     fault: Option<FaultHook>,
 }
@@ -125,7 +127,11 @@ fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, Store
         // in it is private.
         create_private(path)?;
     }
-    let mut options = rocksdb::Options::default();
+    // The manifest has the first and last key of every file, also of those that are gone,
+    // and keys can have names in them. So each change of files starts a new one. That is
+    // cheap: it is small, and files change only with every flush or compaction.
+    let mut options = rocksdb::Options::default()
+        .get_options_from_string("max_manifest_file_size=0;max_manifest_space_amp_pct=0")?;
     // Once initialized, missing files mean lost data, never a new store.
     options.create_if_missing(!format.initialized);
     options.create_missing_column_families(!format.initialized);
@@ -140,16 +146,16 @@ fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, Store
     let created = path.join("CURRENT").exists();
     let existing = if created { DB::list_cf(&options, path)? } else { Vec::new() };
     let has = |family: &str| existing.iter().any(|name| name == family);
-    let (has_vectors, has_facts) = (has(VECTORS), has(KNOWLEDGE));
-    if has_facts {
-        families.push(ColumnFamilyDescriptor::new(KNOWLEDGE, record_options()));
-    }
+    let has_vectors = has(VECTORS);
+    // Families that later versions added.
+    let (known, added): (Vec<_>, Vec<_>) = [KNOWLEDGE, ERASURES].into_iter().partition(|f| has(f));
+    families.extend(known.iter().map(|name| ColumnFamilyDescriptor::new(*name, record_options())));
     if has_vectors {
         families.push(ColumnFamilyDescriptor::new(VECTORS, vector_options()));
     }
     let mut db = DB::open_cf_descriptors(&options, path, families)?;
-    if !has_facts {
-        db.create_cf(KNOWLEDGE, &record_options())?;
+    for name in added {
+        db.create_cf(name, &record_options())?;
     }
     if vectors && !has_vectors {
         db.create_cf(VECTORS, &vector_options())?;
@@ -182,8 +188,11 @@ impl Store {
                 return Err(StoreError::Inconsistent("database has no identity"));
             }
             None => {
-                let record = encode(&format.store_id)?;
-                db.put_cf_opt(family(&db, META)?, STORE_ID, record, &durable())?;
+                let mut batch = WriteBatch::default();
+                batch.put_cf(family(&db, META)?, STORE_ID, encode(&format.store_id)?);
+                // There is nothing to list yet.
+                batch.put_cf(family(&db, META)?, DEPENDENTS_LISTED, encode(&true)?);
+                db.write_opt(batch, &durable())?;
                 directory.record_write(&mut log)?;
             }
         }
@@ -197,11 +206,13 @@ impl Store {
             queue: Mutex::default(),
             passenger: Mutex::default(),
             unmarked: Mutex::default(),
+            unlisted: AtomicBool::new(false),
             writable: AtomicBool::new(true),
             fault: options.fault,
         };
         store.load_queue()?;
         store.mark_old_scopes()?;
+        store.list_dependents()?;
         Ok(store)
     }
 
@@ -278,6 +289,16 @@ impl Store {
     fn record_write(&self) -> Result<(), StoreError> {
         // Only changed after the disk is, so a panicked holder leaves nothing torn.
         self.files.lock().unwrap_or_else(PoisonError::into_inner).record_write()
+    }
+
+    /// The number of the log that receives writes.
+    pub(crate) fn live_log(&self) -> u64 {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner).log.number()
+    }
+
+    /// Notes whether this process may make `RocksDB` start new logs.
+    pub(crate) fn let_log_move(&self, may_move: bool) {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner).log.may_move = may_move;
     }
 
     fn reach(&self, point: FaultPoint) -> Result<(), StoreError> {

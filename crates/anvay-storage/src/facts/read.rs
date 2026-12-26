@@ -162,10 +162,12 @@ impl Store {
         let space = Space { tenant: identity.tenant(), scope };
         let valid_at = question.valid_at.unwrap_or_else(clock);
         let answer = Answer { claims: Vec::new(), more: false, unreadable: false };
+        let erasing = self.is_erasing_at(&view, space.tenant, scope)?;
         let mut reader = Reader {
             store: self,
             view: &view,
             space,
+            erasing,
             question,
             valid_at,
             used: Used::default(),
@@ -198,18 +200,19 @@ impl Store {
     }
 
     /// The versions of a claim that held at `valid_at`, as known at `known_at`, from
-    /// the one that was recorded first.
+    /// the one that was recorded first. While events of the scope are `erasing`, it
+    /// also returns whether a version known then was left out because of that.
     fn versions_at(
-        &self, view: &Snapshot<'_>, space: Space<'_>, (claim_id, head): (Uuid, &Head),
-        valid_at: Timestamp, known_at: Option<Timestamp>, used: &mut Used,
-    ) -> Result<Vec<Version>, StoreError> {
+        &self, (view, space, erasing): (&Snapshot<'_>, Space<'_>, bool),
+        (claim_id, head): (Uuid, &Head), valid_at: Timestamp, known_at: Option<Timestamp>,
+        used: &mut Used,
+    ) -> Result<(Vec<Version>, bool), StoreError> {
         let mut found = Vec::new();
         let mut collect = |version: Version, size| {
             used.read(size);
             let known = known_at.is_none_or(|moment| version.recorded.contains(moment));
-            if known && version.valid.contains(valid_at) {
-                used.reply += size + REPLY_EXTRA;
-                found.push(version);
+            if known && (erasing || version.valid.contains(valid_at)) {
+                found.push((version, size));
             }
         };
         let prefix = space.versions(Kind::Known, claim_id).into_bytes();
@@ -226,8 +229,12 @@ impl Store {
             let seeks = self.closed_at(view, space, claim_id, moment, changed, collect)?;
             used.reads += seeks;
         }
+        let hidden = erasing && self.leave_out_erased(view, space.tenant, &mut found)?;
+        found.retain(|(version, _)| version.valid.contains(valid_at));
+        used.reply += found.iter().map(|(_, size)| size + REPLY_EXTRA).sum::<usize>();
+        let mut found: Vec<_> = found.into_iter().map(|(version, _)| version).collect();
         found.sort_by_key(|version| version.recorded.from);
-        Ok(found)
+        Ok((found, hidden))
     }
 }
 
@@ -254,6 +261,7 @@ struct Reader<'a> {
     store: &'a Store,
     view: &'a Snapshot<'a>,
     space: Space<'a>,
+    erasing: bool,
     question: &'a Question,
     valid_at: Timestamp,
     used: Used,
@@ -292,9 +300,8 @@ impl Reader<'_> {
         }
         let (valid_at, known_at) = (self.valid_at, self.question.known_at);
         let claim = (claim_id, &head);
-        let versions = self.store.versions_at(
-            self.view,
-            self.space,
+        let (versions, _) = self.store.versions_at(
+            (self.view, self.space, self.erasing),
             claim,
             valid_at,
             known_at,
@@ -328,7 +335,9 @@ impl Store {
         let view = self.snapshot();
         self.check_access_at(&view, identity, scope, Action::Recall, &clock)?;
         let space = Space { tenant: identity.tenant(), scope };
+        let erasing = self.is_erasing_at(&view, space.tenant, scope)?;
         let now = clock();
+        let look = (&view, space, erasing);
         let mut recalled = Recalled { unchanged: true, unreadable: false, finished: true };
         let mut used = Used::default();
         for (claim_id, sequence) in candidates {
@@ -337,7 +346,7 @@ impl Store {
                 break;
             }
             used.read(0);
-            let state = match self.claim_now(&view, space, (claim_id, sequence), now, &mut used) {
+            let state = match self.claim_now(look, (claim_id, sequence), now, &mut used) {
                 // One damaged claim must not hide the others.
                 Err(error) if error.is_damage() => {
                     tracing::error!(%claim_id, %error, "a claim cannot be read, so recall leaves it out");
@@ -360,9 +369,10 @@ impl Store {
     /// Nothing if a verified value has changed since `sequence`. Also returns whether
     /// nothing else has.
     fn claim_now(
-        &self, view: &Snapshot<'_>, space: Space<'_>, (claim_id, sequence): (Uuid, u64),
+        &self, look: (&Snapshot<'_>, Space<'_>, bool), (claim_id, sequence): (Uuid, u64),
         now: Timestamp, used: &mut Used,
     ) -> Result<Option<(ClaimState, bool)>, StoreError> {
+        let (view, space, _) = look;
         let place: Option<Place> =
             self.get_at(view, KNOWLEDGE, &place_key(space.tenant, claim_id))?;
         // What the index says about scopes is not trusted.
@@ -375,7 +385,11 @@ impl Store {
         if !current && (head.verified_sequence == 0 || head.verified_sequence > sequence) {
             return Ok(None);
         }
-        let mut versions = self.versions_at(view, space, (claim_id, &head), now, None, used)?;
+        let (mut versions, hidden) = self.versions_at(look, (claim_id, &head), now, None, used)?;
+        if hidden {
+            // The index may have found it by a value that is erased.
+            return Ok(None);
+        }
         versions.retain(|version| current || version.verified);
         let Head { claim, cardinality, revision, .. } = head;
         let state = ClaimState { claim_id, claim, cardinality, revision, versions };

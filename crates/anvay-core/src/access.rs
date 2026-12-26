@@ -15,6 +15,8 @@ pub enum Action {
     Assert,
     /// Record verified facts and correct them.
     Decide,
+    /// Erase events and what rests on them.
+    Erase,
 }
 
 /// Permission for one principal to do one thing in exactly one scope.

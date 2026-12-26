@@ -94,8 +94,8 @@ impl DataDir {
     /// Records which log holds the write just made. Call it before
     /// acknowledging the write.
     pub fn record_write(&mut self, log: &mut LiveLog) -> Result<(), StoreError> {
-        log.follow(&self.database())?;
-        self.update(Format { newest_log: log.number, ..self.format })
+        let newest_log = log.follow(&self.database())?;
+        self.update(Format { newest_log, ..self.format })
     }
 
     /// Records that a repair is about to empty this log. `newest_log` stays, since
