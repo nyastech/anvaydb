@@ -109,14 +109,15 @@ pub async fn suggest(
     timeout_at(until, skip_body(request)).await.map_err(|_| ApiError::body_timeout())??;
     // Before the event is read, so that waiting requests hold no text, and before the model
     // is paid. The place comes first, so that they hold no memory for replies either.
-    let (_place, reserved) = timeout_at(until, async {
+    let caller = identity.clone();
+    let (_place, reserved, sent) = timeout_at(until, async {
         let place = state.suggestions.reserve(&identity, 1).await?;
-        Ok::<_, ApiError>((place, state.replies.reserve(&identity, most).await?))
+        let reserved = state.replies.reserve(&identity, most).await?;
+        let sent = state.storage(move |store| text(store, &caller, id)).await??;
+        Ok::<_, ApiError>((place, reserved, sent))
     })
     .await
     .map_err(|_| ApiError::busy())??;
-    let caller = identity.clone();
-    let sent = state.storage(move |store| text(store, &caller, id)).await??;
     let answer = suggester.suggest(&sent).await.map_err(|error| {
         tracing::warn!(%error, "no reviews could be suggested");
         ApiError::model_failed()
