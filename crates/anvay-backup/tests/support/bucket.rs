@@ -23,6 +23,7 @@ struct Objects {
     /// Which key asked for which bucket.
     asked: Vec<(String, String)>,
     down: bool,
+    refuse_parts: bool,
     /// Fail the next writes under this name although they work.
     lose: Option<String>,
 }
@@ -46,6 +47,16 @@ impl Bucket {
     /// Fails every request from now on, or none.
     pub fn set_down(&self, down: bool) {
         self.0.lock().unwrap().down = down;
+    }
+
+    /// Refuses every part of an upload from now on, or none.
+    pub fn refuse_parts(&self, refuse: bool) {
+        self.0.lock().unwrap().refuse_parts = refuse;
+    }
+
+    /// How many uploads were neither completed nor given up.
+    pub fn unfinished(&self) -> usize {
+        self.0.lock().unwrap().parts.len()
     }
 
     /// The next write to this bucket works, but its answer is lost.
@@ -134,6 +145,9 @@ fn part(
     query: &HashMap<String, String>, body: Bytes,
 ) -> Response {
     if *method == Method::PUT {
+        if objects.refuse_parts {
+            return StatusCode::BAD_REQUEST.into_response();
+        }
         let number = query["partNumber"].parse().unwrap();
         objects.parts.get_mut(upload).unwrap().insert(number, body);
         return [("etag", "\"part\"")].into_response();

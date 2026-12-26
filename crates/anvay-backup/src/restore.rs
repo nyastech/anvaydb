@@ -153,6 +153,10 @@ async fn apply(
     }
     let after: Vec<_> = parts.iter().filter(after).collect();
     let (unmarked, end) = unmarked(&places.ledger, &after, mark.head).await?;
+    let over = after.iter().filter(|part| part.last > end.sequence).count();
+    if over > 0 {
+        tracing::warn!(parts = over, "left out parts of the ledger that do not follow its mark");
+    }
     way.extend(unmarked);
     for part in way {
         apply_part(&places.ledger, store, &part).await?;
@@ -224,13 +228,13 @@ async fn unmarked(
 ) -> Result<(Vec<Part>, ControlHead), BackupError> {
     let (mut way, mut at) = (Vec::new(), mark);
     loop {
-        // A server that was stopped between the two may have stored more the next time.
+        // A server that was stopped between the two may have stored more the next time, and
+        // one that did not know of this mark has begun its part before it.
         let mut longest: Option<(&Part, Vec<ControlEntry>)> = None;
-        for part in parts.iter().filter(|part| part.first == at.sequence + 1) {
-            let Some(entries) = part.read(ledger).await? else { continue };
-            if !entries.first().is_some_and(|first| first.follows(at)) {
-                continue;
-            }
+        let next = at.sequence + 1;
+        for part in parts.iter().filter(|part| (part.first..=part.last).contains(&next)) {
+            let entries = part.read(ledger).await?;
+            let Some(entries) = entries.and_then(|entries| rest(entries, at)) else { continue };
             let Some((_, known)) = &longest else {
                 longest = Some((part, entries));
                 continue;
@@ -246,4 +250,10 @@ async fn unmarked(
         way.push(part.clone());
         at = entries.last().map_or(at, ControlEntry::head);
     }
+}
+
+/// The entries after this place, if they follow it.
+fn rest(mut entries: Vec<ControlEntry>, at: ControlHead) -> Option<Vec<ControlEntry>> {
+    let next = entries.iter().position(|entry| entry.follows(at))?;
+    Some(entries.split_off(next))
 }

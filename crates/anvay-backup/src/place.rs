@@ -15,14 +15,15 @@ use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 use object_store::{
-    BackoffConfig, ClientOptions, Error, ObjectStore, ObjectStoreExt, PutMode, RetryConfig,
-    WriteMultipart,
+    BackoffConfig, ClientOptions, Error, MultipartUpload, ObjectStore, ObjectStoreExt, PutMode,
+    RetryConfig,
 };
 use sha2::{Digest, Sha256};
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::runtime::Handle;
 use tokio::sync::Semaphore;
-use tokio::task::spawn_blocking;
+use tokio::task::{JoinError, JoinSet, spawn_blocking};
 use tokio::time::timeout;
 use url::{Host, Url};
 
@@ -38,10 +39,9 @@ const OPEN: Duration = Duration::from_secs(10);
 /// Calls that may wait for that at once.
 const OPENING: usize = 4;
 const RETRIES: usize = 2;
-const PART: usize = 8 * 1024 * 1024;
+const PART: u64 = 8 * 1024 * 1024;
 /// Parts of one file that are sent at once.
 const PARTS: usize = 2;
-const READ: usize = 256 * 1024;
 
 enum Location {
     Folder {
@@ -227,7 +227,7 @@ impl Place {
             let place = opening.acquire_owned().await.ok()?;
             let opened = spawn_blocking(move || {
                 let _place = place;
-                let store = LocalFileSystem::new_with_prefix(folder)?.with_fsync(true);
+                let store = LocalFileSystem::new_with_prefix(&folder)?.with_fsync(true);
                 if let Some(new) = new {
                     match DirBuilder::new().mode(0o700).create(new) {
                         Err(error) if error.kind() != ErrorKind::AlreadyExists => {
@@ -236,6 +236,12 @@ impl Place {
                         }
                         _ => {}
                     }
+                    // Always, since a crash can have come between the two.
+                    let synced = std::fs::File::open(&folder).and_then(|folder| folder.sync_all());
+                    synced.map_err(|error| Error::Generic {
+                        store: "folder",
+                        source: Box::new(error),
+                    })?;
                 }
                 Ok(store)
             });
@@ -336,22 +342,47 @@ impl Place {
     /// Copies a file there.
     pub async fn upload(&self, key: &str, from: &FilePath) -> Result<Sum, BackupError> {
         let (store, prefix) = self.open(Some(key)).await?;
-        let mut file = File::open(from).await?;
-        let mut sum = Summing::new();
+        let file = File::open(from).await?;
         let upload = store.put_multipart(&Self::at(&prefix, key)).await;
-        let upload = upload.map_err(|error| self.failed(&error))?;
-        let mut upload = WriteMultipart::new_with_chunk_size(upload, PART);
-        let mut buffer = vec![0; READ];
-        loop {
-            let read = file.read(&mut buffer).await?;
-            let Some(bytes) = buffer.get(..read).filter(|bytes| !bytes.is_empty()) else { break };
-            sum.add(bytes);
-            let room = upload.wait_for_capacity(PARTS).await;
-            room.map_err(|error| self.failed(&error))?;
-            upload.write(bytes);
+        let mut upload = Unfinished(Some(upload.map_err(|error| self.failed(&error))?));
+        let sent = self.send(file, &mut upload).await;
+        if sent.is_err()
+            && let Some(mut upload) = upload.0.take()
+        {
+            abort(&mut *upload).await;
         }
-        upload.finish().await.map_err(|error| self.failed(&error))?;
+        upload.0 = None;
+        sent
+    }
+
+    async fn send(&self, mut file: File, upload: &mut Unfinished) -> Result<Sum, BackupError> {
+        let Some(upload) = &mut upload.0 else { return Err(self.unexpected("nothing to send")) };
+        let (mut sum, mut sending) = (Summing::new(), JoinSet::new());
+        loop {
+            let mut part = Vec::new();
+            (&mut file).take(PART).read_to_end(&mut part).await?;
+            if part.is_empty() {
+                break;
+            }
+            sum.add(&part);
+            if sending.len() >= PARTS {
+                self.sent(sending.join_next().await)?;
+            }
+            sending.spawn(upload.put_part(part.into()));
+        }
+        while let Some(done) = sending.join_next().await {
+            self.sent(Some(done))?;
+        }
+        upload.complete().await.map_err(|error| self.failed(&error))?;
         Ok(sum.sum())
+    }
+
+    fn sent(&self, part: Option<Result<Result<(), Error>, JoinError>>) -> Result<(), BackupError> {
+        match part {
+            Some(Ok(sent)) => sent.map_err(|error| self.failed(&error)),
+            Some(Err(_)) => Err(self.unexpected("a part was not sent to its end")),
+            None => Ok(()),
+        }
     }
 
     /// Reads a file from there, and writes it to `to` if that is given, which is synced.
@@ -375,5 +406,25 @@ impl Place {
             file.sync_all().await?;
         }
         Ok(sum.sum())
+    }
+}
+
+/// A service keeps the parts of an upload, with all that is in them, until it is told that
+/// the rest will not come. No list of objects has them.
+struct Unfinished(Option<Box<dyn MultipartUpload>>);
+
+impl Drop for Unfinished {
+    /// For one that is cut off, as when the server stops.
+    fn drop(&mut self) {
+        if let (Some(mut upload), Ok(runtime)) = (self.0.take(), Handle::try_current()) {
+            runtime.spawn(async move { abort(&mut *upload).await });
+        }
+    }
+}
+
+async fn abort(upload: &mut dyn MultipartUpload) {
+    // The error itself could have a key in it.
+    if upload.abort().await.is_err() {
+        tracing::warn!("the parts of an unfinished upload could not be removed");
     }
 }

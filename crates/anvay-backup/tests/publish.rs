@@ -167,6 +167,12 @@ async fn v10b_11_an_old_copy_does_not_go_on() {
     shop.back_up(7).await.unwrap();
     // The first server still runs while its store is restored elsewhere.
     restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
+    // Its checkpoint would push out those of the new one, also if nothing has changed.
+    let there = files(&disks.at("checkpoints"));
+    let current = anvay_backup::is_current(&shop.store, &shop.places).await;
+    assert!(matches!(current, Err(BackupError::Replaced)));
+    assert!(matches!(shop.back_up(1).await, Err(BackupError::Replaced)));
+    assert_eq!(files(&disks.at("checkpoints")), there);
     assert!(matches!(shop.publisher.check().await, Err(BackupError::Replaced)));
     shop.put(Action::Promote, false);
     assert!(matches!(shop.publisher.publish().await, Err(BackupError::Replaced)));

@@ -156,7 +156,10 @@ pub async fn back_up(
     let id = Uuid::now_v7();
     // First, so that no copy is made in vain, and not without room that others can give up.
     ledger.cover(store.control_head()?.sequence).await?;
-    prune(place, store.store_id(), keep, id).await?;
+    // The keys may not allow it, which must not end all checkpoints.
+    if let Err(error) = prune(place, store.store_id(), keep, id).await {
+        tracing::warn!(%error, "older checkpoints could not be deleted");
+    }
     let source = Arc::clone(store);
     let (checkpoint, files) = blocking(move || {
         let checkpoint = source.checkpoint()?;
@@ -245,10 +248,14 @@ async fn prune(
     // Also those of which only an interrupted copy is left, which no list has.
     let names = place.names(&store_id.to_string()).await?;
     let ids: BTreeSet<Uuid> = names.iter().filter_map(|name| name.parse().ok()).collect();
+    let mut done = Ok(());
     for id in ids.iter().filter(|id| **id < newest && !kept.contains(id)) {
-        delete(place, store_id, *id).await?;
+        // One that stays must not keep the others, which can have what was erased.
+        if let Err(error) = delete(place, store_id, *id).await {
+            done = Err(error);
+        }
     }
-    Ok(())
+    done
 }
 
 async fn delete(place: &Place, store_id: Uuid, id: Uuid) -> Result<(), BackupError> {

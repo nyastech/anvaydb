@@ -1,14 +1,17 @@
 //! Stores the ledger outside the store all the time, and makes a checkpoint now and then.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
-use anvay_backup::{BackupError, Cover, Kept, Places, Publisher, back_up, newest_made_at};
+use anvay_backup::{
+    BackupError, Cover, Kept, Places, Publisher, back_up, is_current, newest_made_at,
+};
 use anvay_core::Timestamp;
-use anvay_storage::Store;
+use anvay_storage::{Store, StoreError};
 use anvay_worker::now;
 use tokio::sync::watch;
+use tokio::task::spawn_blocking;
 use tokio::time::{Instant, sleep, timeout};
 
 use crate::ServeError;
@@ -100,10 +103,9 @@ pub async fn run(
     let Some(Backups { publisher, places, interval, keep, made }) = backups else {
         return Ok(());
     };
-    let confirmed = publisher.confirmed();
     let checkpoints = async {
         if places.has_backup() {
-            let mut ledger = Ledger { store: Arc::clone(&store), confirmed };
+            let mut ledger = Ledger { store: Arc::clone(&store), places: Arc::clone(&places) };
             make_checkpoints(&mut ledger, &places, interval, keep, &made).await;
         }
         std::future::pending::<()>().await;
@@ -116,6 +118,11 @@ pub async fn run(
     }
 }
 
+fn late() -> BackupError {
+    let why = "it took too long".to_owned();
+    BackupError::Place { place: "place for the ledger or the mark", why }
+}
+
 /// Ends only once another copy of the store has taken over.
 async fn publish(mut publisher: Publisher) {
     let (mut wait, mut after_failure) = (IDLE, AFTER_FAILURE);
@@ -125,15 +132,15 @@ async fn publish(mut publisher: Publisher) {
         // Also while the ledger cannot be reached, since only the mark tells it.
         if checked.elapsed() >= CHECK {
             checked = Instant::now();
-            let found = timeout(ANSWER, publisher.check()).await;
-            if matches!(found, Ok(Err(BackupError::Replaced))) {
-                return;
+            match timeout(ANSWER, publisher.check()).await.unwrap_or_else(|_| Err(late())) {
+                Ok(()) => {}
+                Err(BackupError::Replaced) => return,
+                // With nothing to store, nothing else would tell it.
+                Err(error) => tracing::error!(%error, "it is not known if this server is replaced"),
             }
         }
         // Cutting it off is like a crash, which it can go on from.
-        let late = "it took too long".to_owned();
-        let late = BackupError::Place { place: "place for the ledger or the mark", why: late };
-        match timeout(PUBLISH, publisher.publish()).await.unwrap_or(Err(late)) {
+        match timeout(PUBLISH, publisher.publish()).await.unwrap_or_else(|_| Err(late())) {
             Ok(()) => (wait, after_failure) = (IDLE, AFTER_FAILURE),
             Err(BackupError::Replaced) => return,
             Err(error) => {
@@ -148,9 +155,7 @@ async fn publish(mut publisher: Publisher) {
 /// What checkpoints have to wait for.
 struct Ledger {
     store: Arc<Store>,
-    /// Whether this copy of the store is known to be the one that goes on. Another one
-    /// could push out good checkpoints with its own.
-    confirmed: Arc<AtomicBool>,
+    places: Arc<Places>,
 }
 
 async fn make_checkpoints(
@@ -184,11 +189,21 @@ async fn make_next(
     Ok(kept)
 }
 
+impl Ledger {
+    async fn is_pending(&self, sequence: u64) -> Result<bool, BackupError> {
+        let store = Arc::clone(&self.store);
+        let pending = spawn_blocking(move || store.is_pending(sequence)).await;
+        Ok(pending
+            .map_err(|_| StoreError::Inconsistent("a call of the store did not finish"))??)
+    }
+}
+
 impl Cover for Ledger {
-    /// Waits until it is stored outside up to this number.
+    /// Waits until it is stored outside up to this number. Then looks again whether this copy
+    /// of the store is the one that goes on: another one would push out good checkpoints.
     async fn cover(&mut self, sequence: u64) -> Result<(), BackupError> {
         let end = Instant::now() + COVER;
-        while !self.confirmed.load(Ordering::Acquire) || self.store.is_pending(sequence)? {
+        while self.is_pending(sequence).await? || !is_current(&self.store, &self.places).await? {
             if Instant::now() > end {
                 let late = "the ledger was not stored outside in time for the checkpoint";
                 return Err(BackupError::NoCheckpoint(late.to_owned()));

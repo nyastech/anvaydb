@@ -1,10 +1,16 @@
 //! Where the three places are, and whether they are apart.
 
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use thiserror::Error;
 
 use crate::place::Place;
+
+/// How long a disk may take to tell what is a link.
+const ANSWER: Duration = Duration::from_secs(5);
 
 /// What is wrong with the settings. It never has a key in it.
 #[derive(Debug, Error)]
@@ -102,9 +108,17 @@ pub fn nested(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
 }
 
-/// The path without links, also if its last parts do not exist yet.
+/// The path without links, also if its last parts do not exist yet. If a disk does not
+/// answer, it is the path as it was given, since a server has to start without it.
 pub fn real(path: &Path) -> PathBuf {
     let path = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+    let (found, answer) = mpsc::channel();
+    let given = path.clone();
+    thread::spawn(move || found.send(without_links(given)));
+    answer.recv_timeout(ANSWER).unwrap_or(path)
+}
+
+fn without_links(path: PathBuf) -> PathBuf {
     for (missing, folder) in path.ancestors().enumerate() {
         if let Ok(found) = folder.canonicalize() {
             let parts = path.components().count();

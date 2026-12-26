@@ -64,7 +64,11 @@ restored store serves nothing until it has all of them.
   contain what was erased.** An erasure that is complete says nothing about backups. The
   documents of the API say so.
 - None is begun before the server knows that it is the one to go on and all changes are stored outside.
-  One that fails is deleted.
+  Both are checked again before it counts and before older ones are deleted. One that fails is deleted.
+- S3 keeps the parts of an unfinished upload, which no list shows. The server gives such an upload up
+  when a copy fails, but cannot if it is killed. **A bucket needs a lifecycle rule that aborts
+  incomplete multipart uploads,** or what was erased can stay there.
+- If the keys may not delete, new checkpoints are still made, with an error for each old one that stays.
 - No erasure completes on the server while a checkpoint is being copied, since the
   staged files can still have the data.
 - Not encrypted by the server. Use an encrypted bucket or disk.
@@ -86,7 +90,7 @@ right then, but nothing outside the ledger confirms the last entries, and who ca
 could have added a grant. So the store stays isolated, and the message says how many changes
 this is about. `--accept-unmarked` applies them and makes the mark. Entries that do not follow the mark
 are passed over then: a server on a copy of the same disk can have left them. If the ledger goes on in
-two ways, neither is taken.
+two ways, neither is taken. The log says how many parts were left out.
 
 Running it again continues where it stopped.
 
@@ -95,7 +99,7 @@ After a restore, the old server may still run. The mark names its writer. When a
 finds a mark of another writer, or one that its own ledger does not lead to, it stops. The same
 happens to a server that was started on an old copy of its disk, since the mark is
 ahead of it. A running server looks for this every 30 seconds and with each change, or within about two
-minutes if a place does not answer. While the mark cannot be reached, it cannot know. **If the mark cannot be reached at a start, the server starts all the same,** since
+minutes if a place does not answer. While the mark cannot be reached, it cannot know, and logs that. **If the mark cannot be reached at a start, the server starts all the same,** since
 otherwise an outage there would stop it. It checks as soon as it can.
 
 ## Limits

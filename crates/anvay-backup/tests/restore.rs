@@ -9,7 +9,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use anvay_backup::{BackupError, Cover, Places, Urls, Wanted, restore};
+use anvay_backup::{BackupError, Cover, Places, Publisher, Urls, Wanted, restore};
 use anvay_core::Action;
 use anvay_storage::StoreError;
 use store::NOW;
@@ -277,6 +277,11 @@ async fn v10b_20_buckets_work_like_folders_with_their_own_keys() {
     assert_eq!(shop.store.pending_control().unwrap().changes, 1);
     bucket.set_down(false);
     shop.publisher.publish().await.unwrap();
+    // Nobody could see the parts of an upload that failed, so they must not stay.
+    bucket.refuse_parts(true);
+    assert!(shop.back_up(7).await.is_err());
+    assert_eq!(bucket.unfinished(), 0);
+    bucket.refuse_parts(false);
     // A mark that is stored although its answer is lost, with another change before the retry.
     shop.put(Action::Promote, false);
     bucket.lose_answer("mark");
@@ -381,4 +386,58 @@ async fn v10b_13_a_backup_that_fails_leaves_no_copy_and_nobody_else_can_read_one
     assert_eq!(anvay_backup::newest_made_at(&shop.places, store_id).await.unwrap(), None);
     shop.back_up(7).await.unwrap();
     assert_eq!(anvay_backup::newest_made_at(&shop.places, store_id).await.unwrap(), Some(NOW));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_06_a_part_that_begins_before_the_mark_is_not_left_out() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    copy_folder(&disks.at("mark"), &disks.at("first-marks"));
+    let promote = |shop: &Shop| {
+        shop.store.check_access(&shop.caller, &scope(store::SCOPE), Action::Promote, || NOW)
+    };
+    shop.put(Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
+    copy_folder(&disks.at("mark"), &disks.at("second-marks"));
+    let use_marks = |name: &str| {
+        fs::remove_dir_all(disks.at("mark")).unwrap();
+        copy_folder(&disks.at(name), &disks.at("mark"));
+    };
+    // As if the answer for the second mark was lost: it stores all since the first, and is
+    // lost before it makes another mark.
+    use_marks("first-marks");
+    shop.put(Action::Promote, true);
+    let mut unaware = Publisher::new(std::sync::Arc::clone(&shop.store), disks.places());
+    unaware.publish().await.unwrap();
+    use_marks("second-marks");
+    promote(&shop).unwrap_err();
+    drop((shop, unaware));
+    let to = disks.at("new");
+    assert_isolated(&restore_newest(&disks.places(), &to).await, &to, "1 changes after its mark");
+    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
+    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 2);
+    promote(&Shop::reopen(&to, disks.places())).unwrap_err();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_18_checkpoints_go_on_if_old_ones_cannot_be_deleted() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    let old = shop.back_up(1).await.unwrap().id;
+    let store_id = shop.store.store_id();
+    let old = disks.at("checkpoints").join(store_id.to_string()).join(old.to_string());
+    let count = || fs::read_dir(old.parent().unwrap()).unwrap().count();
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o500)).unwrap();
+    for _ in 0..2 {
+        assert!(shop.back_up(1).await.is_err());
+        // The others are deleted all the same.
+        assert_eq!(count(), 2);
+        let newest = fs::read_dir(old.parent().unwrap()).unwrap();
+        let newest = newest.map(|entry| entry.unwrap().path()).max().unwrap();
+        assert!(newest != old && newest.join("manifest.json").exists());
+    }
+    fs::set_permissions(&old, fs::Permissions::from_mode(0o700)).unwrap();
+    shop.back_up(1).await.unwrap();
+    assert_eq!(count(), 1);
 }

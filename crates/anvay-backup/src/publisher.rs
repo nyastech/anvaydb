@@ -1,7 +1,6 @@
 //! Stores the ledger outside the store, and then the mark for it.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 
 use anvay_storage::Store;
 
@@ -18,20 +17,13 @@ pub struct Publisher {
     places: Arc<Places>,
     /// The newest mark, once it is known to be of this store.
     mark: Option<Mark>,
-    confirmed: Arc<AtomicBool>,
 }
 
 impl Publisher {
     #[must_use]
     pub fn new(store: Arc<Store>, places: Arc<Places>) -> Self {
         store.expect_stored();
-        Self { store, places, mark: None, confirmed: Arc::default() }
-    }
-
-    /// Tells whether this copy of the store is known to be the one that goes on.
-    #[must_use]
-    pub fn confirmed(&self) -> Arc<AtomicBool> {
-        Arc::clone(&self.confirmed)
+        Self { store, places, mark: None }
     }
 
     /// Checks that no other copy of the store has gone on with the ledger.
@@ -70,21 +62,12 @@ impl Publisher {
     /// Goes on from a mark that is there, if this copy of the store has made it. It may not
     /// know that, if the answer was lost or it was stopped before it could note it.
     async fn adopt(&mut self, mark: Mark) -> Result<(), BackupError> {
-        let store = Arc::clone(&self.store);
-        let head = mark.head;
-        let (writer, own, stored) = blocking(move || {
-            let own = store.control_head_at(head.sequence)?;
-            Ok((store.control_writer()?, own, store.stored_control()?))
-        })
-        .await?;
-        if mark.writer != writer || own != Some(head) {
-            return Err(BackupError::Replaced);
-        }
-        if stored != Some(head.sequence) {
-            self.note(head.sequence).await?;
+        expect_own(&self.store, &mark).await?;
+        let (store, sequence) = (Arc::clone(&self.store), mark.head.sequence);
+        if blocking(move || store.stored_control()).await? != Some(sequence) {
+            self.note(sequence).await?;
         }
         self.mark = Some(mark);
-        self.confirmed.store(true, Ordering::Release);
         Ok(())
     }
 
@@ -142,8 +125,31 @@ impl Publisher {
     }
 }
 
+/// Fails if another copy of the store has made this mark.
+async fn expect_own(store: &Arc<Store>, mark: &Mark) -> Result<(), BackupError> {
+    let (store, head) = (Arc::clone(store), mark.head);
+    let own =
+        blocking(move || Ok((store.control_writer()?, store.control_head_at(head.sequence)?)));
+    if own.await? == (mark.writer, Some(head)) { Ok(()) } else { Err(BackupError::Replaced) }
+}
+
+/// Whether this copy of the store has made the newest mark, as it is there now. There may
+/// be none yet.
+///
+/// # Errors
+/// Fails with [`BackupError::Replaced`] if another copy has, and otherwise if that is not known.
+pub async fn is_current(store: &Arc<Store>, places: &Places) -> Result<bool, BackupError> {
+    let Some(mark) = Mark::newest(&places.mark, store.store_id()).await? else {
+        return Ok(false);
+    };
+    expect_own(store, &mark).await?;
+    Ok(true)
+}
+
 impl Cover for Publisher {
     async fn cover(&mut self, _: u64) -> Result<(), BackupError> {
-        self.publish().await
+        self.publish().await?;
+        // Also if there was nothing to store.
+        self.check().await
     }
 }
