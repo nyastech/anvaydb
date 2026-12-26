@@ -236,3 +236,23 @@ fn v10a_12_an_index_without_a_readable_owner_keeps_its_text_from_counting_as_gon
     }
     assert!(index.rewrite().unwrap());
 }
+
+#[test]
+fn v10a_12_a_link_among_the_indexes_is_not_followed() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = eraser(&store);
+    let id = capture(&store, &caller, "door");
+    let index = TextIndex::open(Arc::clone(&store), dir.path());
+    catch_up(&index);
+    let live = live_folder(dir.path());
+    let link = live.with_file_name(Uuid::now_v7().simple().to_string());
+    std::os::unix::fs::symlink(&live, &link).unwrap();
+    let files = || std::fs::read_dir(&live).unwrap().count();
+    let before = files();
+    index.rewrite().unwrap_err();
+    assert_eq!(files(), before);
+    std::fs::remove_file(&link).unwrap();
+    assert!(index.rewrite().unwrap());
+    assert_eq!(find(&index, &caller, "door"), [id]);
+}

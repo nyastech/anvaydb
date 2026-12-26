@@ -1,6 +1,6 @@
 //! Index generations on disk, and the file that names the live one.
 
-use std::fs::{self, File};
+use std::fs::{self, File, FileType};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
@@ -141,9 +141,13 @@ impl Folder {
         };
         let mut cleaned = Ok(());
         for entry in entries {
-            let path = entry?.path();
-            if Some(&path) != keep.as_ref() && path.is_dir() {
-                let one = self.clean_one(&path);
+            let entry = entry?;
+            let path = entry.path();
+            if Some(&path) != keep.as_ref() {
+                let one = entry.file_type().and_then(|kind| self.clean_one(&path, kind));
+                let one = one.map_err(|error| {
+                    io::Error::new(error.kind(), format!("{}: {error}", path.display()))
+                });
                 cleaned = cleaned.and(one);
             }
         }
@@ -151,17 +155,22 @@ impl Folder {
         cleaned
     }
 
-    fn clean_one(&self, path: &Path) -> io::Result<()> {
+    /// `kind` is that of the entry itself, not of what it may link to.
+    fn clean_one(&self, path: &Path, kind: FileType) -> io::Result<()> {
         let name = path.file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        let removed = match owner(path) {
+        let is_generation = Uuid::try_parse(name).is_ok();
+        if !kind.is_dir() {
+            // Following it could empty the live generation, or a folder elsewhere.
+            let link = kind.is_symlink() && is_generation;
+            return if link { Err(io::Error::other("it is a link")) } else { Ok(()) };
+        }
+        match owner(path) {
             Some(owner) if owner.store == self.maker.store => remove(path, &self.maker),
-            Some(_) => return Ok(()),
-            None if Uuid::try_parse(name).is_err() => return Ok(()),
+            Some(_) => Ok(()),
+            None if !is_generation => Ok(()),
             // Making or removing one was cut short.
             None if is_empty(path)? => fs::remove_dir(path),
             None => Err(io::Error::other("its owner cannot be read")),
-        };
-        removed
-            .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))
+        }
     }
 }
