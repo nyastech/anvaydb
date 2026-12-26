@@ -71,7 +71,8 @@ pub async fn restore(
 /// The checkpoint that is in the folder already, or the one that is wanted.
 async fn choose(places: &Places, path: &Path, wanted: Wanted) -> Result<Manifest, BackupError> {
     let wanted_id = wanted.checkpoint;
-    if let Some((id, details)) = Isolation::copied(path)?
+    let folder = path.to_owned();
+    if let Some((id, details)) = blocking(move || Isolation::copied(&folder)).await?
         && wanted_id.is_none_or(|wanted| wanted == id)
     {
         let manifest = Manifest::from_details(&details)?;

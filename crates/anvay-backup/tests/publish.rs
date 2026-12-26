@@ -368,3 +368,54 @@ async fn v10b_09_a_ledger_that_was_lost_is_stored_again() {
     let changes = restore_newest(&disks.places(), &disks.at("two")).await.unwrap().changes;
     assert_eq!(changes, 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_09_storing_a_lost_ledger_again_can_be_cut_off() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    // More than one part can have.
+    for number in 0..4500 {
+        shop.put(Action::Promote, number % 2 == 0);
+    }
+    shop.publisher.publish().await.unwrap();
+    let whole = shop.store.control_head().unwrap().sequence;
+    let ledger = files(&disks.at("ledger")).pop().unwrap().parent().unwrap().to_owned();
+    fs::remove_dir_all(&ledger).unwrap();
+    fs::create_dir(&ledger).unwrap();
+    shop.put(Action::Promote, true);
+    // The second part cannot be stored: something else has its name.
+    let first = shop.store.control_base().unwrap().sequence;
+    let first = shop.store.control_after(first, 1024 * 1024).unwrap();
+    let second = first.last().unwrap().sequence;
+    let mut second = shop.store.control_after(second, 1024 * 1024).unwrap();
+    second.retain(|entry| entry.sequence <= whole);
+    let end = second.last().unwrap().head();
+    let writer = shop.store.control_writer().unwrap().simple().to_string();
+    let (from, to, hash) = (second.first().unwrap().sequence, end.sequence, end.hash);
+    let taken = ledger.join(format!("{from:020}-{to:020}-{hash}-{writer}.jsonl"));
+    fs::create_dir(&taken).unwrap();
+    for _ in 0..2 {
+        assert!(shop.publisher.publish().await.is_err());
+        assert_eq!(shop.store.pending_control().unwrap().changes, 1);
+    }
+    fs::remove_dir(taken).unwrap();
+    shop.publisher.publish().await.unwrap();
+    drop(shop);
+    let restored = restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
+    assert_eq!(restored.changes, 4501);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_11_an_old_copy_stops_also_if_the_next_mark_was_lost() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    let known = disks.marks().len();
+    restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
+    let mut new = Shop::reopen(&disks.at("new"), disks.places());
+    new.put(Action::Promote, true);
+    new.publisher.publish().await.unwrap();
+    fs::remove_file(&disks.marks()[known]).unwrap();
+    assert!(matches!(shop.publisher.check().await, Err(BackupError::Replaced)));
+}

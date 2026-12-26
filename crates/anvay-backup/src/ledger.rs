@@ -51,15 +51,22 @@ impl Mark {
                 known += step;
             }
         }
+        match Self::after(place, store_id, known).await? {
+            None if known > 0 => Self::read(place, store_id, known).await,
+            newest => Ok(newest),
+        }
+    }
+
+    /// The newest mark, if there is any after this number.
+    pub async fn after(
+        place: &Place, store_id: Uuid, known: u64,
+    ) -> Result<Option<Self>, BackupError> {
         let keys = place.list_after(&store_id.to_string(), &mark_key(store_id, known)).await?;
         let number = |key: &String| {
             let name = key.rsplit('/').next()?.strip_suffix(".json")?;
             name.parse::<u64>().ok().filter(|number| *key == mark_key(store_id, *number))
         };
-        let newest = keys.iter().filter_map(number).max().unwrap_or(known);
-        if newest == 0 {
-            return Ok(None);
-        }
+        let Some(newest) = keys.iter().filter_map(number).max() else { return Ok(None) };
         let read = Self::read(place, store_id, newest).await?;
         read.map(Some).ok_or_else(|| place.unexpected("the newest mark is gone again"))
     }

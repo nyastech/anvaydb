@@ -35,7 +35,8 @@ impl Publisher {
     pub async fn check(&mut self) -> Result<(), BackupError> {
         let store_id = self.store.store_id();
         match &self.mark {
-            Some(mark) => match Mark::read(&self.places.mark, store_id, mark.number + 1).await? {
+            // Not only the next one, which could have been lost.
+            Some(mark) => match Mark::after(&self.places.mark, store_id, mark.number).await? {
                 Some(next) => self.adopt(next).await,
                 None => self.confirm(mark).await,
             },
@@ -142,6 +143,7 @@ impl Publisher {
             return Ok(());
         }
         if let Some(part) = &self.part
+            && part.ends_at(mark.head)
             && part.is_in(ledger).await?
         {
             return Ok(());
@@ -151,13 +153,16 @@ impl Publisher {
             return Ok(());
         }
         tracing::warn!("the ledger lacks what its mark says, so all of it is stored again");
+        let mut last = None;
         while from < end {
             let store = Arc::clone(&self.store);
             let mut entries = blocking(move || store.control_after(from, MOST_BYTES)).await?;
             entries.retain(|entry| entry.sequence <= end);
             let (part, head) = Part::create(ledger, mark.store_id, mark.writer, &entries).await?;
-            (self.part, from) = (Some(part), head.sequence);
+            // Only the last one tells that all are there. This can be cut off at any of them.
+            (last, from) = (Some(part), head.sequence);
         }
+        self.part = last;
         Ok(())
     }
 }
