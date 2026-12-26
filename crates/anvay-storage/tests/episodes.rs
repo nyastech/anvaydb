@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anvay_core::{Action, CaptureRequest, Decision, Modality};
 use anvay_storage::{Episode, Identity, Store, StoreError};
 use serde_json::json;
-use support::erasures::{erase, eraser, purge, rewrite};
+use support::erasures::{erase, eraser, left_in_files, purge, rewrite};
 use support::facts::{at, scope};
 use support::reviews::{agent, belief, rejection, send_review, tally, topic, with};
 use support::{NOW, SCOPE, database, grant, open, request};
@@ -64,10 +64,7 @@ fn v08a_17_an_episode_has_the_events_that_are_left_in_order_and_feedback_first()
     purge(&store);
     assert_eq!(episode(&store, &caller, "run:1", 8), None);
     assert!(rewrite(&store).unwrap());
-    let files = std::fs::read_dir(dir.path().join("db")).unwrap();
-    let left = files.map(|file| std::fs::read(file.unwrap().path()).unwrap());
-    let label = b"conversation:9";
-    assert_eq!(left.filter(|file| file.windows(label.len()).any(|part| part == label)).count(), 0);
+    assert_eq!(left_in_files(dir.path(), &[b"conversation:9"]), Vec::<String>::new());
 }
 
 #[test]

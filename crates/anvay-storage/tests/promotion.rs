@@ -6,7 +6,7 @@ mod support;
 use anvay_core::{Action, Decision};
 use anvay_storage::{Identity, Promotion, Question, Store, StoreError};
 use serde_json::{Value, json};
-use support::erasures::{erase, purge, rewrite};
+use support::erasures::{erase, left_in_files, purge, rewrite};
 use support::facts::{at, scope};
 use support::reviews::{POLICIES, agent, person, promotion, rejection, send_review, topic, with};
 use support::{NOW, SCOPE, grant, open};
@@ -154,10 +154,8 @@ fn v08a_14_a_policy_goes_with_the_last_review_behind_it() {
         purge(&store);
     }
     assert!(rewrite(&store).unwrap());
-    let files = std::fs::read_dir(dir.path().join("db")).unwrap();
-    let left = files.map(|file| std::fs::read(file.unwrap().path()).unwrap());
     let word = b"They do not reach buyers.";
-    assert_eq!(left.filter(|file| file.windows(word.len()).any(|part| part == word)).count(), 0);
+    assert_eq!(left_in_files(dir.path(), &[word]), Vec::<String>::new());
 }
 
 #[test]

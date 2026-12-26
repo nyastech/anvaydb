@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use anvay_core::{Decision, Principal};
 use anvay_storage::{FaultPoint, Options, Store, StoreError};
 use serde_json::{Value, json};
-use support::erasures::{erase, purge, rewrite};
+use support::erasures::{erase, left_in_files, purge, rewrite};
 use support::facts::scope;
 use support::reviews::{agent, belief, rejection, review_request, send_review, tally, topic, with};
 use support::{NOW, SCOPE, database, open};
@@ -93,12 +93,7 @@ fn v08a_06_a_copy_keeps_the_vote_and_without_any_the_names_are_gone_from_all_fil
     assert!(store.beliefs_changed_after(caller.tenant(), &scope(SCOPE), before).unwrap());
     assert!(store.belief_to_index(caller.tenant(), belief_id).unwrap().is_none());
     assert!(rewrite(&store).unwrap());
-    for file in std::fs::read_dir(dir.path().join("db")).unwrap() {
-        let bytes = std::fs::read(file.unwrap().path()).unwrap();
-        for word in ["q4zk9", "x7wq2"] {
-            assert!(!bytes.windows(word.len()).any(|part| part == word.as_bytes()), "{word}");
-        }
-    }
+    assert_eq!(left_in_files(dir.path(), &[b"q4zk9", b"x7wq2"]), Vec::<String>::new());
 }
 
 #[test]

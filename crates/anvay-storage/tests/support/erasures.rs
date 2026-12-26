@@ -1,6 +1,9 @@
 //! Events that are erased.
 #![allow(dead_code)] // Each test file uses its own part of these helpers.
 
+use std::io::ErrorKind;
+use std::path::Path;
+
 use anvay_core::{Action, CaptureRequest};
 use anvay_storage::{Erased, FactRequest, Identity, Store, StoreError};
 use uuid::Uuid;
@@ -43,6 +46,26 @@ pub fn rewrite(store: &Store) -> Result<bool, StoreError> {
         }
     }
     Ok(false)
+}
+
+/// What every file of the database has, or nothing if one vanished meanwhile.
+fn contents(dir: &Path) -> Option<Vec<Vec<u8>>> {
+    let files = std::fs::read_dir(dir.join("db")).unwrap();
+    let read = |path| match std::fs::read(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        bytes => Some(bytes.unwrap()),
+    };
+    files.map(|file| read(file.unwrap().path())).collect()
+}
+
+/// Which of these words any file of the database has. An open store removes files at any
+/// time, and what one had may then be in a newer one, so it looks again.
+pub fn left_in_files(dir: &Path, words: &[&[u8]]) -> Vec<String> {
+    let files = (0..100).find_map(|_| contents(dir)).unwrap();
+    let is_left = |word: &&&[u8]| {
+        files.iter().any(|file| file.windows(word.len()).any(|part| part == **word))
+    };
+    words.iter().filter(is_left).map(|word| format!("{word:?}")).collect()
 }
 
 pub fn from(source: Uuid, fact: FactRequest) -> FactRequest {

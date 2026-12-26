@@ -11,7 +11,7 @@ use anvay_core::{Action, CaptureRequest, Content, Decision};
 use anvay_storage::{Identity, Options, Store, StoreError};
 use rocksdb::IteratorMode;
 use serde_json::{Value, json};
-use support::erasures::{erase, purge, rewrite};
+use support::erasures::{erase, left_in_files, purge, rewrite};
 use support::facts::scope;
 use support::reviews::{
     agent, belief, person, promotion, rejection, review_request, send_review, tally, topic, with,
@@ -23,16 +23,6 @@ const VOTE: u8 = 33;
 const THREAD: u8 = 35;
 const PROMOTION: u8 = 38;
 const ERASURE: u8 = 25;
-
-/// Which of these words any file of the database has.
-fn left_in_files(dir: &Path, words: &[&[u8]]) -> Vec<String> {
-    let files = std::fs::read_dir(dir.join("db")).unwrap();
-    let files: Vec<_> = files.map(|file| std::fs::read(file.unwrap().path()).unwrap()).collect();
-    let is_left = |word: &&&[u8]| {
-        files.iter().any(|file| file.windows(word.len()).any(|part| part == **word))
-    };
-    words.iter().filter(is_left).map(|word| format!("{word:?}")).collect()
-}
 
 type Entry = (Box<[u8]>, Box<[u8]>);
 
