@@ -1,6 +1,6 @@
 //! Measures the text index, how soon events become searchable, and recall under
 //! load. Prints JSON. See `verification/V05a`, `V03b`, `V06a`,
-//! `V07`, `V09a`, `V09b` and `V10a`.
+//! `V07`, `V08a`, `V09a`, `V09b` and `V10a`.
 
 mod data;
 mod erase;
@@ -12,6 +12,7 @@ mod provider;
 mod quality;
 mod recall;
 mod server;
+mod split;
 mod vectors;
 mod visibility;
 
@@ -45,6 +46,9 @@ enum Measure {
     /// Prints the queries of V09b with what text search finds, one per line.
     /// The committed file must not change once vector search exists.
     Freeze,
+    /// Prints the questions of V08a, one per line. The committed file must not change once
+    /// recall returns beliefs.
+    FreezeSplit,
 }
 
 #[derive(Parser)]
@@ -197,6 +201,7 @@ async fn main() -> Result<()> {
             let dir = tempfile::tempdir_in(&args.fill_dir)?;
             frozen::write(&frozen::build(dir.path())?, std::io::stdout().lock())
         }
+        Measure::FreezeSplit => split::write(std::io::stdout().lock()),
         Measure::Recall => {
             let mut runs = Vec::new();
             let outcome = recall::run(&args, &mut runs).await;

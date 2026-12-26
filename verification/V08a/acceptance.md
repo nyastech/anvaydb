@@ -16,6 +16,10 @@
     for such a campaign. The upper end of the 95% interval of the change is at most 0.
   - Wrongly avoided subjects, such as directories in a search for suppliers: the upper end
     is at most one percentage point.
+  - The rule also applies the campaign to events, so beliefs gain nothing from that. It counts
+    what rejects and what approves the subject, and proposes it unless more rejects it.
+  - Both rates are ratios of sums over the questions. The interval of their paired change
+    treats the questions of one scope as one, since they share reviewers and events.
   - The split and the rule are committed before the code of recall, and are not changed to fit
     the result. They are synthetic, so they do not show how much real campaigns gain.
 - Unsupported claims are 0: every belief that is returned has the votes that it shows, from
