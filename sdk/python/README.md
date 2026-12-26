@@ -55,7 +55,8 @@ Erase events, with all that rests only on them. This cannot be undone:
 
 ```python
 erased = client.erase(scope, [captured.event_id])  # Nothing finds them any more.
-client.wait_until_erased(erased)  # No file of the server has their data any more.
+assert not erased.not_found       # These are not in this scope, and may exist in another.
+client.wait_until_erased(erased)  # No file of the server has the data of those it found.
 ```
 
 - `pack.semantic` says whether the search by meaning was `ok`, `partial`,
