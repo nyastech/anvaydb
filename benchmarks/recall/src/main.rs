@@ -1,17 +1,21 @@
 //! Measures the text index, how soon events become searchable, and recall under
 //! load. Prints JSON. See `verification/V05a`, `V03b`, `V06a`,
-//! `V07`, `V09a`, `V09b` and `V10a`.
+//! `V07`, `V08a`, `V09a`, `V09b` and `V10a`.
 
+mod beliefs;
 mod data;
 mod erase;
 mod facts;
 mod frozen;
 mod hybrid;
 mod index;
+mod learned;
+mod policies;
 mod provider;
 mod quality;
 mod recall;
 mod server;
+mod split;
 mod vectors;
 mod visibility;
 
@@ -39,12 +43,16 @@ enum Measure {
     Hybrid,
     Facts,
     Erase,
+    Beliefs,
     /// Prints the address of a synthetic embedding provider, and serves it until
     /// stopped.
     Provider,
     /// Prints the queries of V09b with what text search finds, one per line.
     /// The committed file must not change once vector search exists.
     Freeze,
+    /// Prints the questions of V08a, one per line. The committed file must not change once
+    /// recall returns beliefs.
+    FreezeSplit,
 }
 
 #[derive(Parser)]
@@ -162,6 +170,22 @@ async fn measure_erasures(args: &Args) -> Result<()> {
     outcome
 }
 
+async fn measure_beliefs(args: &Args) -> Result<()> {
+    let (mut runs, mut decided) = (Vec::new(), Vec::new());
+    let outcome = beliefs::run(args, &mut runs, &mut decided).await;
+    let metrics = beliefs::metrics(&runs, &decided);
+    let changes = learned::changes(&decided);
+    let report = json!({ "beliefs": runs, "decided": decided, "changes": changes });
+    print(args, &outcome, &metrics, report)?;
+    outcome
+}
+
+async fn serve_provider() -> Result<()> {
+    let url = provider::start(hybrid::PROVIDER_DELAY).await?;
+    writeln!(std::io::stdout(), "{url}")?;
+    std::future::pending().await
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
@@ -187,16 +211,14 @@ async fn main() -> Result<()> {
         }
         Measure::Facts => measure_facts(&args).await,
         Measure::Erase => measure_erasures(&args).await,
+        Measure::Beliefs => measure_beliefs(&args).await,
         Measure::Hybrid => measure_hybrid(&args).await,
-        Measure::Provider => {
-            let url = provider::start(hybrid::PROVIDER_DELAY).await?;
-            writeln!(std::io::stdout(), "{url}")?;
-            std::future::pending().await
-        }
+        Measure::Provider => serve_provider().await,
         Measure::Freeze => {
             let dir = tempfile::tempdir_in(&args.fill_dir)?;
             frozen::write(&frozen::build(dir.path())?, std::io::stdout().lock())
         }
+        Measure::FreezeSplit => split::write(std::io::stdout().lock()),
         Measure::Recall => {
             let mut runs = Vec::new();
             let outcome = recall::run(&args, &mut runs).await;

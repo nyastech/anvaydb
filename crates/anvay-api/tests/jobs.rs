@@ -218,7 +218,9 @@ async fn v04_07_repeated_failures_back_off_and_then_stop() {
         let full = (FIRST * 2_u32.pow(attempt)).min(LONGEST);
         assert!(*delay > full / 2 && *delay <= full);
     }
-    assert_ne!(delays[0], POLICY.delay(Uuid::from_u128(1), 1));
+    // Two events have the same delay once in 256 times, but not all of these.
+    let differs = |id| POLICY.delay(Uuid::from_u128(id), 1) != delays[0];
+    assert!((1..=8).any(differs));
     let total: Duration = delays.iter().sum();
     assert!(elapsed >= total && elapsed < total + Duration::from_secs(5), "{elapsed:?} {total:?}");
 

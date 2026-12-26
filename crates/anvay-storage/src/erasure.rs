@@ -51,9 +51,21 @@ pub struct Erasure {
     events_to: u64,
     /// Whether a claim rested on them.
     had_facts: bool,
+    /// Whether one of them had a vote, belonged to an episode or was behind a policy. Older
+    /// versions did not store it.
+    #[serde(default)]
+    had_votes: bool,
+    /// Whether one of them had a vote.
+    #[serde(default)]
+    had_reviews: bool,
 }
 
 impl Erasure {
+    /// Its first change, if it has purged votes. These may have replaced earlier ones.
+    pub(crate) fn purged_votes(&self) -> Option<u64> {
+        self.had_reviews.then_some(self.first_change)
+    }
+
     /// The number of events.
     #[must_use]
     pub const fn events(&self) -> u64 {
@@ -146,46 +158,70 @@ impl Store {
             return Ok(done);
         }
         done.erased = found.len();
-        done.erasures.insert(self.hide(tenant, scope, identity.principal(), &found, now)?);
+        let ids = found.iter().map(|(event_id, _)| *event_id).collect();
+        // Policies of other scopes for which no review is left then.
+        let mut all = vec![(scope.clone(), found)];
+        all.extend(self.unsupported(tenant, &ids)?);
+        // The caller may not know the other scopes, so they are not named.
+        done.erasures.extend(self.hide(tenant, identity.principal(), &all, now)?.first());
         Ok(done)
     }
 
-    /// The caller must hold the coordinator lock.
+    /// Hides events of several scopes in one write, with an erasure for each scope. The
+    /// caller must hold the coordinator lock.
     fn hide(
-        &self, tenant: Uuid, scope: &ScopePath, actor: &Principal, found: &[(Uuid, u64)],
+        &self, tenant: Uuid, actor: &Principal, all: &[(ScopePath, Vec<(Uuid, u64)>)],
         now: Timestamp,
+    ) -> Result<Vec<Uuid>, StoreError> {
+        let mut batch = WriteBatch::default();
+        let events: usize = all.iter().map(|(_, found)| found.len()).sum();
+        let last = self.advance(&mut batch, &sequence_key(tenant), events as u64)?;
+        let last_control = self.advance(&mut batch, CONTROL_SEQUENCE, all.len() as u64)?;
+        let mut first_change = last + 1 - events as u64;
+        let mut ids = Vec::with_capacity(all.len());
+        for ((scope, found), control_sequence) in
+            all.iter().zip(last_control + 1 - all.len() as u64..)
+        {
+            let sequences = || found.iter().map(|(_, sequence)| *sequence);
+            let last_change = first_change + found.len() as u64 - 1;
+            let erasure = Erasure {
+                scope: scope.clone(),
+                actor: actor.clone(),
+                control_sequence,
+                requested_at: now,
+                state: ErasureState::Hidden { purged_to: first_change - 1 },
+                first_change,
+                last_change,
+                events_from: sequences().min().unwrap_or(0),
+                events_to: sequences().max().unwrap_or(0),
+                had_facts: false,
+                had_votes: false,
+                had_reviews: false,
+            };
+            ids.push(self.hide_scope(&mut batch, tenant, &erasure, found)?);
+            first_change = last_change + 1;
+        }
+        self.commit(batch)?;
+        Ok(ids)
+    }
+
+    fn hide_scope(
+        &self, batch: &mut WriteBatch, tenant: Uuid, erasure: &Erasure, found: &[(Uuid, u64)],
     ) -> Result<Uuid, StoreError> {
         let id = Uuid::now_v7();
-        let mut batch = WriteBatch::default();
-        let last_change =
-            self.advance(&mut batch, &sequence_key(tenant), found.len().try_into().unwrap_or(0))?;
-        let first_change = last_change + 1 - found.len() as u64;
-        for ((event_id, sequence), change) in found.iter().zip(first_change..) {
-            self.delete(&mut batch, EVENTS, &location_key(tenant, *event_id))?;
+        let scope = &erasure.scope;
+        for ((event_id, sequence), change) in found.iter().zip(erasure.first_change..) {
+            self.delete(batch, EVENTS, &location_key(tenant, *event_id))?;
             let entry = ErasedEvent { erasure: id, scope: scope.clone(), sequence: *sequence };
-            self.put(&mut batch, ERASURES, &erased_key(tenant, *event_id), &entry)?;
-            self.log_change(&mut batch, tenant, change, Change::Remove { event_id: *event_id })?;
+            self.put(batch, ERASURES, &erased_key(tenant, *event_id), &entry)?;
+            self.log_change(batch, tenant, change, Change::Remove { event_id: *event_id })?;
         }
         // Until the search has followed, erased events can take the places of others there.
-        self.mark_scope(&mut batch, tenant, scope, last_change)?;
-        let sequences = || found.iter().map(|(_, sequence)| *sequence);
-        let erasure = Erasure {
-            scope: scope.clone(),
-            actor: actor.clone(),
-            control_sequence: self.advance(&mut batch, CONTROL_SEQUENCE, 1)?,
-            requested_at: now,
-            state: ErasureState::Hidden { purged_to: first_change - 1 },
-            first_change,
-            last_change,
-            events_from: sequences().min().unwrap_or(0),
-            events_to: sequences().max().unwrap_or(0),
-            had_facts: false,
-        };
-        self.put(&mut batch, ERASURES, &erasure_key(tenant, id), &erasure)?;
-        self.put(&mut batch, ERASURES, &unfinished_key(tenant, id), &true)?;
+        self.mark_scope(batch, tenant, scope, erasure.last_change)?;
+        self.put(batch, ERASURES, &erasure_key(tenant, id), erasure)?;
+        self.put(batch, ERASURES, &unfinished_key(tenant, id), &true)?;
         let erasing = self.erasing(tenant, scope)?;
-        self.put(&mut batch, ERASURES, &erasing_key(tenant, scope), &(erasing + 1))?;
-        self.commit(batch)?;
+        self.put(batch, ERASURES, &erasing_key(tenant, scope), &(erasing + 1))?;
         Ok(id)
     }
 
@@ -256,6 +292,25 @@ impl Store {
     ) -> Result<bool, StoreError> {
         let key = erased_key(tenant, event_id);
         Ok(view.get_pinned_cf(self.family(ERASURES)?, key)?.is_some())
+    }
+
+    /// The first change of the erasure that covers an event, if there is one. If that is
+    /// damaged, it is as if the erasure came last, so that no replaced decision returns.
+    pub(crate) fn erased_by(
+        &self, view: &Snapshot<'_>, tenant: Uuid, event_id: Uuid,
+    ) -> Result<Option<u64>, StoreError> {
+        let first = || -> Result<Option<u64>, StoreError> {
+            let entry: Option<ErasedEvent> =
+                self.get_at(view, ERASURES, &erased_key(tenant, event_id))?;
+            let Some(entry) = entry else { return Ok(None) };
+            let erasure: Option<Erasure> =
+                self.get_at(view, ERASURES, &erasure_key(tenant, entry.erasure))?;
+            Ok(Some(erasure.ok_or(StoreError::Corrupt)?.first_change))
+        };
+        match first() {
+            Err(error) if error.is_damage() => Ok(Some(u64::MAX)),
+            first => first,
+        }
     }
 
     /// How many erasures of the scope are not purged.

@@ -1,9 +1,12 @@
 //! Finds the events of one scope that match a query, for callers who may see
 //! them. See `docs/decisions/0007-text-search.md`.
 
+mod beliefs;
+mod episodes;
 mod facts;
 mod merge;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anvay_core::{Action, Modality, Principal, ScopePath, Timestamp};
@@ -12,6 +15,8 @@ use anvay_storage::{Event, Identity, Store, StoreError, UnitVector, VectorSet};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub use self::beliefs::FoundBelief;
+pub use self::episodes::FoundEpisode;
 pub use self::facts::FoundFact;
 
 /// Candidates fetched beyond the limit, in case some have changed since.
@@ -47,6 +52,24 @@ pub struct Question<'a> {
     pub limit: usize,
     /// The most facts to return.
     pub facts: usize,
+    /// The most beliefs to return.
+    pub beliefs: usize,
+    /// The most episodes to return.
+    pub episodes: usize,
+    /// What the answer is for, with names as a [`anvay_core::Topic`] writes them. Beliefs
+    /// that hold only in other campaigns are left out.
+    pub campaign: &'a BTreeMap<String, String>,
+}
+
+static EVERYWHERE: BTreeMap<String, String> = BTreeMap::new();
+
+impl<'a> Question<'a> {
+    /// Asks for nothing yet. Set the limits of what is wanted.
+    #[must_use]
+    pub fn new(text: &'a str) -> Self {
+        let campaign = &EVERYWHERE;
+        Self { text, meaning: Meaning::Off, limit: 0, facts: 0, beliefs: 0, episodes: 0, campaign }
+    }
 }
 
 /// How far the search by meaning went.
@@ -86,6 +109,8 @@ pub struct Found {
 }
 
 /// Results, best first.
+// Each says something different that a caller may have to know.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pack {
     pub events: Vec<Found>,
@@ -94,6 +119,14 @@ pub struct Pack {
     /// Facts that match may have been left out: for the limit, the text budget, or
     /// because too much would have to be read.
     pub more_facts: bool,
+    /// The best matches, and of these the ones with the clearest votes first.
+    pub beliefs: Vec<FoundBelief>,
+    /// Beliefs that match may have been left out, for the same reasons as facts.
+    pub more_beliefs: bool,
+    /// Beliefs that match were left out, since they hold in other campaigns.
+    pub other_campaigns: bool,
+    /// Of the events that were found, in their order.
+    pub episodes: Vec<FoundEpisode>,
     /// False if the scope has events that the search could not see yet.
     pub up_to_date: bool,
     pub semantic: Semantic,
@@ -133,7 +166,9 @@ impl Recall {
         clock: impl FnOnce() -> Timestamp,
     ) -> Result<Candidates, RecallError> {
         self.store.check_access(identity, scope, Action::Recall, clock)?;
-        let Question { text, meaning, limit, .. } = *question;
+        let Question { text, meaning, limit, episodes, .. } = *question;
+        // Episodes are those of the events found, also if nobody asked for these.
+        let limit = if limit == 0 { episodes } else { limit };
         let semantic = match meaning {
             Meaning::Off => Semantic::Off,
             Meaning::Unavailable => Semantic::Unavailable,
@@ -214,14 +249,26 @@ impl Recall {
             let pack = if allowed {
                 let found = self.search(identity, &scope, question, &clock);
                 permitted(found.and_then(|found| {
-                    // First, as they are short and never cut.
-                    let most = if question.limit == 0 { share } else { share / 2 };
+                    let beliefs = self.beliefs(identity, &scope, question, share / 4, &clock)?;
+                    // Before events, as they are short and never cut.
+                    // Kept free, since only the events tell which episodes there are.
+                    let aside = if question.episodes > 0 { share / 8 } else { 0 };
+                    let left = share - beliefs.bytes - aside;
+                    let most = if question.limit == 0 { left } else { share / 2 };
                     let facts = self.facts(identity, &scope, question, most, &clock)?;
-                    let left = share - facts.bytes;
+                    let left = left - facts.bytes;
                     let mut pack = self.deliver(identity, found, left, &clock)?;
-                    pack.up_to_date &= facts.up_to_date;
+                    pack.episodes =
+                        self.episodes(identity, &scope, question, &pack.events, aside, &clock)?;
+                    if question.limit == 0 {
+                        pack.events.clear();
+                    }
+                    pack.up_to_date &= facts.up_to_date && beliefs.up_to_date;
                     pack.more_facts = facts.more;
                     pack.facts = facts.found;
+                    pack.more_beliefs = beliefs.more;
+                    pack.other_campaigns = beliefs.elsewhere;
+                    pack.beliefs = beliefs.found;
                     Ok(pack)
                 }))?
             } else {
@@ -257,7 +304,17 @@ impl Recall {
             })?;
             up_to_date &= unchanged;
         }
-        Ok(Pack { events, facts: Vec::new(), more_facts: false, up_to_date, semantic })
+        Ok(Pack {
+            events,
+            facts: Vec::new(),
+            more_facts: false,
+            beliefs: Vec::new(),
+            more_beliefs: false,
+            other_campaigns: false,
+            episodes: Vec::new(),
+            up_to_date,
+            semantic,
+        })
     }
 }
 

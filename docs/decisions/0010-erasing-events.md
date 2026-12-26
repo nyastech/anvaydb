@@ -96,7 +96,9 @@ files with vectors.
 - The hash of an erased content can stay in old blocks of files with keys until RocksDB
   compacts them in its normal course.
 - What was sent to an embedding provider before the erasure is not recalled from there. A
-  text that was read just before can still be sent just after it. It is not sent again.
+  text that was read just before can still be sent just after it. If the provider refuses
+  a text, the server checks that the event is still there before it sends a shorter part. An
+  erasure in the moment between that check and the sending is not noticed.
 - A reply that was being sent while the erasure was acknowledged still arrives.
 - File systems and disks can keep old blocks. Use an encrypted disk if that matters.
 - Copies made of the data directory are not reached. Phase 7 covers backups.

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
-use anvay_core::{Modality, Principal, ScopePath};
-use anvay_recall::{Found, FoundFact, Pack, Semantic};
+use anvay_core::{Decision, Modality, Principal, ScopePath};
+use anvay_recall::{Found, FoundBelief, FoundEpisode, FoundFact, Pack, Semantic};
 use serde::Serialize;
 use uuid::Uuid;
 
@@ -60,17 +60,74 @@ fn fact(found: &FoundFact) -> Result<FactItem<'_>, ApiError> {
     })
 }
 
+/// A belief without its reviews. A lookup returns those.
+#[derive(Serialize)]
+struct BeliefItem<'a> {
+    id: Uuid,
+    text: &'a str,
+    subject: &'a str,
+    campaign: &'a BTreeMap<String, String>,
+    decision: Option<Decision>,
+    approvals: u32,
+    rejections: u32,
+    /// Older ones were not counted.
+    more_reviews: bool,
+    score: f64,
+    /// The newest events behind the votes on each side.
+    approved_by: &'a [Uuid],
+    rejected_by: &'a [Uuid],
+}
+
+fn belief(found: &FoundBelief) -> BeliefItem<'_> {
+    BeliefItem {
+        id: found.belief_id,
+        text: &found.text,
+        subject: &found.topic.subject,
+        campaign: &found.topic.campaign,
+        decision: found.decision,
+        approvals: found.approvals,
+        rejections: found.rejections,
+        more_reviews: found.more_reviews,
+        score: found.score(),
+        approved_by: &found.approved_by,
+        rejected_by: &found.rejected_by,
+    }
+}
+
+#[derive(Serialize)]
+struct EpisodeItem<'a> {
+    id: &'a str,
+    text: &'a str,
+    events: &'a [Uuid],
+    event_count: usize,
+    more_events: bool,
+    context: FactContext,
+    ended_at: String,
+}
+
+fn episode(found: &FoundEpisode) -> Result<EpisodeItem<'_>, ApiError> {
+    Ok(EpisodeItem {
+        id: &found.label,
+        text: &found.text,
+        events: &found.events,
+        event_count: found.count,
+        more_events: found.more,
+        context: FactContext { observed_at: time(found.started_at)? },
+        ended_at: time(found.ended_at)?,
+    })
+}
+
 /// A layer that was not asked for is left out.
 #[derive(Serialize)]
 struct Layers<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     events: Option<Vec<Item<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    episodes: Option<[(); 0]>,
+    episodes: Option<Vec<EpisodeItem<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     facts: Option<Vec<FactItem<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    beliefs: Option<[(); 0]>,
+    beliefs: Option<Vec<BeliefItem<'a>>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     understanding: Option<[(); 0]>,
 }
@@ -85,6 +142,8 @@ struct Index {
 struct Answer<'a> {
     layers: Layers<'a>,
     more_facts: bool,
+    more_beliefs: bool,
+    other_campaigns: bool,
     index: Index,
     semantic: &'static str,
 }
@@ -120,13 +179,14 @@ fn item(found: &Found) -> Result<Item<'_>, ApiError> {
 fn answer<'a>(pack: &'a Pack, include: &[Layer]) -> Result<Answer<'a>, ApiError> {
     let events: Vec<_> = pack.events.iter().map(item).collect::<Result<_, _>>()?;
     let facts: Vec<_> = pack.facts.iter().map(fact).collect::<Result<_, _>>()?;
-    let empty = |layer| include.contains(&layer).then_some([]);
+    let beliefs = pack.beliefs.iter().map(belief).collect();
+    let episodes = pack.episodes.iter().map(episode).collect::<Result<_, _>>()?;
     let layers = Layers {
         events: include.contains(&Layer::Events).then_some(events),
-        episodes: empty(Layer::Episodes),
+        episodes: include.contains(&Layer::Episodes).then_some(episodes),
         facts: include.contains(&Layer::Facts).then_some(facts),
-        beliefs: empty(Layer::Beliefs),
-        understanding: empty(Layer::Understanding),
+        beliefs: include.contains(&Layer::Beliefs).then_some(beliefs),
+        understanding: include.contains(&Layer::Understanding).then_some([]),
     };
     let semantic = match pack.semantic {
         Semantic::Off => "off",
@@ -135,7 +195,14 @@ fn answer<'a>(pack: &'a Pack, include: &[Layer]) -> Result<Answer<'a>, ApiError>
         Semantic::Unavailable => "unavailable",
     };
     let index = Index { up_to_date: pack.up_to_date };
-    Ok(Answer { layers, more_facts: pack.more_facts, index, semantic })
+    Ok(Answer {
+        layers,
+        more_facts: pack.more_facts,
+        more_beliefs: pack.more_beliefs,
+        other_campaigns: pack.other_campaigns,
+        index,
+        semantic,
+    })
 }
 
 pub fn render(pack: &Pack, include: &[Layer]) -> Result<Vec<u8>, ApiError> {

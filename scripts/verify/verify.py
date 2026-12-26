@@ -654,6 +654,75 @@ def check_erasures(workload: dict, runs: list, shares: list, metrics: dict) -> l
     })
 
 
+def ratio_change(rows: list) -> float:
+    """The upper end of the 95% interval of the change of a ratio of sums. Each row has its
+    group, and for both kinds whether it counts and whether it hits. A group counts as one
+    observation. See benchmarks/recall/src/learned.rs."""
+    totals = [sum(row[kind][0] for row in rows) for kind in (1, 2)]
+    shares = [sum(row[kind][0] and row[kind][1] for row in rows) / totals[kind - 1] for kind in (1, 2)]
+    groups = {}
+    for group, *kinds in rows:
+        parts = [counts * (hits - share) / total for (counts, hits), share, total in zip(kinds, shares, totals)]
+        groups[group] = groups.get(group, 0.0) + parts[1] - parts[0]
+    square = sum(value * value for value in groups.values())
+    return shares[1] - shares[0] + 1.96 * math.sqrt(square * len(groups) / (len(groups) - 1))
+
+
+def check_beliefs(workload: dict, runs: list, decided: list, frozen: str, shares: list, metrics: dict) -> list[str]:
+    counts = ("run", "events", "reviews", "copies", "scopes", "beliefs_per_scope", "clients", "recalls", "captures")
+    counts += ("stale", "errors", "claims", "unsupported_claims", "policies", "unsupported_policies", "peak_rss_kib")
+    if problem := problem_in_runs(runs, counts, ("recall", "capture")):
+        return [problem]
+    if sorted(run["run"] for run in runs) != list(range(workload["runs"])):
+        return ["raw report does not hold each run exactly once"]
+    for run in runs:
+        number = run["run"]
+        fixed = ("events", "reviews", "scopes", "beliefs_per_scope", "clients", "policies")
+        if any(run[name] != workload[name] for name in fixed) or not run["peak_rss_kib"]:
+            return [f"run {number} did not measure the workload"]
+        if abs(100 * run["copies"] / run["reviews"] - workload["copied_percent"]) > 5:
+            return [f"run {number} did not measure the workload"]
+        # Nearly all beliefs have a review.
+        if not 0.99 <= run["claims"] / (run["scopes"] * run["beliefs_per_scope"]) <= 1:
+            return [f"run {number} did not check its beliefs"]
+        if not is_time(run["seconds"]) or run["seconds"] < 0.95 * workload["seconds"]:
+            return [f"run {number} was too short"]
+        for name, rate in (("recalls", "recalls_per_second"), ("captures", "reviews_per_second")):
+            if run[name] < 0.95 * workload[rate] * run["seconds"]:
+                return [f"run {number} did not keep up its {name}"]
+    if not all(len(share) == 2 and is_count(share[0]) and is_count(share[1] + 1) for share in shares):
+        return ["raw report holds an unusable share of the model"]
+    questions = [json.loads(line) for line in frozen.splitlines()[1:]]
+    if len(questions) != workload["split_queries"] or len(decided) != len(questions):
+        return ["raw report does not hold each question of the split"]
+    answers = [(each["by_events"], each["by_beliefs"]) for each in decided]
+    if any(type(answer) is not bool for pair in answers for answer in pair):
+        return ["raw report holds an unusable decision"]
+    if not all(any(column) for column in zip(*answers)):
+        return ["raw report has no subject that was proposed"]
+    pairs = [(question["workspace"], question["rejected"], pair) for question, pair in zip(questions, answers)]
+    return unlike(metrics, {
+        "model_changes": sum(changes for changes, _ in shares),
+        "model_mismatches": sum(wrong for _, wrong in shares),
+        "belief_runs": len(runs),
+        "belief_recall_p95_ms": statistics.median_low([run["recall"]["p95"] for run in runs]),
+        "capture_p95_ms": statistics.median_low([run["capture"]["p95"] for run in runs]),
+        "stale_answers": sum(run["stale"] for run in runs),
+        "belief_errors": sum(run["errors"] for run in runs),
+        "unsupported_claims": sum(run["unsupported_claims"] for run in runs),
+        "unsupported_policies": sum(run["unsupported_policies"] for run in runs),
+        "split_queries": len(decided),
+        # Not measured: the benchmark configures no model.
+        "model_calls": 0,
+        "repeated_rejection_change_upper": ratio_change(
+            [(group, *((proposed, rejected) for proposed in pair)) for group, rejected, pair in pairs]
+        ),
+        "wrongly_avoided_change_upper": ratio_change(
+            [(group, *((not rejected, not proposed) for proposed in pair)) for group, rejected, pair in pairs]
+        ),
+    })
+
+
 def nearest_rank(values: list, percent: int) -> float:
     return sorted(values)[math.ceil(len(values) * percent / 100) - 1]
 
@@ -666,6 +735,7 @@ def check_raw(
     index, visibility, recalls, starts = [], [], [], []
     batches, vectors, hybrid, quality = [], [], [], None
     facts, changes, erasures, model = [], [], [], []
+    beliefs, decided = [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -689,6 +759,8 @@ def check_raw(
         changes += report.get("oracle", [])
         erasures += report.get("erasures", [])
         model += report.get("model", [])
+        beliefs += report.get("beliefs", [])
+        decided += report.get("decided", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
@@ -704,6 +776,9 @@ def check_raw(
         return check_hybrid(workload, hybrid, quality, frozen, metrics)
     if "corrections_per_second" in workload:
         return check_facts(workload, facts, changes, metrics)
+    if "split_queries" in workload:
+        frozen = show(ref, "benchmarks/recall/frozen/campaign-split.jsonl").decode()
+        return check_beliefs(workload, beliefs, decided, frozen, model, metrics)
     if "erasures" in workload:
         return check_erasures(workload, erasures, model, metrics)
     if "backlog" in workload:

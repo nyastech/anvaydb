@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::{Erasure, ErasureState, Unfinished, erasure_key, unfinished_key};
 use crate::capture::event_key;
 use crate::format::sync;
-use crate::keys::{ERASURES, EVENTS, FAMILIES, KNOWLEDGE, Key, Kind, META, VECTORS};
+use crate::keys::{BELIEFS, ERASURES, EVENTS, FAMILIES, KNOWLEDGE, Key, Kind, META, VECTORS};
 use crate::vectors::end_of;
 use crate::{Store, StoreError, wal};
 
@@ -56,6 +56,17 @@ fn manifests(database: &Path) -> Result<BTreeSet<u64>, StoreError> {
 /// The numbers of files that were still there after others had taken their place.
 #[derive(Debug)]
 pub struct Replaced(BTreeSet<u64>);
+
+/// What erasures of one scope had data in.
+struct Touched {
+    /// The lowest and highest number of an event.
+    first: u64,
+    last: u64,
+    facts: bool,
+    votes: bool,
+}
+
+const NOTHING: Touched = Touched { first: u64::MAX, last: 0, facts: false, votes: false };
 
 /// Keys of one column family, from the first to the last.
 struct Range {
@@ -195,7 +206,7 @@ impl Store {
         let vectors = self.db.cf_handle(VECTORS).map(|_| VECTORS);
         let families: Vec<_> = FAMILIES
             .into_iter()
-            .chain([KNOWLEDGE, ERASURES])
+            .chain([KNOWLEDGE, ERASURES, BELIEFS])
             .chain(vectors)
             .map(|name| self.family(name))
             .collect::<Result<_, _>>()?;
@@ -206,16 +217,19 @@ impl Store {
 
     /// Where the contents were, for each scope once.
     fn touched(&self, erasures: &[Unfinished]) -> Result<Vec<Range>, StoreError> {
-        let mut scopes: BTreeMap<(Uuid, &ScopePath), (u64, u64, bool)> = BTreeMap::new();
+        let mut scopes: BTreeMap<(Uuid, &ScopePath), Touched> = BTreeMap::new();
         for Unfinished { tenant, erasure, .. } in erasures {
-            let Erasure { scope, events_from, events_to, had_facts, .. } = erasure;
-            let entry = scopes.entry((*tenant, scope)).or_insert((u64::MAX, 0, false));
-            *entry = (entry.0.min(*events_from), entry.1.max(*events_to), entry.2 || *had_facts);
+            let Erasure { scope, events_from, events_to, .. } = erasure;
+            let entry = scopes.entry((*tenant, scope)).or_insert(NOTHING);
+            entry.first = entry.first.min(*events_from);
+            entry.last = entry.last.max(*events_to);
+            entry.facts |= erasure.had_facts;
+            entry.votes |= erasure.had_votes;
         }
         let sets = self.any_vector_sets()?;
         let dropped = self.dropped_vector_sets(&sets)?.into_iter();
         let mut ranges: Vec<_> = dropped.map(|set| Range::all(VECTORS, set)).collect();
-        for ((tenant, scope), (first, last, facts)) in scopes {
+        for ((tenant, scope), Touched { first, last, facts, votes }) in scopes {
             let (from, to) = (event_key(tenant, scope, first), event_key(tenant, scope, last));
             ranges.push(Range { family: EVENTS, from, to });
             let vectors = sets.iter().map(|set| Range::all(VECTORS, set.scope_key(tenant, scope)));
@@ -225,6 +239,14 @@ impl Store {
                 let under = |kind| Key::tenant(kind, tenant).text(scope.as_str());
                 ranges.extend(kinds.map(|kind| Range::all(KNOWLEDGE, under(kind))));
                 ranges.push(Range::all(KNOWLEDGE, Key::tenant(Kind::ClaimPlace, tenant)));
+            }
+            if votes {
+                let under = |kind| Key::tenant(kind, tenant).text(scope.as_str());
+                let kinds = [Kind::Vote, Kind::Thread, Kind::Member];
+                ranges.extend(kinds.map(|kind| Range::all(BELIEFS, under(kind))));
+                let of_tenant = [Kind::Belief, Kind::EventVote, Kind::Promotion, Kind::PromotedBy];
+                let all = |kind| Range::all(BELIEFS, Key::tenant(kind, tenant));
+                ranges.extend(of_tenant.map(all));
             }
         }
         Ok(ranges)

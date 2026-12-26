@@ -1,0 +1,17 @@
+{
+  "metrics": {
+    "model_changes": 5000,
+    "model_mismatches": 0,
+    "belief_errors": 0,
+    "belief_recall_p95_ms": 9.227813,
+    "belief_runs": 5,
+    "capture_p95_ms": 9.041347,
+    "model_calls": 0,
+    "repeated_rejection_change_upper": -0.1027060070181816,
+    "split_queries": 2000,
+    "stale_answers": 0,
+    "unsupported_claims": 0,
+    "unsupported_policies": 0,
+    "wrongly_avoided_change_upper": -0.024216691394013824
+  }
+}

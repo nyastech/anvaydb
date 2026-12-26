@@ -1,5 +1,5 @@
-use anvay_core::{Action, CaptureRequest, Fingerprint, ScopePath, Timestamp};
-use rocksdb::WriteBatch;
+use anvay_core::{Action, CaptureRequest, Fingerprint, Review, ScopePath, Timestamp};
+use rocksdb::{Snapshot, WriteBatch};
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
@@ -14,6 +14,9 @@ pub struct Captured {
     pub event_id: Uuid,
     /// True when an earlier identical request already stored this event.
     pub replayed: bool,
+    /// Whether a review in it has a vote that can count. One that an earlier version stored
+    /// may still wait for it, or have got one that does not.
+    pub counted: bool,
 }
 
 pub fn event_key(tenant: Uuid, scope: &ScopePath, sequence: u64) -> Vec<u8> {
@@ -46,29 +49,39 @@ impl Store {
         let now = clock();
         now.to_rfc3339().map_err(|_| StoreError::Inconsistent("the clock is out of range"))?;
         self.check_access(identity, &request.scope, Action::Capture, || now)?;
-        if let Some(captured) = self.replay(identity, request, fingerprint)? {
-            self.confirm_durable()?;
-            return Ok(captured);
-        }
-        let (mut batch, aboard) = self.board(now);
         let tenant = identity.tenant();
+        if let Some(event_id) = self.replay(identity, request, fingerprint)? {
+            self.confirm_durable()?;
+            let counted = self.has_vote(tenant, &request.scope, event_id)?;
+            return Ok(Captured { event_id, replayed: true, counted });
+        }
+        // One that cannot count is no reason to refuse the event.
+        let review = Review::read(request, identity.principal()).unwrap_or_default();
+        let is_new = review.as_ref().map(|new| self.is_new_belief(tenant, &request.scope, new));
+        let is_new = is_new.transpose()?.unwrap_or(false);
+        let (mut batch, aboard) = self.board(now);
+        let last = self.advance(&mut batch, &sequence_key(tenant), 1 + u64::from(is_new))?;
         let event = Event {
             event_id: Uuid::now_v7(),
-            sequence: self.advance(&mut batch, &sequence_key(tenant), 1)?,
+            sequence: last - u64::from(is_new),
             recorded_at: now,
             actor: identity.principal().clone(),
             request: request.clone(),
         };
+        let counted = review.is_some();
         let queued = self.add_event(&mut batch, tenant, &event, fingerprint)?;
+        if let Some(review) = review {
+            self.add_vote(&mut batch, tenant, &event, &review, false, is_new.then_some(last))?;
+        }
         self.commit(batch)?;
         self.requeue([queued]);
         self.arrive(aboard);
-        Ok(Captured { event_id: event.event_id, replayed: false })
+        Ok(Captured { event_id: event.event_id, replayed: false, counted })
     }
 
     fn replay(
         &self, identity: &Identity, request: &CaptureRequest, fingerprint: Fingerprint,
-    ) -> Result<Option<Captured>, StoreError> {
+    ) -> Result<Option<Uuid>, StoreError> {
         let Some(key) = &request.idempotency_key else { return Ok(None) };
         match self.get::<Receipt>(EVENTS, &receipt_key(identity.tenant(), &request.scope, key))? {
             None => Ok(None),
@@ -77,16 +90,14 @@ impl Store {
             Some(receipt) if self.is_erased(identity.tenant(), receipt.event_id)? => {
                 Err(StoreError::Erased)
             }
-            Some(receipt) if receipt.fingerprint == Some(fingerprint) => {
-                Ok(Some(Captured { event_id: receipt.event_id, replayed: true }))
-            }
+            Some(receipt) if receipt.fingerprint == Some(fingerprint) => Ok(Some(receipt.event_id)),
             Some(receipt) => {
                 Err(StoreError::PayloadMismatch { existing_event_id: receipt.event_id })
             }
         }
     }
 
-    fn add_event(
+    pub(crate) fn add_event(
         &self, batch: &mut WriteBatch, tenant: Uuid, event: &Event, fingerprint: Fingerprint,
     ) -> Result<QueueChange, StoreError> {
         let Event { event_id, sequence, .. } = *event;
@@ -101,6 +112,7 @@ impl Store {
         }
         self.mark_scope(batch, tenant, scope, sequence)?;
         self.log_change(batch, tenant, sequence, Change::Insert { event_id })?;
+        self.add_member(batch, tenant, event)?;
         self.put_job(batch, tenant, event_id, scope, None, &Job::new(event.recorded_at))
     }
 
@@ -114,6 +126,14 @@ impl Store {
         &self, tenant: Uuid, location: &EventLocation,
     ) -> Result<Option<T>, StoreError> {
         self.get(EVENTS, &event_key(tenant, &location.scope, location.sequence))
+    }
+
+    pub(crate) fn event_in(
+        &self, view: &Snapshot<'_>, tenant: Uuid, event_id: Uuid,
+    ) -> Result<Option<Event>, StoreError> {
+        let location = self.get_at(view, EVENTS, &location_key(tenant, event_id))?;
+        let Some(EventLocation { scope, sequence }) = location else { return Ok(None) };
+        self.get_at(view, EVENTS, &event_key(tenant, &scope, sequence))
     }
 
     /// Returns `None` both when the event does not exist and when the caller

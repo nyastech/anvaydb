@@ -141,6 +141,66 @@ class RealServer(unittest.TestCase):
         with self.assertRaises(anvaydb.RequestTimeout):
             self.client.wait_until_erased(erased, timeout=0)
 
+    def test_reviews(self):
+        review = {"subject": "Directories", "decision": "reject", "campaign": {"country": "US"}}
+        labels = ["run:sdk"]
+
+        def send(**more):
+            data = {"review": {**review, **more}}
+            return self.client.capture(SCOPE, data=data, modality="feedback", labels=labels)
+
+        nameless = send().review
+        self.assertEqual((nameless.counts, nameless.belief_id), (False, None))
+        self.assertIn("reviewer", nameless.reason)
+        first, second = send(reviewer="user:asha"), send(reviewer="user:ben", decision="approve")
+        third = send(reviewer="user:cleo")
+        belief_id = first.review.belief_id
+        self.assertTrue(first.review.counts)
+        self.assertIsNone(self.capture("no-review", text="plain").review)
+        self.client.wait_until_indexed(third.event_id)
+
+        ask = {"include": ["beliefs", "episodes"], "limits": {"beliefs": 3, "episodes": 1}}
+        pack = self.client.recall(SCOPE, "directories", campaign={"country": "us"}, **ask)
+        (belief,), (episode,) = pack.beliefs, pack.episodes
+        self.assertEqual((belief.id, belief.decision), (belief_id, "reject"))
+        self.assertEqual((belief.approvals, belief.rejections), (1, 2))
+        self.assertEqual(belief.approved_by, (second.event_id,))
+        self.assertEqual(set(belief.rejected_by), {first.event_id, third.event_id})
+        self.assertEqual((episode.id, episode.event_count), ("run:sdk", 4))
+        self.assertLessEqual(episode.started_at, episode.ended_at)
+        self.assertEqual((pack.events, pack.other_campaigns), ((), False))
+        other = self.client.recall(SCOPE, "directories", **ask)
+        self.assertEqual((other.beliefs, other.other_campaigns), ((), True))
+        batch = self.client.recall_batch([SCOPE], "directories", campaign={"country": "us"})
+        self.assertEqual(batch[SCOPE].beliefs[0].id, belief_id)
+        self.assertEqual(len(self.client.belief(belief_id)["reviews"]), 3)
+
+        policy = {
+            "target": os.environ["ANVAY_POLICIES"],
+            "subject": "list vendors",
+            "predicate": "allowed",
+            "value": False,
+            "valid_from": OBSERVED,
+            "reason": "They only resell.",
+            "idempotency_key": "policy",
+        }
+        with self.assertRaises(anvaydb.AccessDenied):
+            self.client.promote(belief_id, "reject", **policy)
+        person = Client(os.environ["ANVAY_URL"], os.environ["ANVAY_PERSON_TOKEN"])
+        with self.assertRaises(anvaydb.Conflict) as refused:
+            person.promote(belief_id, "approve", **policy)
+        self.assertEqual(refused.exception.code, "NO_MAJORITY")
+        made = person.promote(belief_id, "reject", **policy)
+        self.assertEqual((made.revision, made.replayed), (1, False))
+        self.assertTrue(person.promote(belief_id, "reject", **policy).replayed)
+        answer = person.ask(policy["target"], "list vendors")
+        self.assertIs(answer.claims[0].versions[0].value, False)
+        self.assertEqual(answer.claims[0].versions[0].sources, (made.event_id,))
+        self.client.erase(SCOPE, [first.event_id, third.event_id])
+        self.assertEqual(person.ask(policy["target"], "list vendors").claims, ())
+        with self.assertRaises(anvaydb.NotFound):
+            self.client.belief("00000000-0000-0000-0000-000000000000")
+
     def test_missing_vectors_can_be_told_apart(self):
         for semantic in ("ok", "partial", "unavailable"):
             pack = {"layers": {}, "index": {"up_to_date": True}, "semantic": semantic}
