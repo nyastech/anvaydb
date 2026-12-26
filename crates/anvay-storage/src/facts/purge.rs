@@ -198,6 +198,7 @@ impl Store {
         let mut last = None;
         let mode = IteratorMode::From(after, Direction::Forward);
         let entries = self.db.iterator_cf(self.family(KNOWLEDGE)?, mode);
+        let mut verified = false;
         for (count, entry) in entries.enumerate() {
             let (key, value) = entry?;
             if !key.starts_with(&prefix) {
@@ -207,12 +208,20 @@ impl Store {
             if count > VERSIONS_PER_WRITE {
                 break;
             }
-            match sources.rest(decode(&value)?)? {
+            let version: Version = decode(&value)?;
+            let was_verified = version.verified;
+            match sources.rest(version)? {
                 Rest::All(_) => {}
                 Rest::Part(version) => self.put(&mut batch, KNOWLEDGE, &key, &version)?,
-                Rest::Nothing => self.delete(&mut batch, KNOWLEDGE, &key)?,
+                Rest::Nothing => {
+                    self.delete(&mut batch, KNOWLEDGE, &key)?;
+                    verified |= was_verified;
+                }
             }
             last = Some(key.into_vec());
+        }
+        if verified {
+            self.forget_cardinality(&mut batch, space, claim_id)?;
         }
         if !batch.is_empty() {
             self.commit(batch)?;
@@ -221,42 +230,45 @@ impl Store {
         Ok(last.filter(|last| last != after))
     }
 
-    /// Drops the names of the claim if it has no version left, and its cardinality if it
-    /// has no verified one. The caller must hold the
+    /// The value that decided how many there can be may be erased. Unless a verified one
+    /// is known now, the next one decides it.
+    fn forget_cardinality(
+        &self, batch: &mut WriteBatch, space: Space<'_>, claim_id: Uuid,
+    ) -> Result<(), StoreError> {
+        if self.known(space, claim_id)?.iter().any(|(_, version)| version.verified) {
+            return Ok(());
+        }
+        let place = self.get::<super::Place>(KNOWLEDGE, &place_key(space.tenant, claim_id))?;
+        let place = place.ok_or(StoreError::Corrupt)?;
+        let key = space.head(&place.subject, &place.predicate, claim_id);
+        let mut head: Head = self.get(KNOWLEDGE, &key)?.ok_or(StoreError::Corrupt)?;
+        head.cardinality = None;
+        self.put(batch, KNOWLEDGE, &key, &head)
+    }
+
+    /// Drops the names of the claim if it has no version left. The caller must hold the
     /// coordinator lock.
     fn forget_claim(&self, space: Space<'_>, claim_id: Uuid) -> Result<(), StoreError> {
         let Space { tenant, .. } = space;
-        let mut batch = WriteBatch::default();
-        let (mut empty, mut verified) = (true, false);
         for kind in [Kind::Known, Kind::ClosedByStart, Kind::ClosedByEnd] {
             let prefix = space.versions(kind, claim_id).into_bytes();
             let mode = IteratorMode::From(&prefix, Direction::Forward);
-            for entry in self.db.iterator_cf(self.family(KNOWLEDGE)?, mode) {
-                let (key, value) = entry?;
-                if verified || !key.starts_with(&prefix) {
-                    break;
-                }
-                empty = false;
-                verified = decode::<Version>(&value)?.verified;
+            let first = self.db.iterator_cf(self.family(KNOWLEDGE)?, mode).next().transpose()?;
+            if first.is_some_and(|(key, _)| key.starts_with(&prefix)) {
+                return Ok(());
             }
         }
         let key = place_key(tenant, claim_id);
-        let place = self.get::<super::Place>(KNOWLEDGE, &key)?;
-        let Some(place) = place.filter(|_| !verified) else { return Ok(()) };
-        let head_key = space.head(&place.subject, &place.predicate, claim_id);
-        let mut head: Head = self.get(KNOWLEDGE, &head_key)?.ok_or(StoreError::Corrupt)?;
-        if empty {
-            let revision = head.revision;
-            self.delete(&mut batch, KNOWLEDGE, &head_key)?;
-            self.delete(&mut batch, KNOWLEDGE, &key)?;
-            self.put(&mut batch, KNOWLEDGE, &last_revision_key(tenant, claim_id), &revision)?;
-            let sequence = self.advance(&mut batch, &sequence_key(tenant), 1)?;
-            self.log_change(&mut batch, tenant, sequence, LogEntry::Claim { claim_id })?;
-        } else if head.cardinality.take().is_some() {
-            // No verified value is left that could have decided it.
-            self.put(&mut batch, KNOWLEDGE, &head_key, &head)?;
-        }
-        if batch.is_empty() { Ok(()) } else { self.commit(batch) }
+        let Some(place) = self.get::<super::Place>(KNOWLEDGE, &key)? else { return Ok(()) };
+        let head = space.head(&place.subject, &place.predicate, claim_id);
+        let revision = self.get::<Head>(KNOWLEDGE, &head)?.map_or(0, |head| head.revision);
+        let mut batch = WriteBatch::default();
+        self.delete(&mut batch, KNOWLEDGE, &head)?;
+        self.delete(&mut batch, KNOWLEDGE, &key)?;
+        self.put(&mut batch, KNOWLEDGE, &last_revision_key(tenant, claim_id), &revision)?;
+        let sequence = self.advance(&mut batch, &sequence_key(tenant), 1)?;
+        self.log_change(&mut batch, tenant, sequence, LogEntry::Claim { claim_id })?;
+        self.commit(batch)
     }
 
     /// Removes the hashes of requests that rested only on erased events, and the lists

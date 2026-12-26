@@ -96,3 +96,32 @@ fn v10a_18_19_one_damaged_copy_of_an_old_version_does_not_hide_its_source() {
     let state = store.erasure(&caller, id, || NOW).unwrap().unwrap().state;
     assert!(matches!(state, ErasureState::Hidden { .. }));
 }
+
+#[test]
+fn v10a_18_what_an_old_correction_left_of_a_value_does_not_lend_it_its_sources() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = eraser(&store, "t");
+    let [first, second] = ["one", "two"].map(|key| capture(&store, &caller, key));
+    let keyed = |key: &str, fact| FactRequest { idempotency_key: Some(key.into()), ..fact };
+    let part = |from, to| Span { from: at(from), to: Some(at(to)) };
+    send(&store, &caller, &from(first, record(json!(5), ALWAYS)), 20);
+    let named = keyed("a", from(second, correct(Some(json!(8)), part(50, 60), 1)));
+    let unnamed = keyed("b", correct(Some(json!(9)), part(70, 80), 2));
+    send(&store, &caller, &named, 30);
+    send(&store, &caller, &unnamed, 40);
+    // Closes only what the second one left, which is then read last.
+    send(&store, &caller, &correct(Some(json!(7)), part(62, 64), 3), 50);
+    drop(store);
+    make_old(dir.path(), None);
+    let store = open(dir.path());
+    let retry = |fact| store.change_fact(&caller, fact, || at(90));
+    erase(&store, &caller, &[first]);
+    purge(&store);
+    assert!(retry(&named).unwrap().replayed);
+    assert!(retry(&unnamed).unwrap().replayed);
+    erase(&store, &caller, &[second]);
+    purge(&store);
+    assert!(matches!(retry(&named), Err(StoreError::Erased)));
+    assert!(retry(&unnamed).unwrap().replayed);
+}

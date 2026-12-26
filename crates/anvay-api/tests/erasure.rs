@@ -268,13 +268,14 @@ async fn v10a_19_an_erasure_that_fails_does_not_slow_down_the_others() {
     }
     let server = Server::start(dir.path());
     let failing = erase(&server.base, &[&damaged]).await;
-    sleep(Duration::from_secs(1)).await;
+    // It has failed twice, and is tried again after 15 seconds.
+    sleep(Duration::from_secs(6)).await;
     let started = Instant::now();
     let healthy = add(&server.base, "2", "door").await;
     let erased = erase(&server.base, &[&healthy]).await;
     finished(&server.base, &erased).await;
-    // It would wait 5 and then 10 seconds together with the other one.
-    assert!(started.elapsed() < Duration::from_secs(12), "{:?}", started.elapsed());
+    // Together with the other one, it would wait for that.
+    assert!(started.elapsed() < Duration::from_secs(6), "{:?}", started.elapsed());
     let id = failing["erasures"][0].as_str().unwrap();
     let state: Value = erasure(&server.base, TOKEN, id).await.json().await.unwrap();
     assert_eq!(state["status"], "purging");

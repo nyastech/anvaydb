@@ -234,13 +234,32 @@ impl Store {
 
     /// Where vectors of dropped sets were. Their bytes stay in files until these are
     /// rewritten.
+    ///
+    /// Older stores have no record of the newest set, so that any place can be one of
+    /// them until [`Self::note_newest_vector_set`].
     pub(crate) fn dropped_vector_sets(&self, sets: &[VectorSet]) -> Result<Vec<Key>, StoreError> {
         if self.db.cf_handle(VECTORS).is_none() {
             return Ok(Vec::new());
         }
-        let newest = self.get::<u32>(META, NEWEST_VECTOR_SET)?.unwrap_or(0);
+        let Some(newest) = self.get::<u32>(META, NEWEST_VECTOR_SET)? else {
+            return Ok(vec![Key::global(Kind::Vector)]);
+        };
         let dropped = (1..=newest).filter(|id| sets.iter().all(|set| set.id != *id));
         Ok(dropped.map(|id| Key::global(Kind::Vector).fixed(&id.to_be_bytes())).collect())
+    }
+
+    /// Once no file has vectors of a dropped set, sets can be told apart from then on.
+    pub(crate) fn note_newest_vector_set(&self) -> Result<(), StoreError> {
+        let _guard = self.begin()?;
+        if self.db.cf_handle(VECTORS).is_none()
+            || self.get::<u32>(META, NEWEST_VECTOR_SET)?.is_some()
+        {
+            return Ok(());
+        }
+        let newest = self.vector_sets()?.last().map_or(0, |set| set.id);
+        let mut batch = WriteBatch::default();
+        self.put(&mut batch, META, NEWEST_VECTOR_SET, &newest)?;
+        self.commit(batch)
     }
 
     /// Deletes the vectors of an event that no longer exists, of every model. Those of

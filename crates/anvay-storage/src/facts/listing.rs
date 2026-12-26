@@ -1,14 +1,13 @@
 //! Lists what rests on each event, once, for facts that an earlier version stored.
 
-use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
-use anvay_core::{Timestamp, Version};
-use rocksdb::{Direction, IteratorMode, WriteBatch};
+use anvay_core::{ScopePath, Timestamp, Version};
+use rocksdb::{Direction, IteratorMode, Snapshot, WriteBatch};
 use uuid::Uuid;
 
-use super::Receipt;
 use super::purge::{dependent_keys, dependents};
+use super::{Head, Place, Receipt, Recorded, Space, place_key};
 use crate::keys::{DEPENDENTS_LISTED, KNOWLEDGE, Key, Kind, META};
 use crate::records::decode;
 use crate::{Store, StoreError};
@@ -16,14 +15,11 @@ use crate::{Store, StoreError};
 /// Entries in one write.
 const LISTED_PER_WRITE: usize = 10_000;
 
-/// The sources of each change of a claim that named some, by when it became known.
-type Changes = HashMap<(Uuid, Timestamp), Vec<Uuid>>;
-
-/// The tenant, and what follows it and the scope.
-fn parts(key: &[u8]) -> Option<(Uuid, &[u8])> {
+/// The tenant, the scope, and what follows them.
+fn parts(key: &[u8]) -> Option<(Uuid, &[u8], &[u8])> {
     let (tenant, rest) = key.get(1..)?.split_first_chunk()?;
-    let (_, rest) = text(rest)?;
-    Some((Uuid::from_bytes(*tenant), rest))
+    let (scope, rest) = text(rest)?;
+    Some((Uuid::from_bytes(*tenant), scope, rest))
 }
 
 /// A text as [`Key::text`] writes it, and what follows.
@@ -37,12 +33,11 @@ impl Store {
         if self.get::<bool>(META, DEPENDENTS_LISTED)?.is_some() {
             return Ok(());
         }
-        let mut changes = Changes::new();
         // A closed version is stored twice, and only one of them may be damaged.
         let listed = [Kind::Known, Kind::ClosedByStart, Kind::ClosedByEnd]
             .into_iter()
-            .try_for_each(|kind| self.list_versions(kind, &mut changes))
-            .and_then(|()| self.complete_receipts(&changes));
+            .try_for_each(|kind| self.list_versions(kind))
+            .and_then(|()| self.complete_receipts());
         match listed {
             // Nothing can be erased until this has worked. All else can go on.
             Err(error) if error.is_damage() => {
@@ -68,7 +63,7 @@ impl Store {
         self.commit(std::mem::take(batch))
     }
 
-    fn list_versions(&self, kind: Kind, changes: &mut Changes) -> Result<(), StoreError> {
+    fn list_versions(&self, kind: Kind) -> Result<(), StoreError> {
         let prefix = Key::global(kind).into_bytes();
         let mode = IteratorMode::From(&prefix, Direction::Forward);
         let mut batch = WriteBatch::default();
@@ -77,22 +72,16 @@ impl Store {
             if !key.starts_with(&prefix) {
                 break;
             }
-            let (tenant, rest) = parts(&key).ok_or(StoreError::Corrupt)?;
+            let (tenant, _, rest) = parts(&key).ok_or(StoreError::Corrupt)?;
             let claim_id = Uuid::from_bytes(*rest.first_chunk().ok_or(StoreError::Corrupt)?);
-            let Ok(Version { recorded, basis, closed_by, .. }) = decode(&value) else {
+            let Ok(Version { basis, closed_by, .. }) = decode(&value) else {
                 // No answer can show it either.
                 tracing::error!(%claim_id, "a version is damaged, so its sources are unknown");
                 continue;
             };
-            let bases = [Some((recorded.from, basis)), recorded.to.zip(closed_by)];
-            for (known_from, basis) in bases.into_iter().flatten() {
-                for source in &basis.sources {
-                    let key = dependents(tenant, *source).fixed(claim_id.as_bytes());
-                    self.put(&mut batch, KNOWLEDGE, &key.into_bytes(), &true)?;
-                }
-                if !basis.sources.is_empty() {
-                    changes.insert((claim_id, known_from), basis.sources);
-                }
+            for source in basis.sources.iter().chain(closed_by.iter().flat_map(|by| &by.sources)) {
+                let key = dependents(tenant, *source).fixed(claim_id.as_bytes());
+                self.put(&mut batch, KNOWLEDGE, &key.into_bytes(), &true)?;
             }
             self.write_listed(&mut batch, LISTED_PER_WRITE)?;
         }
@@ -101,33 +90,75 @@ impl Store {
 
     /// Adds the sources to the receipts, or a late retry could not be told from one whose
     /// fact is still there.
-    fn complete_receipts(&self, changes: &Changes) -> Result<(), StoreError> {
+    fn complete_receipts(&self) -> Result<(), StoreError> {
         let prefix = Key::global(Kind::FactReceipt).into_bytes();
         let mode = IteratorMode::From(&prefix, Direction::Forward);
+        let view = self.db.snapshot();
         let mut batch = WriteBatch::default();
-        for entry in self.db.iterator_cf(self.family(KNOWLEDGE)?, mode) {
+        for entry in view.iterator_cf(self.family(KNOWLEDGE)?, mode) {
             let (key, value) = entry?;
             if !key.starts_with(&prefix) {
                 break;
             }
-            let (tenant, rest) = parts(&key).ok_or(StoreError::Corrupt)?;
-            let named = text(rest).and_then(|(name, _)| std::str::from_utf8(name).ok());
-            let named = named.ok_or(StoreError::Corrupt)?;
+            let (tenant, scope, rest) = parts(&key).ok_or(StoreError::Corrupt)?;
+            let string = |text| std::str::from_utf8(text).map_err(|_| StoreError::Corrupt);
+            let named = string(text(rest).ok_or(StoreError::Corrupt)?.0)?;
+            let scope = ScopePath::parse(string(scope)?).map_err(|_| StoreError::Corrupt)?;
             let Ok(receipt) = decode::<Receipt>(&value) else {
                 // A retry with its key fails, so it gives nothing away.
                 tracing::error!("a receipt is damaged, so its sources are unknown");
                 continue;
             };
-            let change = (receipt.recorded.claim_id, receipt.recorded.recorded_at);
-            let Some(sources) = changes.get(&change) else { continue };
-            for source in sources {
+            let sources = match self.sources_of(&view, Space { tenant, scope: &scope }, &receipt) {
+                Err(error) if error.is_damage() => {
+                    // An erasure of what the damaged version rests on does not complete.
+                    tracing::error!(%error, "the sources of a receipt cannot be read");
+                    continue;
+                }
+                sources => sources?,
+            };
+            if sources.is_empty() || !receipt.sources.is_empty() {
+                continue;
+            }
+            for source in &sources {
                 let listed = dependent_keys(tenant, *source).text(named).into_bytes();
                 self.put(&mut batch, KNOWLEDGE, &listed, &named)?;
             }
-            let receipt = Receipt { sources: sources.clone(), ..receipt };
-            self.put(&mut batch, KNOWLEDGE, &key, &receipt)?;
+            self.put(&mut batch, KNOWLEDGE, &key, &Receipt { sources, ..receipt })?;
             self.write_listed(&mut batch, LISTED_PER_WRITE)?;
         }
         self.write_listed(&mut batch, 1)
+    }
+
+    /// What the change that made this receipt named as its sources.
+    fn sources_of(
+        &self, view: &Snapshot<'_>, space: Space<'_>, receipt: &Receipt,
+    ) -> Result<Vec<Uuid>, StoreError> {
+        let Recorded { claim_id, recorded_at: at, .. } = receipt.recorded;
+        let place: Option<Place> = self.get(KNOWLEDGE, &place_key(space.tenant, claim_id))?;
+        let place = place.ok_or(StoreError::Corrupt)?;
+        let head = space.head(&place.subject, &place.predicate, claim_id);
+        let head: Head = self.get(KNOWLEDGE, &head)?.ok_or(StoreError::Corrupt)?;
+        let changed = (head.created_at, head.recorded_at);
+        let (mut closing, mut adding) = (None, None);
+        if let Some(before) = at.as_micros().checked_sub(1).map(Timestamp::from_micros) {
+            self.closed_at(view, space, claim_id, before, changed, |version, _| {
+                if version.recorded.to == Some(at) {
+                    closing = version.closed_by;
+                }
+            })?;
+        }
+        // What is left of a version that it closed has the basis of that version. So what
+        // it added names its sources only if it closed none.
+        if closing.is_none() {
+            let mut add = |version: Version| {
+                if version.recorded.from == at {
+                    adding = Some(version.basis);
+                }
+            };
+            self.known(space, claim_id)?.into_iter().for_each(|(_, version)| add(version));
+            self.closed_at(view, space, claim_id, at, changed, |version, _| add(version))?;
+        }
+        Ok(closing.or(adding).map_or_else(Vec::new, |basis| basis.sources))
     }
 }

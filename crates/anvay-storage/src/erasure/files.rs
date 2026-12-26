@@ -19,6 +19,8 @@ use crate::{Store, StoreError, wal};
 
 /// How long to wait for reads that began before, and for the old logs to go.
 const PATIENCE: Duration = Duration::from_secs(60);
+/// Files are deleted only after compactions that began before, which can be long.
+const UNTIL_DELETED: Duration = Duration::from_secs(300);
 /// How long deleting a file takes, once it is under way.
 const SOON: Duration = Duration::from_secs(1);
 const PAUSE: Duration = Duration::from_millis(20);
@@ -107,21 +109,33 @@ impl Store {
         if !wait_until(PATIENCE, || Ok(wal::oldest(&database)? >= log))? {
             return Ok(false);
         }
-        let before = numbers(&database, "", ".sst")?;
         for range in self.together(self.touched(erasures)?)? {
             if !self.compact(&range)? {
                 return Ok(false);
             }
         }
-        // A replaced file stays until the last read that uses it has ended.
-        let live = self.db.live_files()?;
-        let live: BTreeSet<_> = live.iter().map(|file| number(&file.name)).collect();
-        let replaced: BTreeSet<_> = before.difference(&live).copied().collect();
-        let gone = || Ok(numbers(&database, "", ".sst")?.is_disjoint(&replaced));
-        let end = Instant::now() + PATIENCE;
+        self.note_newest_vector_set()?;
+        self.replaced_files_go(&database)
+    }
+
+    /// Waits until the files that are no longer in use are deleted. Returns `false` if
+    /// some may be left.
+    fn replaced_files_go(&self, database: &Path) -> Result<bool, StoreError> {
+        // Those that are only being written cannot be told from replaced ones. They are
+        // either used or deleted in the end.
+        let unused = || {
+            let files = numbers(database, "", ".sst")?;
+            // Read later, so that a file that is used by now is not taken for a replaced one.
+            let used = self.db.live_files()?;
+            let used: BTreeSet<_> = used.iter().map(|file| number(&file.name)).collect();
+            Ok::<BTreeSet<_>, StoreError>(files.difference(&used).copied().collect())
+        };
+        let waiting = unused()?;
+        let gone = || Ok(unused()?.is_disjoint(&waiting));
+        let end = Instant::now() + UNTIL_DELETED;
         // While it writes another file, RocksDB leaves deleting to its next job, which may
         // be hours away. This gives it one.
-        while self.start_new_manifest(&database)? {
+        while self.start_new_manifest(database)? {
             if wait_until(SOON, gone)? {
                 return Ok(true);
             }

@@ -98,7 +98,7 @@ impl Work {
             Err(error) => {
                 tracing::error!(%error, "erased data could not be removed from files");
                 let later = Later::after(self.rewrite_failed.as_ref());
-                self.next_rewrite = later.at;
+                self.next_rewrite = later.at.max(Instant::now() + start.elapsed() * REST);
                 self.rewrite_failed = Some(later);
             }
         }

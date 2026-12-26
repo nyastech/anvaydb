@@ -381,3 +381,20 @@ fn a_damaged_tenant_record_does_not_keep_the_store_from_opening() {
     assert_eq!(store.tenants().unwrap().len(), 2);
     assert_eq!(store.record_counts(caller.tenant()).unwrap().events, 1);
 }
+
+#[test]
+fn v10a_06_nor_does_an_erased_value_that_was_withdrawn() {
+    for withdrawal_only in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(dir.path());
+        let caller = eraser(&store, "t");
+        let [first, second] = ["one", "two"].map(|key| capture(&store, &caller, key));
+        send(&store, &caller, &from(first, record(json!(5), ALWAYS)), 10);
+        send(&store, &caller, &from(second, correct(None, ALWAYS, 1)), 20);
+        send(&store, &caller, &guess(json!(1)), 30);
+        erase(&store, &caller, &[if withdrawal_only { second } else { first }]);
+        purge(&store);
+        let expected = withdrawal_only.then_some(Cardinality::One);
+        assert_eq!(claims(&store, &caller, 60, None)[0].cardinality, expected);
+    }
+}

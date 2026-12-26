@@ -131,28 +131,19 @@ fn erased_bytes_leave_every_file_of_the_database() {
         VectorUpdate { event_id: *event_id, embedded: Some((sequence, vector)) }
     });
     store.store_vectors(&set, tenant, 2, &updates.collect::<Vec<_>>()).unwrap();
-    // Of a model that was given up before the erasure.
-    let dropped = VectorSpace { model: "older".into(), ..space.clone() };
-    let dropped = store.vector_set(&dropped).unwrap();
-    let sequence = store.event_revision(tenant, ids[0]).unwrap().unwrap();
-    let vector = Embedded::Vector(UnitVector::new(vec![0.96, 0.28]).unwrap());
-    let update = VectorUpdate { event_id: ids[0], embedded: Some((sequence, vector)) };
-    store.store_vectors(&dropped, tenant, 2, &[update]).unwrap();
     let mut fact = from(ids[0], record(json!("v5Kd9Wq3"), ALWAYS));
     fact.claim.subject = "n3Xs6Lc1".into();
     send(&store, &caller, &fact, 10);
     fact.change = correct(Some(json!("m2Pb4Tj8")), span(5, 9), 1).change;
     send(&store, &caller, &fact, 20);
     let secrets = ["q8Zr2Hf4", "v5Kd9Wq3", "n3Xs6Lc1", "m2Pb4Tj8", "r7Gy5Nd2"];
-    let vectors = [[0.6_f32, 0.8], [0.96, 0.28]].map(|pair| pair.map(f32::to_le_bytes).concat());
+    let vector = [0.6_f32, 0.8].map(f32::to_le_bytes).concat();
     // Reopening writes all of it to files that only a rewriting can replace.
     drop(store);
     let store = Store::open(dir.path(), options()).unwrap();
-    store.drop_vector_set(&dropped).unwrap();
     let set = store.vector_set(&space).unwrap();
     let left = |private: &[u8]| files_with(dir.path(), private);
-    let private =
-        || secrets.iter().map(|secret| secret.as_bytes()).chain(vectors.iter().map(Vec::as_slice));
+    let private = || secrets.iter().map(|secret| secret.as_bytes()).chain([vector.as_slice()]);
     for private in private() {
         assert_ne!(left(private), Vec::<String>::new(), "or this test would show nothing");
     }
@@ -212,4 +203,51 @@ fn v10a_13_writes_go_on_while_files_are_rewritten() {
     drop(store);
     let store = open(dir.path());
     assert_eq!(store.record_counts(caller.tenant()).unwrap().events, written + 1);
+}
+
+#[test]
+fn v10a_10_vectors_of_a_dropped_set_leave_the_files_too() {
+    drop_and_erase(false);
+}
+
+#[test]
+fn v10a_10_18_so_do_those_that_an_earlier_version_dropped() {
+    drop_and_erase(true);
+}
+
+fn drop_and_erase(by_earlier_version: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let options = || Options { vectors: true, ..Options::default() };
+    let store = Store::open(dir.path(), options()).unwrap();
+    let caller = eraser(&store, "t");
+    let tenant = caller.tenant();
+    // There is no other set whose range could cover its file.
+    let space = VectorSpace { model: "old".into(), version: "1".into(), dimension: 2 };
+    let set = store.vector_set(&space).unwrap();
+    let event_id = capture(&store, &caller, "one");
+    let sequence = store.event_revision(tenant, event_id).unwrap().unwrap();
+    let vector = Embedded::Vector(UnitVector::new(vec![0.6, 0.8]).unwrap());
+    let update = VectorUpdate { event_id, embedded: Some((sequence, vector)) };
+    store.store_vectors(&set, tenant, 2, &[update]).unwrap();
+    // Reopening writes it to a file.
+    drop(store);
+    let store = Store::open(dir.path(), options()).unwrap();
+    store.drop_vector_set(&set).unwrap();
+    let store = if by_earlier_version {
+        drop(store);
+        let path = dir.path().join("db");
+        let families = rocksdb::DB::list_cf(&rocksdb::Options::default(), &path).unwrap();
+        let database = rocksdb::DB::open_cf(&rocksdb::Options::default(), &path, families).unwrap();
+        database.delete_cf(database.cf_handle("meta").unwrap(), b"newest_vector_set").unwrap();
+        drop(database);
+        Store::open(dir.path(), options()).unwrap()
+    } else {
+        store
+    };
+    let numbers = [0.6_f32, 0.8].map(f32::to_le_bytes).concat();
+    assert_ne!(files_with(dir.path(), &numbers), Vec::<String>::new());
+    erase(&store, &caller, &[event_id]);
+    purge(&store);
+    assert!(store.rewrite_files(&store.unfinished_erasures().unwrap()).unwrap());
+    assert_eq!(files_with(dir.path(), &numbers), Vec::<String>::new());
 }
