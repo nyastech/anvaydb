@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use super::{Erasure, ErasureState, erasing_key, erasure_key};
 use crate::capture::{event_key, receipt_key};
+use crate::episodes::is_episode;
 use crate::jobs::{failed_key, job_key};
 use crate::keys::{ERASURES, EVENTS, JOBS};
 use crate::queue::{QueueChange, queue_key};
@@ -20,12 +21,14 @@ struct Hidden {
     event_id: Uuid,
     sequence: u64,
     idempotency_key: Option<String>,
+    labels: Vec<String>,
 }
 
 /// Only what a purge needs of an event.
 #[derive(serde::Deserialize)]
 struct Keyed {
     idempotency_key: Option<String>,
+    labels: Vec<String>,
 }
 
 #[derive(serde::Deserialize)]
@@ -58,6 +61,8 @@ impl Store {
         erasure.had_facts |= self.purge_claims_of(tenant, &erasure.scope, ids())?;
         erasure.had_votes |=
             self.purge_votes_of(tenant, &erasure.scope, erasure.first_change, ids())?;
+        let labels = hidden.iter().flat_map(|hidden| &hidden.labels);
+        erasure.had_votes |= labels.map(String::as_str).any(is_episode);
         let last = purged_to + hidden.len() as u64;
         self.purge_records(tenant, id, erasure, &hidden, last)
     }
@@ -69,8 +74,11 @@ impl Store {
         let sequence = self.erased_event(tenant, event_id)?.ok_or(missing)?.sequence;
         let location = EventLocation { scope: scope.clone(), sequence };
         let stored: Option<Stored> = self.event_at(tenant, &location)?;
-        let idempotency_key = stored.and_then(|stored| stored.request.idempotency_key);
-        Ok(Hidden { event_id, sequence, idempotency_key })
+        // Without the event, all that it names is purged already.
+        let (idempotency_key, labels) = stored.map_or((None, Vec::new()), |stored| {
+            (stored.request.idempotency_key, stored.request.labels)
+        });
+        Ok(Hidden { event_id, sequence, idempotency_key, labels })
     }
 
     /// Deletes the events themselves with all else that is stored for them, and notes how
@@ -83,7 +91,7 @@ impl Store {
         let mut batch = WriteBatch::default();
         let mut queue = Vec::new();
         let scope = &erasure.scope;
-        for Hidden { event_id, sequence, idempotency_key } in hidden {
+        for Hidden { event_id, sequence, idempotency_key, labels } in hidden {
             self.delete(&mut batch, EVENTS, &event_key(tenant, scope, *sequence))?;
             if let Some(key) = idempotency_key {
                 let key = receipt_key(tenant, scope, key);
@@ -97,6 +105,7 @@ impl Store {
             queue.push(self.delete_job(&mut batch, tenant, scope, *event_id)?);
             self.delete_vectors(&mut batch, &sets, tenant, scope, *event_id)?;
             self.forget_dependents(&mut batch, tenant, scope, *event_id)?;
+            self.delete_member(&mut batch, tenant, scope, labels, *event_id)?;
             self.forget_support(&mut batch, tenant, *event_id)?;
         }
         let more = purged_to < erasure.last_change;

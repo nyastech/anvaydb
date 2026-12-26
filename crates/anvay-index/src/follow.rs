@@ -110,7 +110,6 @@ impl Subject {
             Self::Belief(id) => store.belief_to_index(tenant, id)?.map(|belief| Present {
                 scope: belief.scope,
                 revision: belief.sequence,
-                // It has no time of its own.
                 time: Timestamp::from_micros(0),
                 text: belief.text,
             }),

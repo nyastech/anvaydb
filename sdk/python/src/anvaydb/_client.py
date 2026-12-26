@@ -18,10 +18,23 @@ LAYERS = ("events", "episodes", "facts", "beliefs", "understanding")
 
 
 @dataclass(frozen=True)
+class ReviewOutcome:
+    """Whether a review counts as a vote. The event is stored in both cases."""
+
+    counts: bool
+    #: What it is a vote on.
+    belief_id: str | None
+    #: Why it does not count.
+    reason: str | None
+
+
+@dataclass(frozen=True)
 class Captured:
     event_id: str
     #: The same request was stored before, and this is its event.
     replayed: bool
+    #: What became of the ``review`` in the event, if it has one.
+    review: ReviewOutcome | None = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +131,57 @@ class Fact:
 
 
 @dataclass(frozen=True)
+class Belief:
+    """What reviewers think of one thing. Its text is untrusted."""
+
+    id: str
+    text: str
+    subject: str
+    #: Where it holds. Without any names, everywhere in the scope.
+    campaign: Mapping[str, str]
+    #: "approve" or "reject", or ``None`` if as many are for it as against it.
+    decision: str | None
+    #: Reviewers on each side, not copies of their reviews.
+    approvals: int
+    rejections: int
+    #: Only orders beliefs. It is not a probability.
+    score: float
+    #: The newest events behind each side.
+    approved_by: tuple[str, ...]
+    rejected_by: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class Episode:
+    """Events of one run or conversation. Its text is untrusted: it has the beginnings of
+    what was said, feedback first."""
+
+    #: The label that the events have in common.
+    id: str
+    text: str
+    #: Those in the text.
+    events: tuple[str, ...]
+    event_count: int
+    #: There are more events than were counted.
+    more_events: bool
+    started_at: str
+    ended_at: str
+
+
+@dataclass(frozen=True)
+class Promoted:
+    """A policy that a person made of a belief."""
+
+    #: The approval, in the target scope.
+    event_id: str
+    claim_id: str
+    revision: int
+    recorded_at: str
+    #: The same request was carried out before, and this is its result.
+    replayed: bool
+
+
+@dataclass(frozen=True)
 class Pack:
     """What a recall found, best first."""
 
@@ -132,6 +196,14 @@ class Pack:
     facts: tuple[Fact, ...] = ()
     #: Facts that match may have been left out.
     more_facts: bool = False
+    #: Those with the clearest votes first.
+    beliefs: tuple[Belief, ...] = ()
+    #: Beliefs that match may have been left out.
+    more_beliefs: bool = False
+    #: Beliefs that match were left out, since they hold in other campaigns.
+    other_campaigns: bool = False
+    #: Of the events that were found.
+    episodes: tuple[Episode, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -198,6 +270,41 @@ def _fact(item: Mapping[str, Any]) -> Fact:
     )
 
 
+def _belief(item: Mapping[str, Any]) -> Belief:
+    return Belief(
+        id=item["id"],
+        text=item["text"],
+        subject=item["subject"],
+        campaign=item["campaign"],
+        decision=item["decision"],
+        approvals=item["approvals"],
+        rejections=item["rejections"],
+        score=item["score"],
+        approved_by=tuple(item["approved_by"]),
+        rejected_by=tuple(item["rejected_by"]),
+    )
+
+
+def _episode(item: Mapping[str, Any]) -> Episode:
+    return Episode(
+        id=item["id"],
+        text=item["text"],
+        events=tuple(item["events"]),
+        event_count=item["event_count"],
+        more_events=item["more_events"],
+        started_at=item["context"]["observed_at"],
+        ended_at=item["ended_at"],
+    )
+
+
+def _outcome(item: Mapping[str, Any] | None) -> ReviewOutcome | None:
+    if item is None:
+        return None
+    return ReviewOutcome(
+        counts=item["counts"], belief_id=item.get("belief_id"), reason=item.get("reason")
+    )
+
+
 def _claim(item: Mapping[str, Any]) -> ClaimState:
     return ClaimState(
         claim_id=item["claim_id"],
@@ -220,6 +327,11 @@ def _pack(found: Mapping[str, Any]) -> Pack:
         layers=layers,
         facts=tuple(_fact(item) for item in layers.get("facts", [])),
         more_facts=found.get("more_facts", False),
+        # Servers from before learning from reviews send empty layers.
+        beliefs=tuple(_belief(item) for item in layers.get("beliefs", [])),
+        more_beliefs=found.get("more_beliefs", False),
+        other_campaigns=found.get("other_campaigns", False),
+        episodes=tuple(_episode(item) for item in layers.get("episodes", [])),
     )
 
 
@@ -370,6 +482,9 @@ class Client:
         """Stores one event, given as ``text`` or as JSON ``data``. It returns once
         the event is durable.
 
+        With the ``modality`` "feedback", ``data`` can have a ``review``. The reply then
+        says whether that counts as a vote.
+
         With an ``idempotency_key``, also give ``observed_at``: the time is part of
         what must be equal when the request is repeated."""
         if (text is None) == (data is None):
@@ -387,7 +502,11 @@ class Client:
             body["idempotency_key"] = idempotency_key
         found = self._send("POST", "/v1/experience?wait=captured", body, timeout=timeout)
         with not_understood():
-            return Captured(event_id=found["event_id"], replayed=found["replayed"])
+            return Captured(
+                event_id=found["event_id"],
+                replayed=found["replayed"],
+                review=_outcome(found.get("review")),
+            )
 
     def recall(
         self,
@@ -395,14 +514,20 @@ class Client:
         query: str,
         *,
         include: Iterable[str] = LAYERS,
+        campaign: Mapping[str, str] | None = None,
         limits: Mapping[str, int] | None = None,
         max_text_bytes: int | None = None,
         timeout: float | None = None,
     ) -> Pack:
         """Finds events of exactly this scope that have any word of ``query`` or,
-        if the server has an embedding provider, a similar meaning."""
+        if the server has an embedding provider, a similar meaning.
+
+        Name the ``campaign`` that the answer is for, such as ``{"country": "US"}``.
+        Beliefs that hold only in some campaigns are left out otherwise."""
         budgets = _budgets(limits, max_text_bytes)
-        body = {"scope": scope, "query": query, "include": list(include), "budgets": budgets}
+        body: dict[str, Any] = {"scope": scope, "query": query, "include": list(include), "budgets": budgets}
+        if campaign:
+            body["campaign"] = dict(campaign)
         found = self._send("POST", "/v1/recall", body, timeout=timeout)
         with not_understood():
             return _pack(found)
@@ -413,6 +538,7 @@ class Client:
         query: str,
         *,
         include: Iterable[str] = LAYERS,
+        campaign: Mapping[str, str] | None = None,
         limits: Mapping[str, int] | None = None,
         max_text_bytes: int | None = None,
         timeout: float | None = None,
@@ -421,7 +547,14 @@ class Client:
         recall, or that does not exist, is ``None``. If all are, this raises
         ``AccessDenied``. The text budget is divided equally."""
         budgets = _budgets(limits, max_text_bytes)
-        body = {"scopes": list(scopes), "query": query, "include": list(include), "budgets": budgets}
+        body: dict[str, Any] = {
+            "scopes": list(scopes),
+            "query": query,
+            "include": list(include),
+            "budgets": budgets,
+        }
+        if campaign:
+            body["campaign"] = dict(campaign)
         found = self._send("POST", "/v1/recall/batch", body, timeout=timeout)
         with not_understood():
             return {
@@ -554,6 +687,57 @@ class Client:
         with not_understood():
             claims = tuple(_claim(item) for item in found["claims"])
             return Answer(claims=claims, more=found["more"], unreadable=found["unreadable"])
+
+    def belief(self, belief_id: str, *, timeout: float | None = None) -> dict[str, Any]:
+        """A belief with its newest ``reviews``, also those that no longer count."""
+        return self._send("GET", f"/v1/beliefs/{quote(belief_id, safe='')}", timeout=timeout)
+
+    def promote(
+        self,
+        belief_id: str,
+        decision: str,
+        *,
+        target: str,
+        subject: str,
+        predicate: str,
+        value: str | float | bool,
+        valid_from: str | datetime,
+        reason: str,
+        valid_to: str | datetime | None = None,
+        qualifiers: Mapping[str, str] | None = None,
+        cardinality: str = "one",
+        idempotency_key: str | None = None,
+        timeout: float | None = None,
+    ) -> Promoted:
+        """Makes a belief a verified fact of the scope ``target``. Only a person may do
+        this, and writes all that the target gets to know. ``decision`` must be the one
+        with more reviewers. The policy is erased once all reviews behind it are."""
+        valid = {"from": _time(valid_from, "valid_from")}
+        if valid_to is not None:
+            valid["to"] = _time(valid_to, "valid_to")
+        body: dict[str, Any] = {
+            "belief_id": belief_id,
+            "decision": decision,
+            "target": target,
+            "subject": subject,
+            "predicate": predicate,
+            "qualifiers": dict(qualifiers or {}),
+            "value": value,
+            "cardinality": cardinality,
+            "valid": valid,
+            "reason": reason,
+        }
+        if idempotency_key is not None:
+            body["idempotency_key"] = idempotency_key
+        found = self._send("POST", "/v1/beliefs/promote", body, timeout=timeout)
+        with not_understood():
+            return Promoted(
+                event_id=found["event_id"],
+                claim_id=found["claim_id"],
+                revision=found["revision"],
+                recorded_at=found["recorded_at"],
+                replayed=found["replayed"],
+            )
 
     def event(self, event_id: str, *, timeout: float | None = None) -> dict[str, Any]:
         """The complete event, with its content as it was captured."""

@@ -89,6 +89,8 @@ pub enum Kind {
     Promotion = 38,
     /// An event that approved a policy, under each review that it rests on.
     PromotedBy = 39,
+    /// An event of a run or conversation.
+    Member = 40,
 }
 
 #[derive(Clone)]

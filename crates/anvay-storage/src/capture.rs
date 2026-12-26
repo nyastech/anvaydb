@@ -1,5 +1,5 @@
 use anvay_core::{Action, CaptureRequest, Fingerprint, Review, ScopePath, Timestamp};
-use rocksdb::WriteBatch;
+use rocksdb::{Snapshot, WriteBatch};
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
@@ -109,6 +109,7 @@ impl Store {
         }
         self.mark_scope(batch, tenant, scope, sequence)?;
         self.log_change(batch, tenant, sequence, Change::Insert { event_id })?;
+        self.add_member(batch, tenant, event)?;
         self.put_job(batch, tenant, event_id, scope, None, &Job::new(event.recorded_at))
     }
 
@@ -122,6 +123,14 @@ impl Store {
         &self, tenant: Uuid, location: &EventLocation,
     ) -> Result<Option<T>, StoreError> {
         self.get(EVENTS, &event_key(tenant, &location.scope, location.sequence))
+    }
+
+    pub(crate) fn event_in(
+        &self, view: &Snapshot<'_>, tenant: Uuid, event_id: Uuid,
+    ) -> Result<Option<Event>, StoreError> {
+        let location = self.get_at(view, EVENTS, &location_key(tenant, event_id))?;
+        let Some(EventLocation { scope, sequence }) = location else { return Ok(None) };
+        self.get_at(view, EVENTS, &event_key(tenant, &scope, sequence))
     }
 
     /// Returns `None` both when the event does not exist and when the caller

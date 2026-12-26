@@ -51,7 +51,7 @@ pub struct Erasure {
     events_to: u64,
     /// Whether a claim rested on them.
     had_facts: bool,
-    /// Whether one of them had a vote. Older versions did not store it.
+    /// Whether one of them had a vote or belonged to an episode. Older versions did not store it.
     #[serde(default)]
     had_votes: bool,
 }

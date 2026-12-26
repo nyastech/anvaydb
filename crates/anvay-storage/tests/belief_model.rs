@@ -264,7 +264,7 @@ fn run(share: u64) -> usize {
             run.purge();
         }
         let topic = run.random.below(TOPICS);
-        run.check([topic].into_iter());
+        run.check(std::iter::once(topic));
         if change % 25 == 0 {
             run.check(0..TOPICS);
         }

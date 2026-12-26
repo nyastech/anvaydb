@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use anvay_core::{Action, Cardinality, Claim, Grant, Principal, ScopePath, Span, Timestamp};
 use anvay_index::{Progress, TextIndex};
-use anvay_recall::{Meaning, Pack, Question, Recall};
+use anvay_recall::{Pack, Question, Recall};
 use anvay_storage::{FactChange, FactRequest, Identity, Options, Store};
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
@@ -78,7 +78,7 @@ impl Fixture {
     }
 
     fn recall_as_indexed(&self, text: &str, facts: usize, budget: usize) -> Pack {
-        let question = Question { text, meaning: Meaning::Off, limit: 0, facts };
+        let question = Question { facts, ..Question::new(text) };
         let scopes = vec![(ScopePath::parse(SCOPE).unwrap(), true)];
         let packs = self.recall.each(&self.caller, scopes, &question, budget, || at(2_000));
         packs.unwrap().remove(0).1.unwrap()

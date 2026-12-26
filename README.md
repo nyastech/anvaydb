@@ -90,6 +90,45 @@ reply, to ask what was known before the correction. Facts have no part in search
 meaning. Opening a store with this version adds a place for facts, and older versions
 cannot open it afterwards.
 
+## Learning from reviews
+
+A feedback event can have a `review`: what was judged, for which campaign, and by whom.
+
+```bash
+curl -fsS -X POST 'http://127.0.0.1:3141/v1/experience?wait=captured' \
+  -H "Authorization: Bearer $ANVAY_DEMO_TOKEN" -H 'Content-Type: application/json' \
+  -d '{
+    "scope": "org:demo/dept:sales/agent:prospector", "modality": "feedback",
+    "content": {"kind": "json", "data": {"review": {
+      "subject": "company directories", "decision": "reject", "reviewer": "user:asha",
+      "campaign": {"country": "US", "product": "payroll"}, "reason": "They only resell."
+    }}},
+    "context": {"observed_at": "2026-12-23T06:00:00Z", "labels": ["run:7"]}
+  }'
+```
+
+The reply says whether it counts as a vote, or why not. All reviews of one subject and
+campaign form a belief. Each reviewer has one vote in it, however many agents pass the
+review on, and only their latest decision counts. A recall that names its `campaign`
+returns the beliefs that apply to it, with the votes for and against and the events behind
+them:
+
+```bash
+curl -fsS -X POST 'http://127.0.0.1:3141/v1/recall' \
+  -H "Authorization: Bearer $ANVAY_DEMO_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"scope": "org:demo/dept:sales/agent:prospector", "query": "directories",
+       "campaign": {"country": "US", "product": "payroll", "size": "small"},
+       "include": ["beliefs", "episodes"]}'
+```
+
+Events with the same `run:` or `conversation:` label form an episode, which a recall
+returns with what was said in it. No model is involved in any of this.
+
+A person, and never an agent, can make a belief a policy of another scope with
+`POST /v1/beliefs/promote`. The demo has no person. The policy is erased once all reviews
+behind it are. Older versions cannot open a store after this one has. See
+[decision 0011](docs/decisions/0011-learning-from-reviews.md).
+
 ## Erasing events
 
 ```bash

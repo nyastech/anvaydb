@@ -19,7 +19,8 @@ paths:
       description: >
         Returns 202 only after the event is on disk. Repeating an identical
         request with the same idempotency key returns the original event.
-        Without a key, every request creates a new event.
+        Without a key, every request creates a new event. A feedback event whose
+        JSON content has a review (see the Review schema) is also a vote.
       parameters:
         - { name: wait, in: query, schema: { type: string, enum: [captured], default: captured } }
         - { $ref: "#/components/parameters/Actor" }
@@ -34,11 +35,25 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [event_id, status, replayed]
+                required: [event_id, status, replayed, review]
                 properties:
                   event_id: { type: string, format: uuid }
                   status: { const: captured }
                   replayed: { type: boolean }
+                  review:
+                    description: What became of the review in the event, or null without one
+                    oneOf:
+                      - { type: "null" }
+                      - type: object
+                        required: [counts, belief_id]
+                        properties:
+                          counts: { const: true }
+                          belief_id: { type: string, format: uuid }
+                      - type: object
+                        required: [counts, reason]
+                        properties:
+                          counts: { const: false }
+                          reason: { type: string, description: Why it is no vote. The event is stored all the same }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Error" }
@@ -172,6 +187,62 @@ paths:
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "403": { $ref: "#/components/responses/Error" }
         "408": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "415": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/beliefs/{belief_id}:
+    get:
+      summary: Return a belief with its reviews
+      description: >
+        Needs a recall grant for the belief's exact scope; otherwise it returns the
+        same 404 as for an unknown one.
+      parameters:
+        - { name: belief_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { $ref: "#/components/parameters/Actor" }
+      responses:
+        "200": { description: The belief, content: { application/json: { schema: { $ref: "#/components/schemas/Belief" } } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "404": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /v1/beliefs/promote:
+    post:
+      summary: Make a belief a policy of another scope
+      description: >
+        Only a caller that is a user may do this. It needs a recall grant for the scope
+        of the belief and a promote grant for the target. The target gets an event with
+        this request's statement and reason, and a verified fact that rests on it, but
+        nothing of the reviews. Once all reviews behind the decision are erased, the
+        policy is erased as well. At most 64 KiB.
+      parameters:
+        - { $ref: "#/components/parameters/Actor" }
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: "#/components/schemas/Promote" } } }
+      responses:
+        "201":
+          description: The policy, or that of an earlier identical request with the same key
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [event_id, claim_id, revision, recorded_at, replayed]
+                properties:
+                  event_id: { type: string, format: uuid, description: The approval, in the target scope }
+                  claim_id: { type: string, format: uuid }
+                  revision: { type: integer, minimum: 1 }
+                  recorded_at: { type: string, format: date-time }
+                  replayed: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Error" }
+        "408": { $ref: "#/components/responses/Error" }
+        "409":
+          description: >
+            NO_MAJORITY: not more reviewers are for this decision than against it.
+            FACT_CONFLICT: the target has another verified value for that time.
+            PAYLOAD_MISMATCH or IDEMPOTENCY_KEY_TAKEN: the key was used before.
+            ERASED: the policy that it was used for is erased.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "413": { $ref: "#/components/responses/Error" }
         "415": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }
@@ -421,6 +492,7 @@ components:
           description: All layers if left out
           type: array
           items: { enum: [events, episodes, facts, beliefs, understanding] }
+        campaign: { $ref: "#/components/schemas/Campaign" }
         budgets:
           type: object
           additionalProperties: false
@@ -440,12 +512,13 @@ components:
       additionalProperties: false
       required: [scopes, query]
       properties:
-        scopes: { type: array, minItems: 1, maxItems: 7, uniqueItems: true, description: Times the events or facts limit at most 100, items: { $ref: "#/components/schemas/Scope" } }
+        scopes: { type: array, minItems: 1, maxItems: 7, uniqueItems: true, description: Times the limit of any layer at most 100, items: { $ref: "#/components/schemas/Scope" } }
         query: { type: string, minLength: 1, description: At most 16 KiB in UTF-8 }
         include:
           description: All layers if left out
           type: array
           items: { enum: [events, episodes, facts, beliefs, understanding] }
+        campaign: { $ref: "#/components/schemas/Campaign" }
         budgets:
           type: object
           additionalProperties: false
@@ -462,7 +535,7 @@ components:
             max_text_bytes: { type: integer, minimum: 0, maximum: 262144, default: 65536, description: For all texts together, in UTF-8 }
     Pack:
       type: object
-      required: [layers, index, semantic, more_facts]
+      required: [layers, index, semantic, more_facts, more_beliefs, other_campaigns]
       properties:
         semantic:
           enum: ["off", ok, partial, unavailable]
@@ -472,12 +545,12 @@ components:
             words counted this time. Off: there is no embedding provider.
         layers:
           type: object
-          description: Only the requested layers. All but events and facts are empty in this version.
+          description: Only the requested layers. Understanding is empty in this version. Episodes are those of the events found, so there are none if the events limit is 0.
           properties:
             events: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/Found" } }
-            episodes: { type: array, maxItems: 0 }
+            episodes: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/FoundEpisode" } }
             facts: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/FoundFact" } }
-            beliefs: { type: array, maxItems: 0 }
+            beliefs: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/FoundBelief" } }
             understanding: { type: array, maxItems: 0 }
         more_facts:
           type: boolean
@@ -486,11 +559,13 @@ components:
             budget or after many that did not fit it, because too many candidates do
             not hold now, because their stored data is damaged, or as unverified values
             of a claim beyond the newest two.
+        more_beliefs: { type: boolean, description: "Beliefs that match may have been left out: for the limit, for the text budget, or because too much would have to be read" }
+        other_campaigns: { type: boolean, description: Beliefs that match were left out, since they do not apply to the campaign of the request }
         index:
           type: object
           required: [up_to_date]
           properties:
-            up_to_date: { type: boolean, description: False if the scope has events or facts that the search could not see yet }
+            up_to_date: { type: boolean, description: False if the scope has events, facts or beliefs that the search could not see yet }
     PackBatch:
       type: object
       required: [results]
@@ -524,6 +599,89 @@ components:
         modality: { $ref: "#/components/schemas/Modality" }
         context: { $ref: "#/components/schemas/Context" }
         recorded_at: { type: string, format: date-time }
+    Campaign: { type: object, maxProperties: 8, additionalProperties: { $ref: "#/components/schemas/FactName" }, description: "Names with values, such as country: US. Letter case does not matter. A belief applies if all of its campaign is in that of the request" }
+    Decision: { enum: [approve, reject] }
+    Review:
+      type: object
+      description: The review in the JSON content of a feedback event. With an unknown field it is no vote.
+      additionalProperties: false
+      required: [subject, decision]
+      properties:
+        subject: { $ref: "#/components/schemas/FactName" }
+        decision: { $ref: "#/components/schemas/Decision" }
+        campaign: { $ref: "#/components/schemas/Campaign" }
+        reviewer: { type: string, description: "Whose review this is, such as user:asha. Needed unless a user captures it. Each reviewer has one vote" }
+        id: { type: string, description: A later review of the same reviewer with this ID replaces it }
+        decided_at: { type: string, format: date-time, description: When it was decided, or else when the event was observed }
+        reason: { type: string }
+    FoundBelief:
+      type: object
+      required: [id, text, subject, campaign, decision, approvals, rejections, score, approved_by, rejected_by]
+      properties:
+        id: { type: string, format: uuid }
+        text: { type: string, description: "All of it in one line, such as directories: rejected, 1 for and 3 against (country: us)" }
+        subject: { type: string }
+        campaign: { $ref: "#/components/schemas/Campaign" }
+        decision: { enum: [approve, reject, null], description: Null if as many are for it as against it }
+        approvals: { type: integer, description: Reviewers, however often their reviews were copied }
+        rejections: { type: integer }
+        score: { type: number, description: "(1 + support) / (2 + support + opposition). It orders beliefs, and is not a probability" }
+        approved_by: { type: array, maxItems: 16, description: The newest events behind these votes, items: { type: string, format: uuid } }
+        rejected_by: { type: array, maxItems: 16, items: { type: string, format: uuid } }
+    FoundEpisode:
+      type: object
+      required: [id, text, events, event_count, more_events, context, ended_at]
+      properties:
+        id: { type: string, description: "The label that starts with run: or conversation:" }
+        text: { type: string, description: "The beginnings of the events' texts, one after the other, feedback first" }
+        events: { type: array, maxItems: 8, description: Those in the text, items: { type: string, format: uuid } }
+        event_count: { type: integer }
+        more_events: { type: boolean, description: There are more events than were counted }
+        context: { type: object, required: [observed_at], properties: { observed_at: { type: string, format: date-time, description: Of the first event } } }
+        ended_at: { type: string, format: date-time }
+    Belief:
+      type: object
+      required: [id, scope, subject, campaign, decision, approvals, rejections, reviews, more, unreadable]
+      properties:
+        id: { type: string, format: uuid }
+        scope: { $ref: "#/components/schemas/Scope" }
+        subject: { type: string }
+        campaign: { $ref: "#/components/schemas/Campaign" }
+        decision: { enum: [approve, reject, null] }
+        approvals: { type: integer }
+        rejections: { type: integer }
+        reviews:
+          type: array
+          maxItems: 1000
+          description: Newest first
+          items:
+            type: object
+            required: [event_id, decision, reviewer, captured_by, decided_at, counts]
+            properties:
+              event_id: { type: string, format: uuid }
+              decision: { $ref: "#/components/schemas/Decision" }
+              reviewer: { type: string }
+              captured_by: { type: string, description: The server cannot check that this caller names the true reviewer }
+              decided_at: { type: string, format: date-time }
+              counts: { type: boolean, description: False if a later decision of the reviewer took its place }
+        more: { type: boolean, description: There are older reviews that do not count here }
+        unreadable: { type: boolean, description: A review could not be read because its data is damaged }
+    Promote:
+      type: object
+      additionalProperties: false
+      required: [belief_id, decision, target, subject, predicate, value, valid, reason]
+      properties:
+        belief_id: { type: string, format: uuid }
+        decision: { $ref: "#/components/schemas/Decision" }
+        target: { $ref: "#/components/schemas/Scope" }
+        subject: { $ref: "#/components/schemas/FactName" }
+        predicate: { $ref: "#/components/schemas/FactName" }
+        qualifiers: { $ref: "#/components/schemas/Qualifiers" }
+        value: { $ref: "#/components/schemas/FactValue" }
+        cardinality: { enum: [one, many], default: one }
+        valid: { $ref: "#/components/schemas/Period" }
+        reason: { type: string, minLength: 1, description: Why. The target can read it }
+        idempotency_key: { type: string }
     FactName: { type: string, minLength: 1, description: "At most 256 bytes in UTF-8, without outer spaces, line breaks or control characters" }
     Qualifiers: { type: object, maxProperties: 8, additionalProperties: { $ref: "#/components/schemas/FactName" }, description: Part of what the claim is about }
     FactValue: { type: [string, number, boolean], description: "A text of at most 4096 bytes in UTF-8, without control characters but line breaks and tabs, or an exactly storable number. 5 and 5.0 are the same, since numbers are compared by their digits" }

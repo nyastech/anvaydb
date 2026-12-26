@@ -1,8 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anvay_core::{CaptureRequest, Content, Modality, Principal, ScopePath, Timestamp, not_null};
-use anvay_storage::EventText;
+use anvay_core::{
+    CaptureRequest, Content, Modality, Principal, Review, ScopePath, Timestamp, not_null,
+};
+use anvay_storage::{EventText, Identity};
 use anvay_worker::now;
 use axum::Json;
 use axum::body::Bytes;
@@ -121,6 +123,17 @@ pub async fn write_slot(state: &AppState) -> Result<OwnedSemaphorePermit, ApiErr
         .map_err(|_| ApiError::unavailable())
 }
 
+/// What became of the review in an event, if it has one.
+fn review(request: &CaptureRequest, identity: &Identity) -> Value {
+    match Review::read(request, identity.principal()) {
+        Ok(None) => Value::Null,
+        Ok(Some(review)) => {
+            json!({ "counts": true, "belief_id": review.topic.id(&request.scope) })
+        }
+        Err(reason) => json!({ "counts": false, "reason": reason.to_string() }),
+    }
+}
+
 pub async fn capture(
     State(state): State<AppState>, Caller(identity): Caller,
     query: Result<Query<CaptureQuery>, QueryRejection>, request: Request,
@@ -136,6 +149,7 @@ pub async fn capture(
     let (slot, request) =
         spawn_blocking(move || (slot, parse(&bytes))).await.map_err(|_| ApiError::unavailable())?;
     let request = request?;
+    let said = review(&request, &identity);
     let captured = state
         .storage(move |store| {
             // Held with the payload, even if the client disconnects.
@@ -147,6 +161,7 @@ pub async fn capture(
         "event_id": captured.event_id,
         "status": "captured",
         "replayed": captured.replayed,
+        "review": said,
     });
     Ok((StatusCode::ACCEPTED, Json(body)))
 }
