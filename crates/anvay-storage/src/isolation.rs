@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::StoreError;
 use crate::format::{create_private, lock, sync, sync_ancestors};
+use crate::{Store, StoreError};
 
 const ISOLATED: &str = "ISOLATED";
 
@@ -140,11 +140,14 @@ impl Isolation {
         Ok(())
     }
 
-    /// Lets servers open the store. Close it first.
+    /// Closes the store, and lets servers open it. Until then no other process can use it, such
+    /// as another restore, which would go on without the isolation.
     ///
     /// # Errors
     /// Fails if this is not durable.
-    pub fn end(self) -> Result<(), StoreError> {
+    pub fn end(self, store: Store) -> Result<(), StoreError> {
+        let _lock = store.lock();
+        drop(store);
         fs::remove_file(self.path.join(ISOLATED))?;
         sync(&self.path)
     }

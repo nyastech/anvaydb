@@ -10,10 +10,23 @@ use std::sync::{Arc, PoisonError};
 use crate::format::{create_private, sync, write};
 use crate::{ControlHead, Store, StoreError};
 
-const STAGING: &str = "staging";
+const STAGING: &str = "checkpoint-staging";
+/// All that can be in it, also if making it was interrupted.
+const STAGED: [&str; 4] = ["FORMAT", "FORMAT.tmp", "db", "db.tmp"];
 
-/// Removes the copy that an earlier process may have left.
+/// Removes the copy that an earlier process may have left. Fails if it has anything else in
+/// it, since then somebody else has made it.
 pub fn clear_staging(data_dir: &Path) -> Result<(), StoreError> {
+    let entries = match fs::read_dir(data_dir.join(STAGING)) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        entries => entries?,
+    };
+    for entry in entries {
+        let name = entry?.file_name();
+        if !STAGED.iter().any(|known| name == *known) {
+            return Err(StoreError::Inconsistent("checkpoint-staging has files of something else"));
+        }
+    }
     match fs::remove_dir_all(data_dir.join(STAGING)) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         removed => {
@@ -119,7 +132,7 @@ impl Store {
         Ok(self.data_dir().join(STAGING).try_exists()?)
     }
 
-    fn lock(&self) -> Arc<File> {
+    pub(crate) fn lock(&self) -> Arc<File> {
         self.files.lock().unwrap_or_else(PoisonError::into_inner).directory.lock()
     }
 

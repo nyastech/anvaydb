@@ -99,7 +99,8 @@ fn v10b_01_02_a_copy_gets_the_changes_that_it_lacks() {
     drop(store);
     let refused = Store::open(to.path(), Options::default());
     assert!(matches!(refused, Err(StoreError::Isolated)));
-    isolation.end().unwrap();
+    let store = Store::open(to.path(), Options { isolated: true, ..Options::default() });
+    isolation.end(store.unwrap()).unwrap();
     Store::open(to.path(), Options::default()).unwrap();
 }
 
@@ -161,13 +162,20 @@ fn v10b_19_a_checkpoint_leaves_nothing_behind() {
     let shop = Shop::new(dir.path());
     shop.capture("a review");
     let checkpoint = shop.store.checkpoint().unwrap();
-    assert!(dir.path().join("staging").exists());
+    assert!(dir.path().join("checkpoint-staging").exists());
     drop(checkpoint);
-    assert!(!dir.path().join("staging").exists());
-    fs::create_dir(dir.path().join("staging")).unwrap();
+    assert!(!dir.path().join("checkpoint-staging").exists());
     drop(shop);
+    let staging = dir.path().join("checkpoint-staging");
+    fs::create_dir_all(staging.join("db.tmp")).unwrap();
     Store::open(dir.path(), Options::default()).unwrap();
-    assert!(!dir.path().join("staging").exists());
+    assert!(!staging.exists());
+    // Nor is anything of somebody else removed.
+    fs::create_dir(&staging).unwrap();
+    fs::write(staging.join("notes"), "mine").unwrap();
+    let refused = Store::open(dir.path(), Options::default());
+    assert!(matches!(refused, Err(StoreError::Inconsistent(_))));
+    assert_eq!(fs::read(staging.join("notes")).unwrap(), b"mine");
 }
 
 #[test]
@@ -194,8 +202,7 @@ fn v10b_14_a_second_restore_cannot_touch_the_files_of_the_first() {
     drop(first);
     let (isolation, store) = restore(&checkpoint, to.path());
     assert!(matches!(begin(), Err(StoreError::Locked)));
-    drop(store);
-    isolation.end().unwrap();
+    isolation.end(store).unwrap();
     assert!(matches!(begin(), Err(StoreError::Inconsistent(_))));
     Store::open(to.path(), Options::default()).unwrap();
 }

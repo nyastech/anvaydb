@@ -80,3 +80,20 @@ async fn pushes_out_no_other(damage: impl Fn(&Path)) {
     let fourth = shop.back_up(2).await.unwrap().id;
     assert!(!there(good) && !there(bad) && there(third) && there(fourth));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_18_an_older_mark_covers_no_newer_checkpoint() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.publisher.publish().await.unwrap();
+    let before = shop.store.control_head().unwrap().sequence;
+    shop.put(anvay_core::Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
+    let covers = async |number| anvay_backup::covers(&shop.store, &shop.places, number).await;
+    assert!(covers(before + 1).await.unwrap());
+    // As if the place was itself restored from a backup.
+    fs::remove_file(disks.marks().last().unwrap()).unwrap();
+    assert!(!shop.store.is_pending(before + 1).unwrap());
+    assert!(!covers(before + 1).await.unwrap());
+    assert!(covers(before).await.unwrap());
+}

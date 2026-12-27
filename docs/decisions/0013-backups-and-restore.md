@@ -60,7 +60,7 @@ restored store serves nothing until it has all of them.
 
 ## Checkpoints
 - Made at an interval, 24 hours by default, or with `anvaydb backup` while the server is
-  stopped. RocksDB links its files into `staging`, so this takes little space and time.
+  stopped. RocksDB links its files into `checkpoint-staging`, so this takes little space and time.
 - Every file is copied, read back and compared by hash. The manifest is written last, and only
   once the mark covers all changes in the checkpoint. **A checkpoint without a manifest does not
   exist.**

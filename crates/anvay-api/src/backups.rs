@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use anvay_backup::{
-    BackupError, Cover, Kept, Places, Publisher, Watch, back_up, is_current, newest_made_at,
+    BackupError, Cover, Kept, Places, Publisher, Watch, back_up, covers, newest_made_at,
 };
 use anvay_core::Timestamp;
 use anvay_storage::{Store, StoreError};
@@ -193,8 +193,8 @@ async fn make_next(
 impl Ledger {
     /// An outage of the mark means that it is not known yet. It can end soon, and giving up
     /// at once would throw away a copy that took hours.
-    async fn is_current(&self) -> Result<bool, BackupError> {
-        match is_current(&self.store, &self.places).await {
+    async fn is_covered(&self, sequence: u64) -> Result<bool, BackupError> {
+        match covers(&self.store, &self.places, sequence).await {
             Err(BackupError::Replaced) => Err(BackupError::Replaced),
             Err(error) => {
                 tracing::warn!(%error, "a checkpoint waits for the mark");
@@ -218,7 +218,7 @@ impl Cover for Ledger {
     async fn cover(&mut self, sequence: u64) -> Result<(), BackupError> {
         let end = Instant::now() + COVER;
         let mut wait = IDLE;
-        while self.is_pending(sequence).await? || !self.is_current().await? {
+        while self.is_pending(sequence).await? || !self.is_covered(sequence).await? {
             if Instant::now() > end {
                 let late = "the ledger or the mark could not be reached in time for the checkpoint";
                 return Err(BackupError::NoCheckpoint(late.to_owned()));

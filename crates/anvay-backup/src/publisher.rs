@@ -243,17 +243,22 @@ async fn expect_own(store: &Arc<Store>, mark: &Mark) -> Result<(), BackupError> 
     if own.await? == (mark.writer, Some(head)) { Ok(()) } else { Err(BackupError::Replaced) }
 }
 
-/// Whether this copy of the store has made the newest mark, as it is there now. There may
-/// be none yet.
+/// Whether the newest mark, as it is there now, is of this copy of the store and covers its
+/// ledger up to this number.
+///
+/// There may be none yet, or an older one after an accident. A checkpoint could not be
+/// restored with that.
 ///
 /// # Errors
 /// Fails with [`BackupError::Replaced`] if another copy has, and otherwise if that is not known.
-pub async fn is_current(store: &Arc<Store>, places: &Places) -> Result<bool, BackupError> {
+pub async fn covers(
+    store: &Arc<Store>, places: &Places, sequence: u64,
+) -> Result<bool, BackupError> {
     let Some(mark) = Mark::newest(&places.mark, store.store_id()).await? else {
         return Ok(false);
     };
     expect_own(store, &mark).await?;
-    Ok(true)
+    Ok(mark.head.sequence >= sequence)
 }
 
 impl Cover for Publisher {

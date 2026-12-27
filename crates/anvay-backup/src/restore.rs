@@ -59,9 +59,8 @@ pub async fn restore(
     apply(places, &store, manifest.head, wanted.accept_unmarked).await?;
     let changes = blocking(move || {
         let end = store.control_head()?.sequence;
-        // Closed first, so that a server can open it at once.
-        drop(store);
-        isolation.end()?;
+        let in_use = StoreError::Inconsistent("the restored store is still in use");
+        isolation.end(Arc::into_inner(store).ok_or(in_use)?)?;
         Ok(end.saturating_sub(manifest.head.sequence))
     })
     .await?;

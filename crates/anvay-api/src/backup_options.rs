@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use anvay_backup::{Keys, Places, Urls};
 use clap::Args;
+use tokio::task::spawn_blocking;
 
 use crate::embedding_options::key;
 
@@ -40,7 +41,7 @@ fn keys(prefix: &str) -> Result<Keys, String> {
 
 impl PlaceOptions {
     /// The places, if any are configured. They are not contacted yet.
-    pub fn places(self, data_dir: &Path) -> Result<Option<Arc<Places>>, Box<dyn Error>> {
+    pub async fn places(self, data_dir: &Path) -> Result<Option<Arc<Places>>, Box<dyn Error>> {
         let address = |url: Option<String>, prefix| {
             url.map(|url| Ok::<_, String>((url, keys(prefix)?))).transpose()
         };
@@ -49,12 +50,15 @@ impl PlaceOptions {
             ledger: address(self.ledger, "ANVAY_LEDGER")?,
             mark: address(self.mark, "ANVAY_MARK")?,
         };
-        Ok(Places::new(urls, data_dir)?.map(Arc::new))
+        let data_dir = data_dir.to_owned();
+        // Looking for links waits for the disks.
+        let places = spawn_blocking(move || Places::new(urls, &data_dir)).await??;
+        Ok(places.map(Arc::new))
     }
 
     /// The places, for a command that needs all of them.
-    pub fn all(self, data_dir: &Path) -> Result<Arc<Places>, Box<dyn Error>> {
-        let places = self.places(data_dir)?.filter(|places| places.has_backup());
+    pub async fn all(self, data_dir: &Path) -> Result<Arc<Places>, Box<dyn Error>> {
+        let places = self.places(data_dir).await?.filter(|places| places.has_backup());
         places.ok_or_else(|| "this needs --backup-url, --ledger-url and --mark-url".into())
     }
 }

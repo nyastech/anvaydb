@@ -209,7 +209,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
 
 async fn back_up(options: BackupOptions) -> Result<(), Box<dyn Error>> {
     let BackupOptions { data_dir, places, keep } = options;
-    let places = places.all(&data_dir)?;
+    let places = places.all(&data_dir).await?;
     if !data_dir.join("FORMAT").try_exists()? {
         // Opening it would make a new store.
         return Err("there is no store in this folder".into());
@@ -222,7 +222,7 @@ async fn back_up(options: BackupOptions) -> Result<(), Box<dyn Error>> {
 
 async fn restore(options: RestoreOptions) -> Result<(), Box<dyn Error>> {
     let RestoreOptions { data_dir, places, checkpoint, store_id, accept_unmarked } = options;
-    let places = places.all(&data_dir)?;
+    let places = places.all(&data_dir).await?;
     let wanted = Wanted { checkpoint, store_id, accept_unmarked };
     let done = anvay_backup::restore(&places, &data_dir, wanted).await?;
     let made_at = done.made_at.to_rfc3339()?;
@@ -270,7 +270,7 @@ async fn backups(
 async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
     let ServeOptions { data_dir, listen, metrics_listen, profile, .. } = options;
     let ServeOptions { embedding, suggestion, places, keep, backup_interval, .. } = options;
-    let places = places.places(&data_dir)?;
+    let places = places.places(&data_dir).await?;
     // Checked before the store opens, so a refused start changes no files.
     let (provider, suggester) = (embedding.provider()?, suggestion.suggester()?);
     let demo_token = demo_token(profile)?;
