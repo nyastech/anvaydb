@@ -88,7 +88,7 @@ restored store serves nothing until it has all of them.
 - S3 keeps the parts of an unfinished upload, which no list shows. The server gives such an upload up
   when a copy fails, but may not get to it if it is stopped during one, and cannot if it is killed. **A bucket needs a lifecycle rule that aborts
   incomplete multipart uploads,** or what was erased can stay there.
-- One that cannot be used, because its manifest was changed or a file is missing or cut short, does not count among those that are kept. It is deleted
+- One that cannot be used, because its manifest was changed, a file is missing or cut short, or it is of another copy of the store, does not count among those that are kept. It is deleted
   once it is older than all of them. Files are not read again after they were copied, so other damage shows
   only in a restore. **Try one now and then.**
 - If the keys may not delete, new checkpoints are still made, with an error for each old one that stays.

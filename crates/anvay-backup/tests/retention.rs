@@ -11,9 +11,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anvay_backup::{BackupError, Cover, Wanted, back_up, restore};
+use anvay_core::Action;
 use store::NOW;
 use support::bucket::{Bucket, places};
-use support::{Disks, Shop, files, restore_newest};
+use support::{Disks, Shop, copy_folder, files, restore_newest};
 
 /// Deletes a file of the copy once all are there, as another server could.
 struct Deletes(PathBuf);
@@ -89,7 +90,7 @@ async fn v10b_18_an_older_mark_covers_no_newer_checkpoint() {
     let mut shop = Shop::new(&disks.at("data"), disks.places());
     shop.publisher.publish().await.unwrap();
     let before = shop.store.control_head().unwrap().sequence;
-    shop.put(anvay_core::Action::Promote, false);
+    shop.put(Action::Promote, false);
     shop.publisher.publish().await.unwrap();
     let covers = async |number| anvay_backup::covers(&shop.store, &shop.places, number).await;
     assert!(covers(before + 1).await.unwrap());
@@ -148,7 +149,7 @@ async fn v10b_18_looking_for_marks_lists_nothing_of_the_checkpoints() {
     // Listing it would fail, and it grows with each checkpoint.
     fs::set_permissions(&of_checkpoints, fs::Permissions::from_mode(0o000)).unwrap();
     let checked = shop.publisher.check().await;
-    shop.put(anvay_core::Action::Promote, false);
+    shop.put(Action::Promote, false);
     let published = shop.publisher.publish().await;
     fs::set_permissions(&of_checkpoints, fs::Permissions::from_mode(0o700)).unwrap();
     checked.unwrap();
@@ -168,7 +169,7 @@ impl Cover for TakenOver<'_> {
         if self.looks == 2 {
             restore_newest(&self.disks.places(), &self.disks.at("second")).await?;
             let mut second = Shop::reopen(&self.disks.at("second"), self.disks.places());
-            second.put(anvay_core::Action::Promote, true);
+            second.put(Action::Promote, true);
             second.publisher.publish().await?;
         }
         let outage = || BackupError::NoCheckpoint("the mark cannot be reached".to_owned());
@@ -180,7 +181,7 @@ impl Cover for TakenOver<'_> {
 async fn v10b_18_the_last_checkpoint_of_a_replaced_server_takes_nothing_back() {
     let disks = Disks::new();
     let mut shop = Shop::new(&disks.at("data"), disks.places());
-    shop.put(anvay_core::Action::Promote, false);
+    shop.put(Action::Promote, false);
     let first = shop.back_up(1).await.unwrap();
     let mut taken_over = TakenOver { disks: &disks, looks: 0 };
     back_up(&shop.store, &shop.places, 1, NOW, &mut taken_over).await.unwrap_err();
@@ -191,7 +192,7 @@ async fn v10b_18_the_last_checkpoint_of_a_replaced_server_takes_nothing_back() {
     assert!(third.checkpoint > first.id);
     let mut third = Shop::reopen(&to, disks.places());
     let scope = store::facts::scope(store::SCOPE);
-    let may = third.store.check_access(&third.caller, &scope, anvay_core::Action::Promote, || NOW);
+    let may = third.store.check_access(&third.caller, &scope, Action::Promote, || NOW);
     may.unwrap_err();
     // It pushes out none of the new server, whose checkpoints all count as newer.
     let newer = third.back_up(1).await.unwrap();
@@ -240,4 +241,28 @@ impl Cover for ReplacedAndRefused {
         }
         Replaced(self.0.clone()).cover(sequence).await
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_18_a_checkpoint_of_another_copy_pushes_out_no_other() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    let good = shop.back_up(7).await.unwrap().id;
+    drop(shop);
+    copy_folder(&disks.at("data"), &disks.at("clone"));
+    let mut shop = Shop::reopen(&disks.at("data"), disks.places());
+    shop.put(Action::Promote, false);
+    let other = shop.back_up(7).await.unwrap().id;
+    drop(shop);
+    // The mark is set back, and the copy goes on with a change of its own.
+    fs::remove_file(disks.marks().into_iter().max().unwrap()).unwrap();
+    let mut clone = Shop::reopen(&disks.at("clone"), disks.places());
+    clone.put(Action::Operate, false);
+    let newest = clone.back_up(2).await.unwrap().id;
+    let folder = disks.at("checkpoints").join(clone.store.store_id().to_string());
+    let there = |id: uuid::Uuid| folder.join(id.to_string()).exists();
+    assert!(there(good) && there(other) && there(newest));
+    // One that can be restored replaces both.
+    clone.back_up(2).await.unwrap();
+    assert!(!there(good) && !there(other) && there(newest));
 }

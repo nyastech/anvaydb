@@ -212,7 +212,7 @@ pub async fn back_up(
     let head = blocking(move || source.control_head()).await?;
     ledger.cover(head.sequence).await?;
     // The keys may not allow it, which must not end all checkpoints.
-    if let Err(error) = prune(places, store.store_id(), keep, id).await {
+    if let Err(error) = prune(store, places, keep, id).await {
         tracing::warn!(%error, "older checkpoints could not be deleted");
     }
     let (head, staged, files) = stage(store).await?;
@@ -244,7 +244,7 @@ pub async fn back_up(
         }
         return Err(error);
     }
-    prune(places, store.store_id(), keep, id).await?;
+    prune(store, places, keep, id).await?;
     Ok(kept)
 }
 
@@ -341,14 +341,16 @@ impl Drop for Staged {
 /// completed before `newest`. One that cannot be used takes the place of no other. It goes
 /// once it is older than all that are kept.
 async fn prune(
-    places: &Places, store_id: Uuid, keep: usize, newest: Uuid,
+    store: &Arc<Store>, places: &Places, keep: usize, newest: Uuid,
 ) -> Result<(), BackupError> {
-    let place = backup(places)?;
+    let (place, store_id) = (backup(places)?, store.store_id());
     let there = There::list(place, store_id).await?;
     let complete = there.complete();
     let mut kept = BTreeSet::new();
     for id in complete.iter().rev() {
-        if there.usable(places, store_id, *id).await?.is_some() {
+        if let Some(manifest) = there.usable(places, store_id, *id).await?
+            && is_of(store, manifest.head).await?
+        {
             kept.insert(*id);
         }
         if kept.len() == keep.max(1) {
@@ -376,6 +378,17 @@ async fn prune(
         }
     }
     done
+}
+
+/// Whether the ledger of this store leads on from there. If the marks were set back, there can
+/// be checkpoints of another copy of it, which this ledger does not fit.
+async fn is_of(store: &Arc<Store>, head: ControlHead) -> Result<bool, BackupError> {
+    let own = Arc::clone(store);
+    let own = blocking(move || own.control_head_at(head.sequence)).await?;
+    if own != Some(head) {
+        tracing::warn!(number = head.sequence, "a checkpoint is of another copy of this store");
+    }
+    Ok(own == Some(head))
 }
 
 async fn delete(place: &Place, store_id: Uuid, id: Uuid) -> Result<(), BackupError> {
