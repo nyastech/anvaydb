@@ -58,7 +58,7 @@ restored store serves nothing until it has all of them.
   `recording`. Changes that are not
   yet stored are counted in the metrics, with the age of the oldest.
 - That stays so if the server is started without the three places later: a checkpoint can still be there.
-  It begins with the first change or mark that was stored there. Before that, there is no checkpoint that
+  It begins once the server has noted the first change or mark that was stored there. Before that, there is no checkpoint that
   could bring anything back, since none is made before all changes are stored and the server has noted
   that they are.
   `--forget-backups` ends it. Use it only once all checkpoints are deleted, which the server cannot
