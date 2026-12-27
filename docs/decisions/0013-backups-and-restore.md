@@ -126,8 +126,9 @@ What it names is lost then, so read it first: each line of a part is one change.
 same disk, each later restore stops at the same part, until it is moved away from the ledger.
 
 The message names what is missing or damaged. The way out is to put that object, or the right marks,
-back from a copy. If there is none, move all parts from there on away from the ledger, and withdraw and
-erase again what they had. Nothing does that by itself, since it gives up changes for good.
+back from a copy. If there is none, and what is missing comes after the mark, move all parts from there on
+away from the ledger, and withdraw and erase again what they had. If it comes before the mark, that does not
+help: only a checkpoint that already has those changes can be restored. Nothing does that by itself, since it gives up changes for good.
 
 Running it again continues where it stopped. Nothing of the ledger is applied before all is known that
 has to be accepted, so that works also after the right marks were put back.

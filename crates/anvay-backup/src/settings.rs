@@ -123,14 +123,15 @@ fn without_links(path: PathBuf) -> PathBuf {
         if let Ok(found) = folder.canonicalize() {
             let parts = path.components().count();
             let rest = path.components().skip(parts - missing);
-            // What does not exist yet cannot be a link either, so `..` just takes it back.
+            // What does not exist yet is no link, so `..` just takes it back. What comes after
+            // that can be there again.
             return rest.fold(found, |mut path, part| {
                 if part == Component::ParentDir {
                     path.pop();
-                } else {
-                    path.push(part);
+                    return path;
                 }
-                path
+                path.push(part);
+                path.canonicalize().unwrap_or(path)
             });
         }
     }

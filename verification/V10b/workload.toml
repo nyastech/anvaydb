@@ -21,3 +21,7 @@ max = 0
 [[gate]]
 metric = "changes_after_checkpoints"
 min = 200
+
+[[gate]]
+metric = "histories_without_changes"
+max = 0

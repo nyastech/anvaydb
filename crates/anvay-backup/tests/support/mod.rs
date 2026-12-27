@@ -15,19 +15,24 @@ use anvay_storage::{Identity, Options, Store, StoreError};
 use tempfile::TempDir;
 use uuid::Uuid;
 
-use crate::store::erasures::{capture, erase, eraser};
-use crate::store::{NOW, SCOPE, grant, open};
+use super::store::erasures::{capture, erase, eraser};
+use super::store::{NOW, SCOPE, grant, open};
 
 pub const TOKEN: &str = "token-one";
 pub const OTHER: &str = "token-two";
 pub const ACTOR: &str = "agent:one";
 
+/// Whether the places of [`Disks`] are buckets. `buckets.rs` runs the same tests once more.
+pub const BUCKETS: bool = matches!(env!("CARGO_CRATE_NAME").as_bytes(), b"buckets");
+
 /// The folders of one test, as if on four machines.
-pub struct Disks(TempDir);
+pub struct Disks(TempDir, Option<bucket::Running>);
 
 impl Disks {
     pub fn new() -> Self {
-        let disks = Self(tempfile::tempdir().unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let running = BUCKETS.then(|| bucket::Bucket::new(root.path()).start());
+        let disks = Self(root, running);
         for name in ["checkpoints", "ledger", "mark"] {
             fs::create_dir(disks.at(name)).unwrap();
         }
@@ -46,7 +51,11 @@ impl Disks {
     }
 
     pub fn url(&self, name: &str) -> (String, Keys) {
-        (format!("file://{}", self.at(name).display()), Keys::default())
+        let folder = || (format!("file://{}", self.at(name).display()), Keys::default());
+        // Its files are in the same folder.
+        self.1.as_ref().map_or_else(folder, |running| {
+            (format!("s3://{name}"), bucket::keys(&format!("{name}-key"), &running.address))
+        })
     }
 
     pub fn places(&self) -> Arc<Places> {

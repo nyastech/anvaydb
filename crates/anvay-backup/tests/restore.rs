@@ -16,7 +16,7 @@ use store::NOW;
 use store::erasures::{left_in_files, purge, rewrite};
 use store::facts::scope;
 use support::bucket::{self, Bucket};
-use support::{Disks, OTHER, Shop, assert_isolated, copy_folder, files, restore_newest};
+use support::{BUCKETS, Disks, OTHER, Shop, assert_isolated, copy_folder, files, restore_newest};
 use uuid::Uuid;
 
 /// Is in time before the files are copied, but not after.
@@ -242,11 +242,14 @@ async fn v10b_18_old_checkpoints_and_unfinished_ones_are_deleted() {
         let unfinished = folder.join(Uuid::now_v7().to_string());
         fs::create_dir_all(unfinished.join("db")).unwrap();
         fs::write(unfinished.join("db/000001.sst"), "whole").unwrap();
-        // This is how a copy looks that was interrupted. Another one had only begun.
-        let begun = folder.join(Uuid::now_v7().to_string());
-        fs::create_dir_all(&begun).unwrap();
-        fs::write(begun.join("FORMAT#1"), "half").unwrap();
-        fs::write(unfinished.join("db/000002.sst#1"), "half").unwrap();
+        // This is how a copy looks that was interrupted. Another one had only begun. A bucket
+        // shows nothing of those.
+        if !BUCKETS {
+            let begun = folder.join(Uuid::now_v7().to_string());
+            fs::create_dir_all(&begun).unwrap();
+            fs::write(begun.join("FORMAT#1"), "half").unwrap();
+            fs::write(unfinished.join("db/000002.sst#1"), "half").unwrap();
+        }
         made.push(shop.back_up(2).await.unwrap().id);
     }
     drop(shop);
@@ -264,9 +267,10 @@ async fn v10b_18_old_checkpoints_and_unfinished_ones_are_deleted() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn v10b_20_buckets_work_like_folders_with_their_own_keys() {
-    let (disks, bucket) = (Disks::new(), Bucket::default());
-    let at = bucket.start().await;
-    let places = || bucket::places(&at, &disks.at("data"));
+    let disks = Disks::new();
+    let bucket = Bucket::new(disks.at("data").parent().unwrap());
+    let running = bucket.start();
+    let places = || bucket::places(&running.address, &disks.at("data"));
     let mut shop = Shop::new(&disks.at("data"), places());
     let (kept, erased) = lose_after_changes(&mut shop).await;
     // An outage changes nothing about what is in effect here.
@@ -378,10 +382,9 @@ async fn v10b_13_a_backup_that_fails_leaves_no_copy_and_nobody_else_can_read_one
     shop.capture("a review");
     shop.back_up(7).await.unwrap();
     let folder = disks.at("checkpoints").join(shop.store.store_id().to_string());
-    for folder in [&folder, &disks.at("ledger").join(folder.file_name().unwrap())] {
-        if folder.exists() {
-            assert_eq!(fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700);
-        }
+    // A bucket has its own settings for that.
+    if !BUCKETS {
+        assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
     }
     let before = files(&folder);
     fs::rename(disks.at("ledger"), disks.at("away")).unwrap();

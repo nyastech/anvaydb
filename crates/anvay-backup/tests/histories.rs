@@ -14,12 +14,12 @@ use serde_json::json;
 use store::erasures::{from, purge};
 use store::facts::{ALWAYS, record, scope};
 use store::{NOW, SCOPE};
-use support::{Disks, Shop};
+use support::{BUCKETS, Disks, Shop};
 use uuid::Uuid;
 
 // These match verification/V10b/workload.toml.
 const SEED: u64 = 20_261_227;
-const HISTORIES: usize = 200;
+const HISTORIES: usize = if BUCKETS { 50 } else { 200 };
 /// Threads, each with its share of the histories.
 const SHARES: usize = 4;
 const STEPS: usize = 40;
@@ -71,6 +71,16 @@ struct Wrong {
     access: usize,
     /// Erasures and withdrawals after the checkpoint.
     after: usize,
+    /// Histories without any, which prove nothing.
+    without: usize,
+}
+
+impl Wrong {
+    /// Counts what came after the checkpoint of one history.
+    fn count(&mut self, after: usize) {
+        self.after += after;
+        self.without += usize::from(after == 0);
+    }
 }
 
 fn subject(fact: usize) -> String {
@@ -228,7 +238,7 @@ async fn history(seed: u64, wrong: &mut Wrong) {
     drop(shop);
     let chosen = random.below(made.len());
     let (id, kept) = made[chosen];
-    wrong.after += taken[chosen];
+    wrong.count(taken[chosen]);
     let wanted = Wanted { checkpoint: Some(id), ..Wanted::default() };
     restore(&disks.places(), &disks.at("new"), wanted).await.unwrap();
     let restored = Shop::reopen(&disks.at("new"), disks.places());
@@ -250,7 +260,7 @@ fn share(share: usize) -> Wrong {
 }
 
 #[test]
-fn v10b_00_two_hundred_restored_histories_match_a_model() {
+fn v10b_00_restored_histories_match_a_model() {
     let shares: Vec<Wrong> = std::thread::scope(|threads| {
         // All must have started before the first is waited for.
         #[allow(clippy::needless_collect)]
@@ -260,6 +270,7 @@ fn v10b_00_two_hundred_restored_histories_match_a_model() {
     let sum = |of: fn(&Wrong) -> usize| shares.iter().map(of).sum::<usize>();
     let (other, erased) = (sum(|wrong| wrong.other), sum(|wrong| wrong.erased));
     let (access, after) = (sum(|wrong| wrong.access), sum(|wrong| wrong.after));
+    let without = sum(|wrong| wrong.without);
     // Read by the merge gate as evidence.
     let report = json!({ "metrics": {
         "histories": HISTORIES,
@@ -267,9 +278,12 @@ fn v10b_00_two_hundred_restored_histories_match_a_model() {
         "erased_returned": erased,
         "withdrawn_access_returned": access,
         "changes_after_checkpoints": after,
+        "histories_without_changes": without,
     }});
-    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("v10b-metrics.json");
-    std::fs::write(path, report.to_string()).unwrap();
-    assert_eq!((other, erased, access), (0, 0, 0));
+    if !BUCKETS {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join("v10b-metrics.json");
+        std::fs::write(path, report.to_string()).unwrap();
+    }
+    assert_eq!((other, erased, access, without), (0, 0, 0, 0));
     assert!(after >= HISTORIES, "{after}");
 }

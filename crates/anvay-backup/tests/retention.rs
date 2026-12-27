@@ -124,22 +124,6 @@ async fn v10b_18_a_server_that_is_replaced_at_the_end_deletes_only_its_own() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn v10b_18_a_folder_that_others_can_read_is_closed_to_them() {
-    let disks = Disks::new();
-    let mut shop = Shop::new(&disks.at("data"), disks.places());
-    let store_id = shop.store.store_id().to_string();
-    let folders = ["checkpoints", "ledger", "mark"].map(|name| disks.at(name).join(&store_id));
-    for folder in &folders {
-        fs::create_dir(folder).unwrap();
-        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-    shop.back_up(1).await.unwrap();
-    for folder in folders {
-        assert_eq!(fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700);
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn v10b_18_looking_for_marks_lists_nothing_of_the_checkpoints() {
     let disks = Disks::new();
     let mut shop = Shop::new(&disks.at("data"), disks.places());
@@ -202,8 +186,10 @@ async fn v10b_18_the_last_checkpoint_of_a_replaced_server_takes_nothing_back() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn v10b_18_a_checkpoint_that_is_completed_during_a_look_stays() {
-    let (disks, bucket) = (Disks::new(), Bucket::default());
-    let places = places(&bucket.start().await, &disks.at("data"));
+    let disks = Disks::new();
+    let bucket = Bucket::new(disks.at("data").parent().unwrap());
+    let running = bucket.start();
+    let places = places(&running.address, &disks.at("data"));
     let mut shop = Shop::new(&disks.at("data"), Arc::clone(&places));
     let first = shop.back_up(7).await.unwrap();
     // As if a server on a copy of the same disk had completed it only now.

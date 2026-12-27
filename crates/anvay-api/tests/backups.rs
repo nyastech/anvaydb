@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::Duration;
 
+use anvay_storage::{Options, Store, StoreError};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
 use support::{SCOPE, Server, TOKEN, assert_error, body, capture, command, event_id, lookup};
@@ -182,7 +183,12 @@ async fn v10b_01_02_a_restored_server_tells_nothing_that_was_erased() {
 
     let said = succeeded(&disks.run("restore", "new"));
     assert!(said.contains("with 3 changes") && said.contains("pending"), "{said}");
-    // Without the demo, so that nothing sets the access again. It takes away all that is left.
+    // Before a server starts, since the demo would withdraw the old token by itself.
+    let store = Store::open(&disks.at("new"), Options::default()).unwrap();
+    let now = anvay_worker::now();
+    assert!(matches!(store.authenticate(TOKEN, now), Err(StoreError::Denied)));
+    store.authenticate(NEXT_TOKEN, now).unwrap();
+    drop(store);
     let server = disks.start("new", NEXT_TOKEN);
     let base = &server.base;
     assert_error(lookup(base, TOKEN, &kept).await, 401, "UNAUTHENTICATED").await;

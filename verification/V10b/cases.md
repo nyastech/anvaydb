@@ -25,6 +25,6 @@ withdrawn. Then the disk is lost.
 | V10b-17 | Give places that are the same, inside each other or inside the data directory, or a backup without a ledger | Refused before the store is touched; no key is shown |
 | V10b-18 | Keep the newest 2 of 4 checkpoints | Two are left, and both can be restored |
 | V10b-19 | Capture, recall and erase while a checkpoint is made | All go on; the checkpoint is consistent |
-| V10b-20 | Do all of it with an S3 stand-in | Same results; each place gets only its own credentials |
+| V10b-20 | Run all tests again with an S3 stand-in, with 50 of the histories. Not again: what is only about folders, and the tests that start the server | Same results; each place gets only its own credentials |
 | V10b-21 | Change a checkpoint together with its manifest, so that they agree | Refused before anything is copied |
 | V10b-22 | Erase the last review behind a policy of another scope, and store the ledger in parts | The erasure is not reported as complete before that of the policy is stored too |

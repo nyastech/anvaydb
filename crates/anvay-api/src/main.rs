@@ -238,8 +238,8 @@ async fn restore(options: RestoreOptions) -> Result<(), Box<dyn Error>> {
         std::io::stdout(),
         "restored checkpoint {} of {made_at}, with {} changes of access and erasures since.\n\
          Whatever was stored after the checkpoint is lost. So is each erasure and change of\n\
-         access that was still pending when the server was lost: repeat those before you\n\
-         start this one.",
+         access that was still pending when the server was lost. Start this one where only\n\
+         you can reach it, repeat those, and only then let others use it.",
         done.checkpoint,
         done.changes
     )?;
