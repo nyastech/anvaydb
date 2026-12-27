@@ -117,10 +117,10 @@ A damaged part after the mark keeps the store isolated, unless the hash in its n
 parts have all of it. So does a gap: each part after the mark must be seen to follow it, or to be of
 another history.
 
-If the marks were set back and an older server then went on, the mark confirms its way, and the changes
-of the newer one lie beside it. A restore stays isolated then too, until it is told to accept that.
-What it names is lost then, so read it first: each line of a part is one change. Each later restore
-stops at the same part, until it is moved away from the ledger.
+If the marks were set back and an older server, or one on a copy of the same disk, then went on, the mark
+confirms its way, and the changes of the other one lie beside it. A restore stays isolated then too, until it is told to accept that.
+What it names is lost then, so read it first: each line of a part is one change. Unless both had the
+same disk, each later restore stops at the same part, until it is moved away from the ledger.
 
 The message names what is missing or damaged. The way out is to put that object, or the right marks,
 back from a copy. If there is none, move all parts from there on away from the ledger, and withdraw and
@@ -155,7 +155,8 @@ there.
 - Changes made while a server stops may be stored outside only at its next start.
 - After a restore, the status of such an erasure says that it covers 0 events.
 - Two servers from one copy of the disk are told apart only once one of them has a change of access or an
-  erasure. Until then, both can store events.
+  erasure. Until then, both can store events. If both make checkpoints then, one can delete an older one
+  that the other is just completing. Its own is newer and stays.
 - All that was captured after the checkpoint is lost. There is no restore to a point in time.
 - Every entry and mark is kept for good. Each is small.
 - Whoever can write to all three places can forge a history.

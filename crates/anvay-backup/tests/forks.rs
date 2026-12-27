@@ -244,6 +244,35 @@ async fn v10b_06_marks_that_were_set_back_hide_no_newer_server() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn v10b_06_marks_that_were_set_back_hide_no_copy_of_the_same_disk() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.put(Action::Promote, false);
+    shop.back_up(7).await.unwrap();
+    drop(shop);
+    copy_folder(&disks.at("data"), &disks.at("clone"));
+    copy_folder(&disks.at("mark"), &disks.at("older-marks"));
+    let mut shop = Shop::reopen(&disks.at("data"), disks.places());
+    shop.put(Action::Promote, true);
+    shop.publisher.publish().await.unwrap();
+    drop(shop);
+    // The copy goes on from the mark that both have, with as many changes.
+    fs::remove_dir_all(disks.at("mark")).unwrap();
+    copy_folder(&disks.at("older-marks"), &disks.at("mark"));
+    let mut clone = Shop::reopen(&disks.at("clone"), disks.places());
+    clone.put(Action::Operate, false);
+    clone.publisher.publish().await.unwrap();
+    drop(clone);
+    let to = disks.at("new");
+    let restored = restore_newest(&disks.places(), &to).await;
+    assert_isolated(&restored, &to, "of another copy of the same disk");
+    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
+    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 1);
+    // That is known from then on.
+    restore_newest(&disks.places(), &disks.at("later")).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn v10b_05_another_way_through_the_ledger_is_found() {
     let disks = Disks::new();
     let use_marks = |name: &str| {

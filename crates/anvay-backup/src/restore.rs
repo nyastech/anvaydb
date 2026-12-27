@@ -222,9 +222,10 @@ async fn without_mark(
     Ok(unknown)
 }
 
-/// Fails if a server that no mark knows has stored something else than what led to the mark.
-/// It can have been the right one: the marks were set back, and then the server from before
-/// it went on. What it withdrew or erased would be back without a word.
+/// Fails if another server has stored something else than what led to the mark, and no
+/// restore has dealt with that yet. It can have been the right one: the marks were set back,
+/// and then the server from before it, or a copy of its disk, went on. What the right one
+/// withdrew or erased would be back without a word.
 async fn expect_known(
     places: &Places, store: &Arc<Store>, mark: &Mark, parts: &[Part], accept_unmarked: bool,
 ) -> Result<(), BackupError> {
@@ -244,17 +245,21 @@ async fn expect_known(
     .await?;
     let writers = others.iter().map(|part| part.writer).collect();
     let unknown = without_mark(places, mark, writers).await?;
-    let Some(part) = others.iter().find(|part| unknown.contains(&part.writer)) else {
-        return Ok(());
-    };
+    // Those that earlier marks know were replaced by a restore, which looked at this then. No
+    // restore lies between two copies of the disk, so they have the same writer.
+    let is_new = |part: &&Part| part.writer == mark.writer || unknown.contains(&part.writer);
+    let Some(part) = others.iter().find(is_new) else { return Ok(()) };
     let (from, to) = (part.first, part.last);
+    let whose = if part.writer == mark.writer {
+        "another copy of the same disk"
+    } else {
+        "a server that no mark knows"
+    };
     if accept_unmarked {
-        tracing::warn!(from, to, "left out changes of a server that no mark knows");
+        tracing::warn!(from, to, "left out changes of {whose}");
         return Ok(());
     }
-    Err(isolated(format!(
-        "the ledger has other changes {from} to {to}, of a server that no mark knows"
-    )))
+    Err(isolated(format!("the ledger has other changes {from} to {to}, of {whose}")))
 }
 
 /// Applies the entries that the store does not have yet.
