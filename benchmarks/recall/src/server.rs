@@ -46,13 +46,22 @@ impl Server {
 
     /// Also searches by meaning, if it is given the address of a provider.
     pub fn start_with(program: &Path, dir: &Path, provider: Option<&str>) -> Result<Self> {
-        let mut command = Command::new(program);
-        command.args(["serve", "--listen", "127.0.0.1:0", "--data-dir"]).arg(dir);
-        if let Some(url) = provider {
+        let options = provider.map_or_else(Vec::new, |url| {
             let space = provider::space();
-            command.args(["--embedding-url", url, "--embedding-model", &space.model]);
-            command.args(["--embedding-dimension", &space.dimension.to_string()]);
-        }
+            let dimension = space.dimension.to_string();
+            let options = [
+                ("--embedding-url", url),
+                ("--embedding-model", &space.model),
+                ("--embedding-dimension", &dimension),
+            ];
+            options.map(|(name, value)| [name.to_owned(), value.to_owned()]).concat()
+        });
+        Self::start_with_options(program, dir, &options)
+    }
+
+    pub fn start_with_options(program: &Path, dir: &Path, options: &[String]) -> Result<Self> {
+        let mut command = Command::new(program);
+        command.args(["serve", "--listen", "127.0.0.1:0", "--data-dir"]).arg(dir).args(options);
         let child = command.stdout(Stdio::piped()).spawn()?;
         let http = Client::builder().timeout(HANG_TIMEOUT).build()?;
         // Owned from here on, so any failure below also stops the process.

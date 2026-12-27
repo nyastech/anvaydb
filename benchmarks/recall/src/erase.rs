@@ -24,7 +24,7 @@ const REQUESTS_PER_SECOND: u32 = 25;
 /// The pause from the start of one erasure to that of the next.
 const PAUSE: Duration = Duration::from_millis(250);
 /// One event in so many has a fact that rests on it alone.
-const PER_FACT: usize = 5;
+pub const PER_FACT: usize = 5;
 /// Of a large erasure, this many events are looked for afterwards.
 const LOOKED_FOR: usize = 20;
 /// Workspace 0 has enough events for the largest erasure, and the next ones for the
@@ -73,13 +73,13 @@ pub struct Measurement {
     peak_rss_kib: u64,
 }
 
-struct Event {
-    number: usize,
-    id: Uuid,
+pub struct Event {
+    pub number: usize,
+    pub id: Uuid,
 }
 
 /// The events of each workspace.
-type Events = Vec<Vec<Event>>;
+pub type Events = Vec<Vec<Event>>;
 /// When each erasure of an event was acknowledged.
 type Gone = Mutex<HashMap<String, Instant>>;
 
@@ -129,7 +129,7 @@ fn fact(event: &Event, workspace: usize) -> Result<FactRequest> {
     })
 }
 
-async fn fill(program: &Path, dir: &Path, count: usize) -> Result<Events> {
+pub async fn fill(program: &Path, dir: &Path, count: usize) -> Result<Events> {
     let (store, callers) = data::store(dir)?;
     grant_all(&store, &callers)?;
     let mut random = Random::new(SEED + 3);
@@ -221,7 +221,7 @@ async fn request(
 
 /// Looks for an erased event in every way there is. Returns how often it was found, or
 /// `None` if a request failed.
-async fn look(server: &Server, workspace: usize, event: &Event) -> Result<Option<usize>> {
+pub async fn look(server: &Server, workspace: usize, event: &Event) -> Result<Option<usize>> {
     let id = event.id.to_string();
     let looked = server.get(workspace, &format!("/v1/events/{id}")).await?.status().as_u16();
     let question = json!({ "scope": data::scope(workspace), "subject": name(event.number) });

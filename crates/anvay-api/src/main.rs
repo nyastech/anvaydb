@@ -70,8 +70,9 @@ struct ServeOptions {
     places: PlaceOptions,
     #[command(flatten)]
     keep: KeepOptions,
-    /// Seconds between two checkpoints.
-    #[arg(long, env = "ANVAY_BACKUP_INTERVAL", default_value_t = 86_400,
+    /// Seconds between two checkpoints. Making one takes time too, so by default this is an
+    /// hour less than the day that the newest one may be old.
+    #[arg(long, env = "ANVAY_BACKUP_INTERVAL", default_value_t = 82_800,
         value_parser = clap::value_parser!(u64).range(60..=31_536_000))]
     backup_interval: u64,
     /// Gives up the backups that this store had. Without the three URLs, an erasure stays at
