@@ -1,0 +1,15 @@
+{
+  "metrics": {
+    "capture_p95_ms": 10.447345,
+    "complete_10000_max_s": 68.888616605,
+    "erase_10000_max_ms": 106.58666099999999,
+    "erase_100_p95_ms": 9.015509999999999,
+    "erase_1_p95_ms": 9.482147999999999,
+    "erase_errors": 0,
+    "erase_runs": 5,
+    "recall_p95_ms": 6.878763,
+    "visible_after_erasure": 0,
+    "model_changes": 5000,
+    "model_mismatches": 0
+  }
+}

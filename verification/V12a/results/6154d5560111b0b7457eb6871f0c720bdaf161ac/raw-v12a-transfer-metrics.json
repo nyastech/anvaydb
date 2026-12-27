@@ -1,0 +1,158 @@
+{
+  "error": null,
+  "full": true,
+  "metrics": {
+    "erased_returned": 0,
+    "export_ratio_max": 1.8393449878291657,
+    "record_mismatches": 0,
+    "transfer_max_s": 35.111194279,
+    "transfer_runs": 5
+  },
+  "transfers": [
+    {
+      "different": 0,
+      "erased": 1000,
+      "events": 100000,
+      "export_bytes": 68091904,
+      "export_s": 5.510268585,
+      "facts": 20000,
+      "import_s": 6.399629549,
+      "imported": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "index_s": 23.201296145,
+      "looked_for": 200,
+      "returned": 0,
+      "run": 0,
+      "scopes": 100,
+      "source": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "source_bytes": 37179392,
+      "tenants": 4,
+      "wrong": 0
+    },
+    {
+      "different": 0,
+      "erased": 1000,
+      "events": 100000,
+      "export_bytes": 68091904,
+      "export_s": 5.29838971,
+      "facts": 20000,
+      "import_s": 6.3888985389999995,
+      "imported": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "index_s": 22.735102432,
+      "looked_for": 200,
+      "returned": 0,
+      "run": 1,
+      "scopes": 100,
+      "source": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "source_bytes": 37019648,
+      "tenants": 4,
+      "wrong": 0
+    },
+    {
+      "different": 0,
+      "erased": 1000,
+      "events": 100000,
+      "export_bytes": 68091904,
+      "export_s": 5.337658322,
+      "facts": 20000,
+      "import_s": 6.338240739000001,
+      "imported": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "index_s": 22.681987632000002,
+      "looked_for": 200,
+      "returned": 0,
+      "run": 2,
+      "scopes": 100,
+      "source": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "source_bytes": 37171200,
+      "tenants": 4,
+      "wrong": 0
+    },
+    {
+      "different": 0,
+      "erased": 1000,
+      "events": 100000,
+      "export_bytes": 68091904,
+      "export_s": 5.510295859,
+      "facts": 20000,
+      "import_s": 6.323382727,
+      "imported": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "index_s": 22.695518497,
+      "looked_for": 200,
+      "returned": 0,
+      "run": 3,
+      "scopes": 100,
+      "source": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "source_bytes": 37068800,
+      "tenants": 4,
+      "wrong": 0
+    },
+    {
+      "different": 0,
+      "erased": 1000,
+      "events": 100000,
+      "export_bytes": 68091904,
+      "export_s": 5.583871899999999,
+      "facts": 20000,
+      "import_s": 6.3437535590000005,
+      "imported": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "index_s": 22.681045986,
+      "looked_for": 200,
+      "returned": 0,
+      "run": 4,
+      "scopes": 100,
+      "source": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "source_bytes": 37044224,
+      "tenants": 4,
+      "wrong": 0
+    }
+  ]
+}
