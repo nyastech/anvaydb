@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use anvay_backup::{BackupError, Publisher, Wanted, Watch, restore};
 use anvay_core::Action;
-use support::{Disks, Shop, assert_isolated, copy_folder, files, restore_newest};
+use support::{ACTOR, Disks, Shop, assert_isolated, copy_folder, files, restore_newest};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn v10b_06_a_fork_inside_a_longer_part_is_noticed() {
@@ -280,4 +280,43 @@ async fn v10b_05_another_way_through_the_ledger_is_found() {
     fs::remove_file(&first[0]).unwrap();
     let done = restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
     assert_eq!(done.changes, 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_06_a_ledger_that_was_cut_in_a_write_is_not_accepted() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    copy_folder(&disks.at("mark"), &disks.at("older-marks"));
+    let before = shop.store.control_head().unwrap().sequence;
+    let grants = [Action::Promote, Action::Operate].map(|action| {
+        let mut grant = store::grant(ACTOR, store::SCOPE, action);
+        grant.revoked = true;
+        grant
+    });
+    let actor = anvay_core::Principal::parse(ACTOR).unwrap();
+    shop.store.provision(shop.caller.tenant(), &actor, "token-three", &grants).unwrap();
+    shop.publisher.publish().await.unwrap();
+    let entries = shop.store.control_after(before, usize::MAX).unwrap();
+    drop(shop);
+    fs::remove_dir_all(disks.at("mark")).unwrap();
+    copy_folder(&disks.at("older-marks"), &disks.at("mark"));
+    // As whoever can write there could do it, with a name that fits.
+    let part = files(&disks.at("ledger")).pop().unwrap();
+    let kept = &entries[..entries.len() - 1];
+    let end = kept.last().unwrap().head();
+    let name = part.file_name().unwrap().to_str().unwrap().to_owned();
+    let (first, writer) = (name.split('-').next().unwrap(), name.rsplit('-').next().unwrap());
+    let name = format!("{first}-{:020}-{}-{writer}", end.sequence, end.hash);
+    let text: String = kept.iter().map(|entry| entry.json.clone() + "\n").collect();
+    fs::write(part.with_file_name(name), text).unwrap();
+    let whole = fs::read(&part).unwrap();
+    fs::remove_file(&part).unwrap();
+    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
+    let to = disks.at("new");
+    let cut = restore(&disks.places(), &to, accepted).await;
+    assert_isolated(&cut, &to, "in the middle of a write");
+    fs::write(&part, whole).unwrap();
+    let done = restore(&disks.places(), &to, accepted).await.unwrap();
+    assert_eq!(done.changes, entries.len() as u64);
 }

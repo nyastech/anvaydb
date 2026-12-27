@@ -8,6 +8,7 @@ mod store;
 mod support;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -446,4 +447,34 @@ async fn v10b_09_a_part_lost_from_the_middle_is_stored_again() {
     drop(shop);
     let restored = restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
     assert_eq!(restored.changes, 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_16_a_change_does_not_go_through_all_earlier_marks() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.publisher.publish().await.unwrap();
+    // As if there had been 1,000 of them.
+    let made = disks.marks();
+    let first = &made[0];
+    let number = |number: usize| format!("\"number\":{number},");
+    let newest = fs::read_to_string(made.last().unwrap()).unwrap();
+    let mark = newest.replace(&number(made.len()), &number(1000));
+    assert_ne!(mark, newest);
+    for number in made.len() + 1..1000 {
+        fs::write(first.with_file_name(format!("{number:020}.json")), "").unwrap();
+    }
+    let (early, marks) = (first.parent().unwrap(), first.ancestors().nth(2).unwrap());
+    let late = marks.join(format!("{:017}", 1));
+    fs::create_dir(&late).unwrap();
+    fs::write(late.join(format!("{:020}.json", 1000)), mark).unwrap();
+    let mut publisher = Publisher::new(Arc::clone(&shop.store), disks.places());
+    publisher.check().await.unwrap();
+    // Going through these would fail.
+    fs::set_permissions(early, fs::Permissions::from_mode(0o000)).unwrap();
+    shop.put(Action::Promote, false);
+    let result = publisher.publish().await;
+    fs::set_permissions(early, fs::Permissions::from_mode(0o700)).unwrap();
+    result.unwrap();
+    assert_eq!(files(&late).len(), 2);
 }

@@ -19,7 +19,8 @@ restored store serves nothing until it has all of them.
   tell whether two of them are on one disk or in one account. **Only the operator can keep them apart,**
   and that is what the protection rests on.
 - Two buckets with one name count as one, whatever their services are, since one service can have several
-  addresses.
+  addresses. Two prefixes in one bucket are accepted if none is inside the other, as two folders on one
+  disk are. They are lost together, so that is for the operator to weigh.
 - What is stored in a folder can be read only by the user of the server.
 - All three are off by default. A ledger needs a mark, and a backup needs both.
 

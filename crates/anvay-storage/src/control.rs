@@ -146,6 +146,14 @@ impl ControlEntry {
         Ok(ControlHead { sequence, hash: entry.previous })
     }
 
+    /// Whether the next entry is of the same write, so that the ledger cannot end here.
+    ///
+    /// # Errors
+    /// Fails if it cannot be read.
+    pub fn has_more(&self) -> Result<bool, StoreError> {
+        Ok(self.read()?.more)
+    }
+
     /// Whether this is the entry that comes after `head`.
     #[must_use]
     pub fn follows(&self, head: ControlHead) -> bool {
@@ -244,7 +252,7 @@ impl Store {
             bytes += value.len();
             if bytes > most_bytes
                 && let Some(last) = found.last()
-                && !ControlEntry::read(last)?.more
+                && !ControlEntry::has_more(last)?
             {
                 break;
             }

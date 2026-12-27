@@ -306,7 +306,19 @@ impl Place {
 
     /// Every key under this one that comes after another, in order.
     pub async fn list_after(&self, under: &str, key: &str) -> Result<Vec<String>, BackupError> {
-        Ok(self.sizes(under, key).await?.into_keys().collect())
+        if !self.is_folder() {
+            return Ok(self.sizes(under, key).await?.into_keys().collect());
+        }
+        // A list of a folder goes through all files under it, also those before the key. So
+        // only those folders are listed that can have later ones.
+        let first = key.strip_prefix(under).and_then(|rest| rest.split('/').nth(1));
+        let mut found = Vec::new();
+        for name in self.names(under).await? {
+            if first.is_none_or(|first| name.as_str() >= first) {
+                found.extend(self.sizes(&format!("{under}/{name}"), key).await?.into_keys());
+            }
+        }
+        Ok(found)
     }
 
     /// The same, with how many bytes each has.

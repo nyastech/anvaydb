@@ -378,5 +378,10 @@ async fn unmarked(
         let why = format!("the ledger has a gap after its mark, before number {number}");
         return Err(isolated(why));
     }
+    // No server stores a part of a write, but whoever can write there could have cut one short.
+    if way.last().is_some_and(|last| last.has_more().unwrap_or(true)) {
+        let why = format!("the ledger ends in the middle of a write, at number {}", at.sequence);
+        return Err(isolated(why));
+    }
     Ok((way, at))
 }

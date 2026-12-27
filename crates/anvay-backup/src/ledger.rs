@@ -28,7 +28,8 @@ fn marks_key(store_id: Uuid) -> String {
 }
 
 fn mark_key(store_id: Uuid, number: u64) -> String {
-    format!("{}/{number:020}.json", marks_key(store_id))
+    // In folders of 1,000, so that nothing has to go through all marks to find the last ones.
+    format!("{}/{:017}/{number:020}.json", marks_key(store_id), number / 1000)
 }
 
 impl Mark {

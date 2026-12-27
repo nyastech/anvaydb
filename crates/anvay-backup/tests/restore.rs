@@ -323,7 +323,7 @@ async fn v10b_06_15_accepting_unmarked_changes_can_be_continued() {
     let other = Wanted { store_id: Some(Uuid::nil()), ..accepted };
     assert_isolated(&restore(&disks.places(), &to, other).await, &to, "another store");
     // The files are all there, so the checkpoint is not needed any more.
-    let of_store = marks.parent().unwrap().file_name().unwrap();
+    let of_store = marks.ancestors().nth(2).unwrap().file_name().unwrap();
     fs::remove_dir_all(disks.at("checkpoints").join(of_store)).unwrap();
     let done = restore(&disks.places(), &to, accepted).await.unwrap();
     assert_eq!(done.changes, 5);
