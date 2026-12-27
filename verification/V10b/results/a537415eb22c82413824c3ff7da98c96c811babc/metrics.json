@@ -1,0 +1,9 @@
+{
+  "metrics": {
+    "changes_after_checkpoints": 1687,
+    "erased_returned": 0,
+    "histories": 200,
+    "restore_mismatches": 0,
+    "withdrawn_access_returned": 0
+  }
+}
