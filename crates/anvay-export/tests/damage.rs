@@ -355,6 +355,12 @@ fn v12a_11_records_in_a_wrong_place_are_not_exported() {
         entries.push((key, [b"\x01", event.to_string().as_bytes()].concat()));
     });
     assert!(said.contains("erased"), "{said}");
+    // A grant for somebody else.
+    let said = refusal(&folders, "access", |entries| {
+        let grants: Vec<_> = (0..entries.len()).filter(|at| entries[*at].0[0] == 4).collect();
+        entries[grants[0]].1 = entries[grants[1]].1.clone();
+    });
+    assert!(said.contains("in the place of another"), "{said}");
     // An event that is told to be where another one is.
     let said = refusal(&folders, "events", |entries| {
         let places: Vec<_> = (0..entries.len()).filter(|at| entries[*at].0[0] == 6).collect();

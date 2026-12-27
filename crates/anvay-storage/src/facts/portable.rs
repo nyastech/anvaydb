@@ -1,6 +1,6 @@
 //! Facts in an export, with every version that was ever known.
 
-use anvay_core::{ScopePath, Version, check_value};
+use anvay_core::{Claim, ScopePath, Version, check_value};
 use rocksdb::WriteBatch;
 use uuid::Uuid;
 
@@ -10,7 +10,7 @@ use crate::capture::location_key;
 use crate::keys::{EVENTS, KNOWLEDGE, Kind};
 use crate::portable::{
     ClaimRecord, FactKeyRecord, ForgottenRecord, Outlet, Record, VersionPlace, VersionRecord,
-    first_scope, last_text,
+    first_scope, last_text, require_key,
 };
 use crate::records::{Change, EventLocation};
 use crate::{Store, StoreError};
@@ -85,6 +85,9 @@ impl Outlet<'_> {
                 recorded_at,
             };
             check_claim(&record)?;
+            let space = Space { tenant: out.tenant, scope: &record.scope };
+            let Claim { subject, predicate, .. } = &record.claim;
+            require_key(key, &space.head(subject, predicate, claim_id))?;
             out.put(Record::Claim(record))
         })
     }
@@ -122,7 +125,11 @@ impl Outlet<'_> {
             let (claim_id, number) =
                 (Uuid::from_bytes(*claim_id), number.ok_or(StoreError::Corrupt)?);
             let space = Space { tenant: out.tenant, scope: &scope };
-            for key in space.closed(claim_id, number, &version)? {
+            let both = space.closed(claim_id, number, &version)?;
+            if !both.iter().any(|expected| require_key(key, expected).is_ok()) {
+                return Err(StoreError::Inconsistent("a version is in the place of another"));
+            }
+            for key in both {
                 let same: Option<Version> = out.store.get_at(out.view, KNOWLEDGE, &key)?;
                 if same.as_ref() != Some(&version) {
                     return Err(StoreError::Inconsistent("a version is missing"));

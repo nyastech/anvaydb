@@ -89,6 +89,9 @@ impl Outlet<'_> {
         self.read(BELIEFS, Kind::Promotion, |out, key, support: Support| {
             let event_id = Uuid::from_slice(key).map_err(|_| StoreError::Corrupt)?;
             let Support { belief_id, reviews, promoted } = support;
+            if promoted.event_id != event_id {
+                return Err(StoreError::Inconsistent("a policy is in the place of another"));
+            }
             out.require_support(belief_id, &reviews)?;
             let at = out.location(event_id)?;
             let at = at.ok_or(StoreError::Inconsistent("the approval of a policy is missing"))?;

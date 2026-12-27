@@ -268,19 +268,30 @@ async fn v12a_13_an_imported_store_is_backed_up_and_restored() {
     let mut backup = tool("backup", &folders.at("new"));
     places(&mut backup);
     run(backup);
-    // An erasure after the checkpoint is in the ledger only.
+    // Both erasures after the checkpoint are in the ledger only, and so is one of the events.
     let mut serve = folders.serve("new");
     serve.stderr(Stdio::null());
     places(&mut serve);
     let server = Server::spawn(serve);
     erase(&server, &events[0]).await;
+    let later = event_id(capture(&server.base, NEW_TOKEN, &body("3", "Too late")).await).await;
+    erase(&server, &later).await;
     drop(server);
     let mut restore = tool("restore", &folders.at("restored"));
     places(&mut restore);
     run(restore);
-    let server = with_token(&folders.at("restored"), NEW_TOKEN);
-    assert_eq!(seen(&server, NEW_TOKEN, &events[0]).await.0, 404);
-    assert_eq!(seen(&server, NEW_TOKEN, &events[1]).await.0, 200);
+    let mut export = tool("export", &folders.at("restored"));
+    export.arg("--to").arg(folders.at("again"));
+    run(export);
+    let mut import = tool("import", &folders.at("moved"));
+    import.arg("--from").arg(folders.at("again"));
+    run(import);
+    for name in ["restored", "moved"] {
+        let server = with_token(&folders.at(name), NEW_TOKEN);
+        assert_eq!(seen(&server, NEW_TOKEN, &events[0]).await.0, 404);
+        assert_eq!(seen(&server, NEW_TOKEN, &later).await.0, 404);
+        assert_eq!(seen(&server, NEW_TOKEN, &events[1]).await.0, 200);
+    }
 }
 
 #[test]

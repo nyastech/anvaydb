@@ -68,7 +68,8 @@ impl Outlet<'_> {
             out.put(Record::Erased(ErasedRecord { event_id, erasure, scope, sequence }))
         })?;
         // Each of the log is within its own erasure. So if there are as many, none has others.
-        if (changes, events) != (self.removed, self.removed) {
+        // A restored store also knows of erased events that it never had.
+        if (changes, self.gone) != (self.removed, self.removed) || events < self.removed {
             return Err(StoreError::Inconsistent("the erasures are not those of the log"));
         }
         Ok(())

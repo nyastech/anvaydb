@@ -15,11 +15,15 @@ pub use self::record::{
     EventRecord, FactKeyRecord, ForgottenRecord, PolicyRecord, Record, Section, VersionPlace,
     VersionRecord, VoteRecord,
 };
+use crate::access::grant_key;
 use crate::capture::{event_key, location_key, receipt_key};
 use crate::changes::change_key;
 use crate::keys::{ACCESS, CHANGES, EVENTS, Key, Kind, first_text};
 use crate::records::{Change, Event, EventLocation, Receipt, decode};
 use crate::{ErasureState, Store, StoreError};
+
+/// The length of a key that has only the kind and the tenant.
+const TENANT_KEY: usize = 17;
 
 type Each<'a> = &'a mut dyn FnMut(Record) -> Result<(), StoreError>;
 
@@ -30,6 +34,8 @@ pub struct Outlet<'a> {
     pub tenant: Uuid,
     /// How many events the log says were erased.
     pub removed: u64,
+    /// How many events of the log are not there any more.
+    pub gone: u64,
     each: Each<'a>,
 }
 
@@ -78,7 +84,10 @@ impl Outlet<'_> {
     fn change(&mut self, sequence: u64, change: Change) -> Result<(), StoreError> {
         let tenant = self.tenant;
         match change {
-            Change::Insert { event_id } | Change::Replace { event_id } => {
+            Change::Insert { event_id } => {
+                self.gone += u64::from(!self.require_event(event_id)?);
+            }
+            Change::Replace { event_id } => {
                 self.require_event(event_id)?;
             }
             Change::Remove { event_id } => {
@@ -96,19 +105,20 @@ impl Outlet<'_> {
     }
 
     /// Fails if an event of the log is neither there nor erased. Nothing else would tell that it
-    /// is lost.
-    fn require_event(&self, event_id: Uuid) -> Result<(), StoreError> {
+    /// is lost. Returns whether it is there.
+    fn require_event(&self, event_id: Uuid) -> Result<bool, StoreError> {
         let Some(EventLocation { scope, sequence }) = self.location(event_id)? else {
             let is_erased = self.store.is_erased_at(self.view, self.tenant, event_id)?;
             let missing = StoreError::Inconsistent("an event is missing");
-            return if is_erased { Ok(()) } else { Err(missing) };
+            return if is_erased { Ok(false) } else { Err(missing) };
         };
         // Which event really is there is checked where that one is read.
         self.require_change(
             sequence,
             &[Change::Insert { event_id }, Change::Replace { event_id }],
         )?;
-        self.require(EVENTS, &event_key(self.tenant, &scope, sequence), "an event is missing")
+        self.require(EVENTS, &event_key(self.tenant, &scope, sequence), "an event is missing")?;
+        Ok(true)
     }
 
     pub fn location(&self, event_id: Uuid) -> Result<Option<EventLocation>, StoreError> {
@@ -198,7 +208,11 @@ impl Outlet<'_> {
     }
 
     fn all(&mut self) -> Result<(), StoreError> {
-        self.read(ACCESS, Kind::Grant, |out, _, grant: Grant| out.put(Record::Grant(grant)))?;
+        self.read(ACCESS, Kind::Grant, |out, key, grant: Grant| {
+            let expected = grant_key(out.tenant, &grant.principal, &grant.scope, grant.action);
+            require_key(key, &expected)?;
+            out.put(Record::Grant(grant))
+        })?;
         let newest = self.store.newest_change(self.tenant)?;
         let mut last: u64 = 0;
         self.read(CHANGES, Kind::Change, |out, key, change| {
@@ -216,6 +230,15 @@ impl Outlet<'_> {
         self.facts()?;
         self.beliefs()
     }
+}
+
+/// Fails if what follows the tenant in the key of a record is not what it should be. An import
+/// makes the key from the record, so it would come to be somewhere else.
+pub fn require_key(key: &[u8], expected: &[u8]) -> Result<(), StoreError> {
+    if expected.get(TENANT_KEY..) == Some(key) {
+        return Ok(());
+    }
+    Err(StoreError::Inconsistent("a record is in the place of another"))
 }
 
 /// The scope that a key starts with after its tenant, and what follows.
@@ -249,7 +272,7 @@ impl Store {
         self.purge_hidden(tenant)?;
         self.require_all_listed(tenant)?;
         let view = self.snapshot();
-        Outlet { store: self, view: &view, tenant, removed: 0, each: &mut each }.all()
+        Outlet { store: self, view: &view, tenant, removed: 0, gone: 0, each: &mut each }.all()
     }
 
     fn purge_hidden(&self, tenant: Uuid) -> Result<(), StoreError> {

@@ -101,6 +101,7 @@ name = "anvay-backup"
 version = "0.0.1"
 dependencies = [
  "anvay-core",
+ "anvay-export",
  "anvay-storage",
  "axum",
  "bytes",
