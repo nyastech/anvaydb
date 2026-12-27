@@ -136,6 +136,11 @@ fn v10b_14_only_an_empty_folder_is_isolated() {
     assert!(Isolation::begin(dir.path(), Uuid::nil(), String::new()).is_err());
     let left: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(left, ["notes.txt"]);
+    // Nor is a file elsewhere written through a link.
+    let (to, notes) = (tempfile::tempdir().unwrap(), dir.path().join("notes.txt"));
+    std::os::unix::fs::symlink(&notes, to.path().join("ISOLATED.tmp")).unwrap();
+    Isolation::begin(to.path(), Uuid::nil(), String::new()).unwrap();
+    assert_eq!(fs::read(notes).unwrap(), b"mine");
 }
 
 #[test]

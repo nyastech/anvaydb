@@ -1,13 +1,12 @@
 //! A folder that a store is being restored to. No server opens it until all is there.
 
 use std::fs::{self, File};
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::format::{create_private, lock, sync, sync_ancestors};
+use crate::format::{create_private, lock, replace, sync, sync_ancestors};
 use crate::{Store, StoreError};
 
 const ISOLATED: &str = "ISOLATED";
@@ -97,12 +96,8 @@ impl Isolation {
     }
 
     fn write(&self) -> Result<(), StoreError> {
-        let temporary = self.path.join(format!("{ISOLATED}.tmp"));
-        let mut file = File::create(&temporary)?;
-        file.write_all(&serde_json::to_vec(&self.state).map_err(|_| StoreError::Corrupt)?)?;
-        file.sync_all()?;
-        fs::rename(temporary, self.path.join(ISOLATED))?;
-        sync(&self.path)
+        let bytes = serde_json::to_vec(&self.state).map_err(|_| StoreError::Corrupt)?;
+        replace(&self.path, ISOLATED, &bytes)
     }
 
     /// Whether the files of the checkpoint still have to be put in the folder. Those of an

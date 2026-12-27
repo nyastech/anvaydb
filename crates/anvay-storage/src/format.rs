@@ -162,11 +162,22 @@ fn read(file: &Path) -> Result<Format, StoreError> {
 }
 
 pub fn write(directory: &Path, format: Format) -> Result<(), StoreError> {
-    let temporary = directory.join("FORMAT.tmp");
-    let mut file = File::create(&temporary)?;
-    file.write_all(&serde_json::to_vec(&format).map_err(|_| StoreError::Corrupt)?)?;
+    let bytes = serde_json::to_vec(&format).map_err(|_| StoreError::Corrupt)?;
+    replace(directory, "FORMAT", &bytes)
+}
+
+/// Replaces a file at once, so that a crash leaves the old or the new one.
+pub fn replace(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    let temporary = directory.join(format!("{name}.tmp"));
+    // What a crash has left. If it is a link, only that goes, and not what it leads to.
+    match fs::remove_file(&temporary) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let mut file = File::create_new(&temporary)?;
+    file.write_all(bytes)?;
     file.sync_all()?;
-    fs::rename(temporary, directory.join("FORMAT"))?;
+    fs::rename(temporary, directory.join(name))?;
     sync(directory)
 }
 

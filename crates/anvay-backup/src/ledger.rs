@@ -85,14 +85,18 @@ impl Mark {
     ) -> Result<Option<Self>, BackupError> {
         let key = mark_key(store_id, number);
         let Some(bytes) = place.read(&key).await? else { return Ok(None) };
-        Self::parse(&bytes)
-            .filter(|mark| mark.store_id == store_id && mark.number == number)
-            .map(Some)
-            .ok_or_else(|| place.unexpected(format!("{key} is no mark of this store")))
+        Self::parse(place, store_id, number, &bytes).map(Some)
     }
 
-    fn parse(bytes: &[u8]) -> Option<Self> {
-        serde_json::from_slice(bytes).ok().filter(|mark: &Self| mark.version == VERSION)
+    fn parse(
+        place: &Place, store_id: Uuid, number: u64, bytes: &[u8],
+    ) -> Result<Self, BackupError> {
+        let mark: Option<Self> = serde_json::from_slice(bytes).ok();
+        let is_it =
+            |mark: &Self| (mark.version, mark.store_id, mark.number) == (VERSION, store_id, number);
+        mark.filter(is_it).ok_or_else(|| {
+            place.unexpected(format!("{} is no mark of this store", mark_key(store_id, number)))
+        })
     }
 
     /// Makes this the newest mark, unless there is another one with this number, which it
@@ -101,12 +105,10 @@ impl Mark {
         let key = mark_key(self.store_id, self.number);
         let bytes =
             serde_json::to_vec(self).map_err(|error| place.unexpected(error.to_string()))?;
-        if place.create(&key, bytes.into()).await?.is_none() {
-            return Ok(None);
-        }
-        let there = Self::read(place, self.store_id, self.number).await?;
+        let Some(there) = place.create(&key, bytes.into()).await? else { return Ok(None) };
+        let there = Self::parse(place, self.store_id, self.number, &there)?;
         // An earlier try can have worked although its answer was lost.
-        Ok(there.filter(|there| there != self))
+        Ok((there != *self).then_some(there))
     }
 }
 
