@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::data::{self, TENANTS};
-use crate::erase::{Event, Events, PER_FACT, fill, look, name};
+use crate::erase::{Event, Events, PER_FACT, fill, look, name, times};
 use crate::server::{HANG_TIMEOUT, Server};
 use crate::{Args, Result, copy_to_disk, largest};
 
@@ -274,10 +274,11 @@ async fn wrong(
         let gone = erased.iter().find(|(place, _)| *place == workspace);
         let left = of_workspace.get(gone.map_or(0, |(_, gone)| gone.len())..).unwrap_or_default();
         for event in left.iter().filter(|event| event.number.is_multiple_of(LOOKED_FOR)) {
-            // By its ID, and by the search. Those with a fact also by a question and with it.
-            let ways = if event.number.is_multiple_of(PER_FACT) { 4 } else { 2 };
+            // One without a fact must also not be found with one.
+            let has_fact = event.number.is_multiple_of(PER_FACT);
+            let expected = [true, has_fact, true, has_fact];
             looked_for += 1;
-            wrong += usize::from(look(server, workspace, event).await? != Some(ways));
+            wrong += usize::from(look(server, workspace, event).await? != Some(expected));
         }
     }
     Ok((wrong, looked_for))
@@ -287,7 +288,7 @@ async fn returned(server: &Server, erased: &[(usize, &[Event])]) -> Result<usize
     let mut returned = 0;
     for (workspace, events) in erased {
         for event in *events {
-            returned += look(server, *workspace, event).await?.ok_or("a request failed")?;
+            returned += times(look(server, *workspace, event).await?.ok_or("a request failed")?);
         }
     }
     Ok(returned)

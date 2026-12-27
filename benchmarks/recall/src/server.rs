@@ -142,10 +142,11 @@ impl Server {
         Ok(answers.filter(|answers| answers.len() == workspaces.len()))
     }
 
+    /// Waits as long as V11 lets a restore take. The gate says whether that was too long.
     pub async fn wait_searchable(&self) -> Result<()> {
         let started = Instant::now();
         while self.recall(0, "a").await?.is_none() {
-            if started.elapsed() > 10 * HANG_TIMEOUT {
+            if started.elapsed() > 16 * HANG_TIMEOUT {
                 return Err("the server never became searchable".into());
             }
             sleep(Duration::from_millis(50)).await;
