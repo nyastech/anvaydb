@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 use anvay_storage::Section;
 use serde::{Deserialize, Serialize};
@@ -57,10 +57,17 @@ pub fn open(path: &Path) -> Result<File, ExportError> {
 /// # Errors
 /// Fails if the folder does not exist.
 pub fn is_within(path: &Path, folder: &Path) -> io::Result<bool> {
-    let path = std::path::absolute(path)?;
-    let folder = folder.canonicalize()?;
-    let existing = path.ancestors().find_map(|parent| parent.canonicalize().ok());
-    Ok(existing.is_some_and(|existing| existing.starts_with(folder)))
+    let mut real = PathBuf::new();
+    for part in std::path::absolute(path)?.components() {
+        if part == Component::ParentDir {
+            real.pop();
+        } else {
+            real.push(part);
+            // Follows each link that is there, before anything goes up from it.
+            real = real.canonicalize().unwrap_or(real);
+        }
+    }
+    Ok(real.starts_with(folder.canonicalize()?))
 }
 
 /// Writes lines, and knows their hash.

@@ -203,9 +203,16 @@ async fn v12a_07_an_export_can_be_killed_at_any_moment() {
     let folders = Folders::new();
     let (server, events) = filled(&folders).await;
     drop(server);
-    let (mut cut, mut time) = (0, Duration::ZERO);
-    while !run_for(folders.export(), time) {
-        if folders.at("export").exists() {
+    let mut cut = 0;
+    // Once each of its files has appeared. How long it takes to get there differs too much.
+    for name in ["grants", "events", "versions", "policies", "manifest"] {
+        for _ in 0..5 {
+            let file = folders.at("export").join(name);
+            let files = ["jsonl", "sha256"].map(|kind| file.with_extension(kind));
+            let mut export = folders.export().stdout(Stdio::null()).spawn().unwrap();
+            while !files.iter().any(|file| file.exists()) && export.try_wait().unwrap().is_none() {}
+            export.kill().unwrap();
+            export.wait().unwrap();
             if folders.import("early").output().unwrap().status.success() {
                 // It was killed after its end.
                 fs::remove_dir_all(folders.at("early")).unwrap();
@@ -215,9 +222,9 @@ async fn v12a_07_an_export_can_be_killed_at_any_moment() {
             }
             fs::remove_dir_all(folders.at("export")).unwrap();
         }
-        time += Duration::from_millis(1);
     }
     assert!(cut > 0, "{cut}");
+    run(folders.export());
     run(folders.import("new"));
     for name in ["new", "data"] {
         let server = with_token(&folders.at(name), NEW_TOKEN);

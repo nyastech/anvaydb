@@ -12,12 +12,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{fs, io};
 
 use anvay_export::{ExportError, Wanted, export};
-use anvay_storage::{FaultPoint, Options, Store, StoreError};
+use anvay_storage::{FaultPoint, Importer, Options, Store, StoreError};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use store::erasures::purge;
 use store::{NOW, database, open};
 use support::{CALLERS, Folders, SUBJECTS, answers, contents, exported, give_tokens, hex, records};
+use uuid::Uuid;
 
 /// Requires that no server opens what an import has left.
 fn assert_isolated(folders: &Folders) {
@@ -101,7 +102,8 @@ fn v12a_04_files_that_never_end_are_refused() {
 /// A store in the export would keep it from being imported again.
 fn assert_refused_inside(folders: &Folders) {
     let before = contents(&folders.at("export"));
-    for name in ["export/new", "export/a/b"] {
+    std::os::unix::fs::symlink(folders.at("export"), folders.at("link")).unwrap();
+    for name in ["export/new", "export/a/b", "none/../export/new", "link/new"] {
         assert!(matches!(folders.import(name), Err(ExportError::Refused(_))));
     }
     assert_eq!(contents(&folders.at("export")), before);
@@ -141,7 +143,7 @@ fn seal(folders: &Folders, manifest: &Value) {
 /// A name, a file, and what somebody does to its lines.
 type Forgery = (&'static str, &'static str, fn(&mut Vec<Value>));
 
-const FORGERIES: [Forgery; 19] = [
+const FORGERIES: [Forgery; 21] = [
     ("a gap in the log", "changes.jsonl", |lines| drop(lines.remove(1))),
     ("an event twice", "events.jsonl", |lines| lines.push(lines[0].clone())),
     ("another number", "events.jsonl", |lines| lines[0]["sequence"] = 2.into()),
@@ -162,6 +164,11 @@ const FORGERIES: [Forgery; 19] = [
     ("another subject", "beliefs.jsonl", |lines| lines[0]["subject"] = "x".into()),
     ("an unknown review", "policies.jsonl", |lines| {
         lines[0]["reviews"][0] = json!("01a2b7f7-92c8-700f-9c7e-7787c82a0843");
+    }),
+    ("a policy without reviews", "policies.jsonl", |lines| lines[0]["reviews"] = json!([])),
+    // The approval itself, which is an event but no review.
+    ("a policy of another event", "policies.jsonl", |lines| {
+        lines[0]["reviews"][0] = lines[0]["event_id"].clone();
     }),
     ("too many revisions", "claims.jsonl", |lines| lines[0]["revision"] = u64::MAX.into()),
     ("too many revisions", "forgotten.jsonl", |lines| lines[0]["revision"] = u64::MAX.into()),
@@ -200,6 +207,18 @@ fn v12a_05_a_newer_export_is_refused_by_its_version() {
     assert!(matches!(error, ExportError::Version { found: 2, supported: 1 }));
     let text = error.to_string();
     assert!(text.contains("version 2") && text.contains("version 1"), "{text}");
+}
+
+#[test]
+fn v12a_06_what_another_import_has_left_is_not_taken_over() {
+    let (folders, _, _) = exported();
+    let (_, options) = failing_at(4, FaultPoint::AfterCommit);
+    folders.import_as("new", Wanted { options, ..Wanted::default() }).unwrap_err();
+    // As if this one had begun before the other, and opens the store after it.
+    let store = Store::open(&folders.at("new"), Options { isolated: true, ..Options::default() });
+    let store = store.unwrap();
+    assert_eq!(store.tenants().unwrap().len(), 1);
+    assert!(Importer::new(&store, Uuid::now_v7(), NOW).is_err());
 }
 
 /// Fails the write with this number, before or after it is on the disk.

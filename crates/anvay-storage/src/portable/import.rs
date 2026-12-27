@@ -53,10 +53,11 @@ const OTHER_CHANGE: StoreError = StoreError::Inconsistent("the log has another c
 
 impl<'a> Importer<'a> {
     /// # Errors
-    /// Fails if the store has this tenant already.
+    /// Fails if the store has any tenant. Between the start of an import and the opening of its
+    /// store, another one can have left a part of its own there.
     pub fn new(store: &'a Store, tenant: Uuid, now: Timestamp) -> Result<Self, StoreError> {
-        if store.tenants()?.contains(&tenant) {
-            return Err(StoreError::Inconsistent("the store has this tenant already"));
+        if !store.tenants()?.is_empty() {
+            return Err(StoreError::Inconsistent("the store is not empty"));
         }
         let mut access = AccessChanges::default();
         access.put(&Key::tenant(Kind::Tenant, tenant).into_bytes(), &true)?;

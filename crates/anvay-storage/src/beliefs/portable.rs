@@ -29,6 +29,28 @@ impl Outlet<'_> {
         Ok(Some(VoteRecord { reviewer, replaced }))
     }
 
+    /// Fails unless a policy rests on reviews of its belief, and one of them is left. Otherwise
+    /// it would go or stay with events that have nothing to do with it.
+    fn require_support(&self, belief_id: Uuid, reviews: &[Uuid]) -> Result<(), StoreError> {
+        let Self { store, view, tenant, .. } = *self;
+        let mut is_supported = false;
+        for review in reviews {
+            if store.is_erased_at(view, tenant, *review)? {
+                continue;
+            }
+            let placed: Option<Placed> =
+                store.get_at(view, BELIEFS, &placed_key(tenant, *review))?;
+            if placed.is_none_or(|placed| placed.belief_id != belief_id) {
+                return Err(StoreError::Inconsistent("a policy names no review of its belief"));
+            }
+            is_supported = true;
+        }
+        if is_supported {
+            return Ok(());
+        }
+        Err(StoreError::Inconsistent("a policy rests on nothing"))
+    }
+
     pub(crate) fn beliefs(&mut self) -> Result<(), StoreError> {
         self.read(BELIEFS, Kind::Belief, |out, key, head: Head| {
             let belief_id = Uuid::from_slice(key).map_err(|_| StoreError::Corrupt)?;
@@ -51,6 +73,7 @@ impl Outlet<'_> {
         self.read(BELIEFS, Kind::Promotion, |out, key, support: Support| {
             let event_id = Uuid::from_slice(key).map_err(|_| StoreError::Corrupt)?;
             let Support { belief_id, reviews, promoted } = support;
+            out.require_support(belief_id, &reviews)?;
             out.put(Record::Policy(PolicyRecord { event_id, belief_id, reviews, promoted }))
         })
     }
