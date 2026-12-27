@@ -6,12 +6,15 @@ use std::sync::Arc;
 
 use anvay_core::Timestamp;
 use anvay_storage::{ControlEntry, ControlHead, Isolation, Options, Store, StoreError};
+use futures_util::{StreamExt, TryStreamExt, stream};
 use uuid::Uuid;
 
 use crate::checkpoints::{Manifest, all, backup, folder};
 use crate::ledger::{Mark, Part};
 use crate::place::Place;
 use crate::{BackupError, Places, blocking};
+
+const MARKS_AT_ONCE: usize = 64;
 
 /// What to restore.
 #[derive(Debug, Default, Clone, Copy)]
@@ -194,10 +197,15 @@ async fn after_mark<'a>(
     let after = parts.iter().filter(|part| part.last > mark.head.sequence);
     let mut unknown: BTreeSet<_> = after.clone().map(|part| part.writer).collect();
     unknown.remove(&mark.writer);
-    let mut number = mark.number;
-    while !unknown.is_empty() && number > 1 {
-        number -= 1;
-        if let Some(earlier) = Mark::read(&places.mark, mark.store_id, number).await? {
+    // From the newest, since it is most likely there. Several at once, since a server that no
+    // mark knows makes this read all that there ever were.
+    let earlier = (1..mark.number).rev();
+    let read = |number| Mark::read(&places.mark, mark.store_id, number);
+    let mut earlier = stream::iter(earlier).map(read).buffer_unordered(MARKS_AT_ONCE);
+    while !unknown.is_empty()
+        && let Some(earlier) = earlier.try_next().await?
+    {
+        if let Some(earlier) = earlier {
             unknown.remove(&earlier.writer);
         }
     }

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use anvay_backup::{BackupError, Cover, back_up};
 use store::NOW;
-use support::{Disks, Shop, files};
+use support::{Disks, Shop, files, restore_newest};
 
 /// Deletes a file of the copy once all are there, as another server could.
 struct Deletes(PathBuf);
@@ -151,4 +151,48 @@ async fn v10b_18_looking_for_marks_lists_nothing_of_the_checkpoints() {
     fs::set_permissions(&of_checkpoints, fs::Permissions::from_mode(0o700)).unwrap();
     checked.unwrap();
     published.unwrap();
+}
+
+/// Another server takes over right after the last look before the checkpoint is complete, and
+/// then the mark cannot be reached.
+struct TakenOver<'a> {
+    disks: &'a Disks,
+    looks: usize,
+}
+
+impl Cover for TakenOver<'_> {
+    async fn cover(&mut self, _: u64) -> Result<(), BackupError> {
+        self.looks += 1;
+        if self.looks == 2 {
+            restore_newest(&self.disks.places(), &self.disks.at("second")).await?;
+            let mut second = Shop::reopen(&self.disks.at("second"), self.disks.places());
+            second.put(anvay_core::Action::Promote, true);
+            second.publisher.publish().await?;
+        }
+        let outage = || BackupError::NoCheckpoint("the mark cannot be reached".to_owned());
+        if self.looks < 3 { Ok(()) } else { Err(outage()) }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_18_the_last_checkpoint_of_a_replaced_server_takes_nothing_back() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.put(anvay_core::Action::Promote, false);
+    let first = shop.back_up(1).await.unwrap();
+    let mut taken_over = TakenOver { disks: &disks, looks: 0 };
+    back_up(&shop.store, &shop.places, 1, NOW, &mut taken_over).await.unwrap_err();
+    drop(shop);
+    // It is there, and has only what came before. The ledger of the new server applies to it.
+    let to = disks.at("third");
+    let third = restore_newest(&disks.places(), &to).await.unwrap();
+    assert!(third.checkpoint > first.id);
+    let mut third = Shop::reopen(&to, disks.places());
+    let scope = store::facts::scope(store::SCOPE);
+    let may = third.store.check_access(&third.caller, &scope, anvay_core::Action::Promote, || NOW);
+    may.unwrap_err();
+    // It pushes out none of the new server, whose checkpoints all count as newer.
+    let newer = third.back_up(1).await.unwrap();
+    let left = restore_newest(&disks.places(), &disks.at("fourth")).await.unwrap();
+    assert_eq!(left.checkpoint, newer.id);
 }

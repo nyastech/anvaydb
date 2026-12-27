@@ -72,6 +72,9 @@ restored store serves nothing until it has all of them.
   documents of the API say so.
 - None is begun before the server knows that it is the one to go on and all changes are stored outside.
   Both are checked again before it counts and before older ones are deleted. One that fails is deleted.
+- If another server takes over between the last two checks and this one is then lost, its checkpoint stays.
+  That does no harm: its files are from before, a restore applies the ledger of the new server to
+  them, and each checkpoint of the new server counts as newer.
 - S3 keeps the parts of an unfinished upload, which no list shows. The server gives such an upload up
   when a copy fails, but may not get to it if it is stopped during one, and cannot if it is killed. **A bucket needs a lifecycle rule that aborts
   incomplete multipart uploads,** or what was erased can stay there.

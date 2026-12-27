@@ -43,6 +43,8 @@ const STEP: Duration = Duration::from_secs(600);
 const OPENING: usize = 4;
 const RETRIES: usize = 2;
 const PART: u64 = 8 * 1024 * 1024;
+/// How many parts S3 takes for one file.
+const MOST_PARTS: u64 = 10_000;
 /// Parts of one file that are sent at once.
 const PARTS: usize = 2;
 
@@ -96,6 +98,12 @@ impl Summing {
         });
         Sum { size: self.size, sha256 }
     }
+}
+
+/// How much of a file with this many bytes to send at once.
+const fn part_size(file: u64) -> u64 {
+    let least = file.div_ceil(MOST_PARTS);
+    if least > PART { least } else { PART }
 }
 
 /// Makes a folder that only this user can use, also if it is there already, as when it was
@@ -396,9 +404,10 @@ impl Place {
     async fn send(&self, mut file: File, upload: &mut Unfinished) -> Result<Sum, BackupError> {
         let Some(upload) = &mut upload.0 else { return Err(self.unexpected("nothing to send")) };
         let (mut sum, mut sending) = (Summing::new(), JoinSet::new());
+        let size = part_size(file.metadata().await?.len());
         loop {
             let mut part = Vec::new();
-            (&mut file).take(PART).read_to_end(&mut part).await?;
+            (&mut file).take(size).read_to_end(&mut part).await?;
             if part.is_empty() {
                 break;
             }
@@ -467,5 +476,18 @@ async fn abort(upload: &mut dyn MultipartUpload) {
     // The error itself could have a key in it.
     if !matches!(timeout(OPEN, upload.abort()).await, Ok(Ok(()))) {
         tracing::warn!("the parts of an unfinished upload could not be removed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MOST_PARTS, PART, part_size};
+
+    #[test]
+    fn v10b_18_no_file_needs_more_parts_than_s3_takes() {
+        assert_eq!(part_size(0), PART);
+        for file in [MOST_PARTS * PART, MOST_PARTS * PART + 1, 5 << 40] {
+            assert!(file.div_ceil(part_size(file)) <= MOST_PARTS);
+        }
     }
 }

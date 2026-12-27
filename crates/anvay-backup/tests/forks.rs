@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use anvay_backup::{Publisher, Wanted, restore};
 use anvay_core::Action;
-use support::{Disks, Shop, assert_isolated, copy_folder, files};
+use support::{Disks, Shop, assert_isolated, copy_folder, files, restore_newest};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn v10b_06_a_fork_inside_a_longer_part_is_noticed() {
@@ -132,4 +132,26 @@ async fn v10b_06_a_missing_part_after_the_mark_is_not_passed_over() {
         fs::write(missing, whole).unwrap();
     }
     assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_11_what_a_replaced_server_still_adds_does_not_count() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    copy_folder(&disks.at("mark"), &disks.at("older-marks"));
+    restore_newest(&disks.places(), &disks.at("second")).await.unwrap();
+    // As if the old server had looked right before the new one took over.
+    fs::rename(disks.at("mark"), disks.at("right-marks")).unwrap();
+    fs::rename(disks.at("older-marks"), disks.at("mark")).unwrap();
+    let before = files(&disks.at("ledger")).len();
+    shop.put(Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
+    assert_eq!(files(&disks.at("ledger")).len(), before + 1);
+    drop(shop);
+    fs::remove_dir_all(disks.at("mark")).unwrap();
+    fs::rename(disks.at("right-marks"), disks.at("mark")).unwrap();
+    // An earlier mark tells that it was replaced, so nobody has to accept anything.
+    let done = restore_newest(&disks.places(), &disks.at("third")).await.unwrap();
+    assert_eq!(done.changes, 0);
 }
