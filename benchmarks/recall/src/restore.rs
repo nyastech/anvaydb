@@ -1,6 +1,6 @@
 //! V11: losing a store and restoring it, up to a search that finds everything.
 
-use std::fs;
+use std::error::Error;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
+use std::{fs, io};
 
 use anvay_core::{ScopePath, Timestamp};
 use anvay_storage::{Options, Question, Store};
@@ -101,15 +102,23 @@ struct Space {
     reserved: u64,
 }
 
+fn unless_gone<T>(found: io::Result<T>) -> io::Result<Option<T>> {
+    match found {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        found => found.map(Some),
+    }
+}
+
 impl Space {
     /// Files can go while this looks.
-    fn of(folder: &Path) -> Self {
+    fn of(folder: &Path) -> io::Result<Self> {
         let mut sum = Self::default();
-        let Ok(entries) = fs::read_dir(folder) else { return sum };
-        for entry in entries.flatten() {
-            let Ok(found) = entry.metadata() else { continue };
+        let Some(entries) = unless_gone(fs::read_dir(folder))? else { return Ok(sum) };
+        for entry in entries {
+            let entry = entry?;
+            let Some(found) = unless_gone(entry.metadata())? else { continue };
             let space = if found.is_dir() {
-                Self::of(&entry.path())
+                Self::of(&entry.path())?
             } else {
                 let all = found.blocks() * 512;
                 let written = all.min(found.len().next_multiple_of(BLOCK));
@@ -117,7 +126,7 @@ impl Space {
             };
             sum = sum.with(space, |sum, more| sum + more);
         }
-        sum
+        Ok(sum)
     }
 
     fn with(self, other: Self, merge: impl Fn(u64, u64) -> u64) -> Self {
@@ -132,7 +141,7 @@ impl Space {
 /// Looks at the size of a folder until it is told to stop.
 struct Watched {
     stop: Arc<AtomicBool>,
-    most: JoinHandle<Space>,
+    most: JoinHandle<io::Result<Space>>,
 }
 
 impl Watched {
@@ -142,17 +151,17 @@ impl Watched {
         let most = std::thread::spawn(move || {
             let mut most = Space::default();
             while !stopped.load(Ordering::Relaxed) {
-                most = most.with(Space::of(&folder), u64::max);
+                most = most.with(Space::of(&folder)?, u64::max);
                 sleep(LOOK);
             }
-            most.with(Space::of(&folder), u64::max)
+            Ok(most.with(Space::of(&folder)?, u64::max))
         });
         Self { stop, most }
     }
 
     fn end(self) -> Result<Space> {
         self.stop.store(true, Ordering::Relaxed);
-        self.most.join().map_err(|_| "the size could not be watched".into())
+        Ok(self.most.join().map_err(|_| "the size could not be watched")??)
     }
 }
 
@@ -314,12 +323,18 @@ struct Recovery {
 /// Restores to a new folder, and starts a server on it that finds everything.
 async fn recover(args: &Args, data: &Path, options: &[String]) -> Result<(Server, Recovery)> {
     let watched = Watched::new(data.to_owned());
-    let start = Instant::now();
-    let restore_s = timed(&args.server, "restore", data, options)?;
-    let server = Server::start_with_options(&args.server, data, options)?;
-    server.wait_searchable().await?;
-    let all_s = start.elapsed().as_secs_f64();
-    Ok((server, Recovery { restore_s, all_s, disk: watched.end()? }))
+    let recovered = async {
+        let start = Instant::now();
+        let restore_s = timed(&args.server, "restore", data, options)?;
+        let server = Server::start_with_options(&args.server, data, options)?;
+        server.wait_searchable().await?;
+        Ok::<_, Box<dyn Error + Send + Sync>>((server, restore_s, start.elapsed().as_secs_f64()))
+    };
+    let recovered = recovered.await;
+    // Also after a failure, or it would go on.
+    let disk = watched.end();
+    let (server, restore_s, all_s) = recovered?;
+    Ok((server, Recovery { restore_s, all_s, disk: disk? }))
 }
 
 async fn measure(
@@ -329,7 +344,7 @@ async fn measure(
     let places = Places::new(&args.work_dir)?;
     let options = places.options()?;
     let backup_s = timed(&args.server, "backup", lost.path(), &options)?;
-    let checkpoint_bytes = Space::of(&places.at("checkpoints")).all;
+    let checkpoint_bytes = Space::of(&places.at("checkpoints"))?.all;
     let chosen = choose(events, workload.erased);
     let server = Server::start_with_options(&args.server, lost.path(), &options)?;
     server.wait_searchable().await?;
