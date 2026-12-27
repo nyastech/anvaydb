@@ -78,10 +78,13 @@ fn stop_with(
     stop: impl Future<Output = ()> + Send + 'static,
 ) -> (watch::Sender<bool>, watch::Receiver<bool>) {
     let (stopping, stopped) = watch::channel(false);
-    let stop_all = stopping.clone();
+    let (stop_all, all_stopped) = (stopping.clone(), signal(stopped.clone()));
     tokio::spawn(async move {
-        stop.await;
-        let _ = stopping.send(true);
+        tokio::select! {
+            () = stop => { let _ = stopping.send(true); }
+            // Or this would wait for good if the server ended by itself.
+            () = all_stopped => {}
+        }
     });
     (stop_all, stopped)
 }

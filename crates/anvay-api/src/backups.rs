@@ -278,6 +278,16 @@ mod tests {
         assert_eq!(begun.into_inner(), 1);
     }
 
+    fn config(backups: Backups) -> Config<Fingerprinter> {
+        Config {
+            processor: Fingerprinter,
+            jobs: anvay_worker::Options::default(),
+            limits: Limits::default(),
+            models: Models::default(),
+            backups: Some(backups),
+        }
+    }
+
     fn places(disks: &Path) -> Arc<Places> {
         let url = |name| {
             let folder = disks.join(name);
@@ -304,20 +314,19 @@ mod tests {
         made.set(Some(now()));
         std::fs::remove_dir_all(at("checkpoints").join(store.store_id().to_string())).unwrap();
         let index = Arc::new(TextIndex::open(Arc::clone(&store), &at("data")));
-        let config = Config {
-            processor: Fingerprinter,
-            jobs: anvay_worker::Options::default(),
-            limits: Limits::default(),
-            models: Models::default(),
-            backups: Some(backups),
-        };
+        let config = config(backups);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let metrics = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let metrics_at = metrics.local_addr().unwrap();
         // A client that keeps its connection open. It is in the queue before the server starts.
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
         client.write_all(b"GET /v1/admin/ready HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
-        let never = std::future::pending();
+        let held = Arc::new(());
+        let is_held = Arc::downgrade(&held);
+        let never = async move {
+            std::future::pending::<()>().await;
+            drop(held);
+        };
         let served = serve(store, index, config, listener, Some(metrics), never);
         // Before it looks for this alone.
         let ended = timeout(CHECK / 2, served).await.unwrap();
@@ -328,7 +337,7 @@ mod tests {
         let closed = timeout(Duration::from_secs(5), client.read_to_end(&mut said)).await;
         assert!(closed.is_ok(), "{}", String::from_utf8_lossy(&said));
         let end = Instant::now() + Duration::from_secs(5);
-        while TcpStream::connect(metrics_at).await.is_ok() {
+        while TcpStream::connect(metrics_at).await.is_ok() || is_held.strong_count() > 0 {
             assert!(Instant::now() < end);
             sleep(Duration::from_millis(20)).await;
         }

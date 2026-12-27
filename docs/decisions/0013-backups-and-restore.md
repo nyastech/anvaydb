@@ -67,6 +67,8 @@ restored store serves nothing until it has all of them.
 ## Checkpoints
 - Made at an interval, 24 hours by default, or with `anvaydb backup` while the server is
   stopped. RocksDB links its files into `checkpoint-staging`, so this takes little space and time.
+  What is left of one is removed at the next start. The data directory is the server's own, so nothing else
+  belongs in it. If this folder has a file with another name, the store does not open.
 - Every file is copied, read back and compared by hash. The manifest is written last, and only
   once the mark covers all changes in the checkpoint. **A checkpoint without a manifest does not
   exist.**

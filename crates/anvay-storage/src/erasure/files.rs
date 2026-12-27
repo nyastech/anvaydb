@@ -118,7 +118,11 @@ impl Store {
             return Ok(false);
         }
         self.while_log_moves(|| {
-            if !self.start_new_manifest(&database)? || !wait_until(SOON, gone)? {
+            // Again, since one can have been made before this had the lock.
+            if self.has_staging()?
+                || !self.start_new_manifest(&database)?
+                || !wait_until(SOON, gone)?
+            {
                 return Ok(false);
             }
             // Or a power loss could bring the files back.
