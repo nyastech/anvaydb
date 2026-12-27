@@ -11,7 +11,7 @@ withdrawn. Then the disk is lost.
 | V10b-03 | Restore with a ledger that is correct but older than the mark | Isolated; no server opens it |
 | V10b-04 | Restore while the mark cannot be reached, or is missing | Refused before anything is copied, or isolated if it was there until then; run again once it is there, it continues and ends |
 | V10b-05 | Remove, change, swap or add an entry of the ledger; restore with the ledger of another store | Isolated |
-| V10b-06 | Give a ledger that is ahead of its mark, also with changes from a server that no mark knows or from a copy of the same disk | Isolated, with the number of changes; the server that wrote it, or a restore that is told to accept them, advances the mark |
+| V10b-06 | Give a ledger that is ahead of its mark, also with changes from a server that no mark knows or from a copy of the same disk | Isolated, with the number of changes after the mark and the names of all others; the server that wrote them advances the mark, or a restore that is told to accept this: it applies those that follow the mark, and leaves out the others |
 | V10b-07 | Restore a checkpoint that already has every change | Ends at once; nothing is applied twice |
 | V10b-08 | Stop the server at each write of a change, of the ledger and of the mark | At the next start all is published once; no change is lost or skipped |
 | V10b-09 | Make the ledger, then the mark, unreachable, and erase and revoke; start without the three places and erase | Both take effect at once and are pending; the erasure is not complete; both are stored once the place is back. Without the places, no erasure completes until the backups are given up |

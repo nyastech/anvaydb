@@ -24,7 +24,8 @@ pub struct Wanted {
     /// Needed only if the place has checkpoints of several stores.
     pub store_id: Option<Uuid>,
     /// Also applies changes at the end of the ledger that have no mark. Whoever can write to
-    /// the ledger could have added them.
+    /// the ledger could have added them. And leaves out those that the error names as others,
+    /// which are lost then.
     pub accept_unmarked: bool,
 }
 
@@ -132,7 +133,7 @@ async fn copy(
     .await
 }
 
-/// Applies the ledger up to the mark, and makes the next mark.
+/// Applies the ledger, and makes the next mark.
 async fn apply(
     places: &Places, store: &Arc<Store>, checkpoint: ControlHead, accept_unmarked: bool,
 ) -> Result<(), BackupError> {
@@ -140,6 +141,40 @@ async fn apply(
     let mark = Mark::newest(&places.mark, store_id).await?;
     let mark = mark.ok_or_else(|| isolated("there is no mark for this store"))?;
     let parts = Part::all(&places.ledger, store_id).await?;
+    let own = lead_to_mark(places, store, checkpoint, &mark, &parts).await?;
+    let others = divergent(places, store, &mark, &parts).await?;
+    let after = after_mark(places, &mark, &parts).await?;
+    let last = after.iter().map(|part| part.last).chain([own.sequence]).max();
+    let changes = last.unwrap_or(0).saturating_sub(mark.head.sequence);
+    if !accept_unmarked {
+        // Both at once, since this is what somebody goes by who then accepts it.
+        let ahead = (changes > 0).then(|| {
+            format!("the ledger has {changes} changes after its mark, which nothing confirms")
+        });
+        let beside = (!others.is_empty()).then(|| format!("the ledger has {}", others.join(", ")));
+        let why: Vec<_> = ahead.into_iter().chain(beside).collect();
+        if !why.is_empty() {
+            return Err(isolated(why.join("; ")));
+        }
+    }
+    let (unmarked, end) = unmarked(&places.ledger, &after, mark.head).await?;
+    let over = after.iter().filter(|part| part.last > end.sequence);
+    let over = over.map(|part| format!("changes that do not follow the mark: {}", part.key()));
+    for part in others.into_iter().chain(over) {
+        tracing::warn!("left out {part}");
+    }
+    apply_new(store, unmarked).await?;
+    let reader = Arc::clone(store);
+    if blocking(move || reader.control_head()).await? != end {
+        return Err(isolated("the ledger does not lead to the mark"));
+    }
+    take_over(places, store, &mark, end).await
+}
+
+/// Applies the ledger up to the mark. Returns where the store is then.
+async fn lead_to_mark(
+    places: &Places, store: &Arc<Store>, checkpoint: ControlHead, mark: &Mark, parts: &[Part],
+) -> Result<ControlHead, BackupError> {
     let (reader, marked_at) = (Arc::clone(store), mark.head.sequence);
     let heads = move || Ok((reader.control_head()?, reader.control_head_at(marked_at)?));
     let (own, own_at_mark) = blocking(heads).await?;
@@ -147,33 +182,20 @@ async fn apply(
     let accepted = own.sequence > mark.head.sequence
         && checkpoint.sequence <= mark.head.sequence
         && own_at_mark == Some(mark.head);
-    let way =
-        if accepted { Vec::new() } else { marked(&places.ledger, &parts, own, mark.head).await? };
-    let after = after_mark(places, &mark, &parts).await?;
-    let last = after.iter().map(|part| part.last).chain([own.sequence]).max();
-    let changes = last.unwrap_or(0).saturating_sub(mark.head.sequence);
-    if changes > 0 && !accept_unmarked {
-        return Err(isolated(format!(
-            "the ledger has {changes} changes after its mark, which nothing confirms"
-        )));
+    if accepted {
+        return Ok(own);
     }
-    let (unmarked, end) = unmarked(&places.ledger, &after, mark.head).await?;
-    let over = after.iter().filter(|part| part.last > end.sequence).count();
-    if over > 0 {
-        tracing::warn!(parts = over, "left out parts of the ledger that do not follow its mark");
-    }
-    for part in way {
+    for part in marked(&places.ledger, parts, own, mark.head).await? {
         let entries = part.read(&places.ledger).await?;
         let entries = entries.ok_or_else(|| isolated("the ledger has changed meanwhile"))?;
         apply_new(store, entries).await?;
     }
-    apply_new(store, unmarked).await?;
     let reader = Arc::clone(store);
-    if blocking(move || reader.control_head()).await? != end {
+    let own = blocking(move || reader.control_head()).await?;
+    if own != mark.head {
         return Err(isolated("the ledger does not lead to the mark"));
     }
-    expect_known(places, store, &mark, &parts, accept_unmarked).await?;
-    take_over(places, store, &mark, end).await
+    Ok(own)
 }
 
 /// Makes the next mark as another copy of the store than all before.
@@ -199,7 +221,11 @@ async fn after_mark<'a>(
     let writers = after.clone().map(|part| part.writer).collect();
     let unknown = without_mark(places, mark, writers).await?;
     let counts = |part: &&Part| part.writer == mark.writer || unknown.contains(&part.writer);
-    Ok(after.filter(counts).collect())
+    let (after, replaced): (Vec<_>, Vec<_>) = after.partition(counts);
+    for part in replaced {
+        tracing::warn!("left out changes of a server that had been replaced: {}", part.key());
+    }
+    Ok(after)
 }
 
 /// Those of these copies of the store that have made no mark up to this.
@@ -222,13 +248,13 @@ async fn without_mark(
     Ok(unknown)
 }
 
-/// Fails if another server has stored something else than what led to the mark, and no
-/// restore has dealt with that yet. It can have been the right one: the marks were set back,
-/// and then the server from before it, or a copy of its disk, went on. What the right one
-/// withdrew or erased would be back without a word.
-async fn expect_known(
-    places: &Places, store: &Arc<Store>, mark: &Mark, parts: &[Part], accept_unmarked: bool,
-) -> Result<(), BackupError> {
+/// What other servers have stored beside what led to the mark, if no restore has dealt with
+/// that yet. One of them can have been the right one: the marks were set back, and then the
+/// server from before it, or a copy of its disk, went on. What the right one withdrew or
+/// erased would be back without a word. Two copies can also have stored at the same moment.
+async fn divergent(
+    places: &Places, store: &Arc<Store>, mark: &Mark, parts: &[Part],
+) -> Result<Vec<String>, BackupError> {
     // Also those from before the checkpoint, which can itself be of the server that went on.
     let up_to_mark = |part: &&Part| part.last <= mark.head.sequence;
     let mut others: Vec<_> = parts.iter().filter(up_to_mark).cloned().collect();
@@ -245,21 +271,20 @@ async fn expect_known(
     .await?;
     let writers = others.iter().map(|part| part.writer).collect();
     let unknown = without_mark(places, mark, writers).await?;
-    // Those that earlier marks know were replaced by a restore, which looked at this then. No
-    // restore lies between two copies of the disk, so they have the same writer.
-    let is_new = |part: &&Part| part.writer == mark.writer || unknown.contains(&part.writer);
-    let Some(part) = others.iter().find(is_new) else { return Ok(()) };
-    let (from, to) = (part.first, part.last);
-    let whose = if part.writer == mark.writer {
-        "another copy of the same disk"
-    } else {
-        "a server that no mark knows"
+    // Those that earlier marks know were replaced by a restore, so what they had not stored by
+    // then does not count. Two copies of a disk have no restore between them, and one writer.
+    let describe = |part: &Part| {
+        let key = part.key();
+        if part.writer == mark.writer {
+            Some(format!("other changes of another copy of the same disk: {key}"))
+        } else if unknown.contains(&part.writer) {
+            Some(format!("other changes of a server that no mark knows: {key}"))
+        } else {
+            tracing::warn!("left out changes of a server that had been replaced: {key}");
+            None
+        }
     };
-    if accept_unmarked {
-        tracing::warn!(from, to, "left out changes of {whose}");
-        return Ok(());
-    }
-    Err(isolated(format!("the ledger has other changes {from} to {to}, of {whose}")))
+    Ok(others.iter().filter_map(describe).collect())
 }
 
 /// Applies the entries that the store does not have yet.

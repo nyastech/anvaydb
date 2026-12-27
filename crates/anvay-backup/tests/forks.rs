@@ -6,6 +6,7 @@ mod store;
 mod support;
 
 use std::fs;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anvay_backup::{BackupError, Publisher, Wanted, Watch, restore};
@@ -253,21 +254,33 @@ async fn v10b_06_marks_that_were_set_back_hide_no_copy_of_the_same_disk() {
     copy_folder(&disks.at("data"), &disks.at("clone"));
     copy_folder(&disks.at("mark"), &disks.at("older-marks"));
     let mut shop = Shop::reopen(&disks.at("data"), disks.places());
-    shop.put(Action::Promote, true);
-    shop.publisher.publish().await.unwrap();
+    let shared = files(&disks.at("ledger"));
+    for revoked in [false, true, false] {
+        shop.put(Action::Promote, revoked);
+        shop.publisher.publish().await.unwrap();
+    }
     drop(shop);
-    // The copy goes on from the mark that both have, with as many changes.
+    let mut lost = files(&disks.at("ledger"));
+    lost.retain(|part| !shared.contains(part));
+    // The copy goes on from the mark that both have, with one change less.
     fs::remove_dir_all(disks.at("mark")).unwrap();
     copy_folder(&disks.at("older-marks"), &disks.at("mark"));
     let mut clone = Shop::reopen(&disks.at("clone"), disks.places());
-    clone.put(Action::Operate, false);
-    clone.publisher.publish().await.unwrap();
+    for revoked in [false, true] {
+        clone.put(Action::Operate, revoked);
+        clone.publisher.publish().await.unwrap();
+    }
     drop(clone);
     let to = disks.at("new");
     let restored = restore_newest(&disks.places(), &to).await;
     assert_isolated(&restored, &to, "of another copy of the same disk");
+    // All that would be lost is named, or that it is after the mark.
+    let why = restored.unwrap_err().to_string();
+    assert!(why.contains("1 changes after its mark"), "{why}");
+    let is_named = |part: &&PathBuf| why.contains(part.file_name().unwrap().to_str().unwrap());
+    assert_eq!((lost.len(), lost.iter().filter(is_named).count()), (3, 2), "{why}");
     let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
-    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 1);
+    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 2);
     // That is known from then on.
     restore_newest(&disks.places(), &disks.at("later")).await.unwrap();
 }

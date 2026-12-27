@@ -112,13 +112,14 @@ could have added a grant. So the store stays isolated, and the message says how 
 this is about. `--accept-unmarked` applies them and makes the mark. Entries that do not follow the mark
 are passed over then: a server on a copy of the same disk can have left them. If the ledger goes on in
 two ways, neither is taken. Changes from a server that no mark knows count here too: then the mark is
-older than the ledger, as if its place was itself restored from a backup. The log says how many parts were left out.
+older than the ledger, as if its place was itself restored from a backup. The log names each part that is left out.
 A damaged part after the mark keeps the store isolated, unless the hash in its name shows that other
 parts have all of it. So does a gap: each part after the mark must be seen to follow it, or to be of
 another history.
 
 If the marks were set back and an older server, or one on a copy of the same disk, then went on, the mark
-confirms its way, and the changes of the other one lie beside it. A restore stays isolated then too, until it is told to accept that.
+confirms its way, and the changes of the other one lie beside it. The same is left if two copies of a disk
+store a change at the same moment, since only one of them can make the mark. A restore stays isolated then too, until it is told to accept that.
 What it names is lost then, so read it first: each line of a part is one change. Unless both had the
 same disk, each later restore stops at the same part, until it is moved away from the ledger.
 
@@ -149,6 +150,8 @@ there.
   as a new event.
 - If a correction came after the checkpoint and was then erased, the value that it replaced is
   back. The ledger does not know what an erased event was about.
+- What a server stores after a restore has replaced it is not restored, with a warning. If the marks were set
+  back meanwhile, that server did not know, and reported such changes as stored.
 - The newest checkpoint is the one with the latest time, by the clock of the server.
 - If two places are one folder behind a link, and its disk does not answer during a start, the server
   starts with them. The next start that gets an answer refuses.

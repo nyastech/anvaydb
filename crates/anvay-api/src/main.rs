@@ -113,7 +113,8 @@ struct RestoreOptions {
     #[arg(long)]
     store_id: Option<Uuid>,
     /// Also apply the last changes of the ledger if they have no mark. Whoever can write
-    /// to the ledger could have added them, so look at them first.
+    /// to the ledger could have added them, so look at them first. This also gives up the
+    /// other changes that the error names, for good.
     #[arg(long)]
     accept_unmarked: bool,
 }
