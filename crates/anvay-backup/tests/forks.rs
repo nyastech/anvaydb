@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use anvay_backup::{Publisher, Wanted, restore};
 use anvay_core::Action;
-use support::{Disks, Shop, assert_isolated, copy_folder};
+use support::{Disks, Shop, assert_isolated, copy_folder, files};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn v10b_06_a_fork_inside_a_longer_part_is_noticed() {
@@ -43,4 +43,26 @@ async fn v10b_06_a_fork_inside_a_longer_part_is_noticed() {
     let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
     let to = disks.at("new");
     assert_isolated(&restore(&disks.places(), &to, accepted).await, &to, "in two ways");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_06_a_damaged_part_after_the_mark_is_not_passed_over() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.put(Action::Promote, false);
+    shop.back_up(7).await.unwrap();
+    copy_folder(&disks.at("mark"), &disks.at("older-marks"));
+    shop.put(Action::Promote, true);
+    shop.publisher.publish().await.unwrap();
+    drop(shop);
+    fs::remove_dir_all(disks.at("mark")).unwrap();
+    copy_folder(&disks.at("older-marks"), &disks.at("mark"));
+    let part = files(&disks.at("ledger")).pop().unwrap();
+    let whole = fs::read(&part).unwrap();
+    fs::write(&part, &whole[..whole.len() / 2]).unwrap();
+    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
+    let to = disks.at("new");
+    assert_isolated(&restore(&disks.places(), &to, accepted).await, &to, "a damaged part");
+    fs::write(&part, whole).unwrap();
+    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 1);
 }

@@ -215,14 +215,7 @@ pub async fn back_up(
     if let Err(error) = prune(places, store.store_id(), keep, id).await {
         tracing::warn!(%error, "older checkpoints could not be deleted");
     }
-    let source = Arc::clone(store);
-    let (checkpoint, files) = blocking(move || {
-        let checkpoint = source.checkpoint()?;
-        let files = checkpoint.files()?;
-        Ok((checkpoint, files))
-    })
-    .await?;
-    let (head, staged) = (checkpoint.head, Staged(Some(checkpoint)));
+    let (head, staged, files) = stage(store).await?;
     let copied = async {
         let files = copy(place, &folder(store.store_id(), id), files).await;
         staged.remove().await?;
@@ -240,8 +233,29 @@ pub async fn back_up(
             return Err(error);
         }
     };
+    // Again, since the last steps can take long too. One of a server that was replaced meanwhile
+    // must neither push out those of the new one nor be taken for the newest.
+    if let Err(error) = ledger.cover(head.sequence).await {
+        if matches!(error, BackupError::Replaced) {
+            delete(place, store.store_id(), id).await?;
+        }
+        return Err(error);
+    }
     prune(places, store.store_id(), keep, id).await?;
     Ok(kept)
+}
+
+/// Makes a checkpoint here, with the end of its ledger and its files.
+async fn stage(
+    store: &Arc<Store>,
+) -> Result<(ControlHead, Staged, Vec<(String, PathBuf)>), BackupError> {
+    let store = Arc::clone(store);
+    blocking(move || {
+        let checkpoint = store.checkpoint()?;
+        let files = checkpoint.files()?;
+        Ok((checkpoint.head, Staged(Some(checkpoint)), files))
+    })
+    .await
 }
 
 /// Writes the manifest, with which the checkpoint counts.

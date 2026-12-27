@@ -102,6 +102,7 @@ this is about. `--accept-unmarked` applies them and makes the mark. Entries that
 are passed over then: a server on a copy of the same disk can have left them. If the ledger goes on in
 two ways, neither is taken. Changes from a server that no mark knows count here too: then the mark is
 older than the ledger, as if its place was itself restored from a backup. The log says how many parts were left out.
+A damaged part after the mark keeps the store isolated, since nobody can tell what is in it.
 
 Running it again continues where it stopped.
 

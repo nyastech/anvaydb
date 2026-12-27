@@ -97,3 +97,41 @@ async fn v10b_18_an_older_mark_covers_no_newer_checkpoint() {
     assert!(!covers(before + 1).await.unwrap());
     assert!(covers(before).await.unwrap());
 }
+
+/// Is replaced by another server once the checkpoint is complete.
+struct Replaced(PathBuf);
+
+impl Cover for Replaced {
+    fn cover(&mut self, _: u64) -> impl Future<Output = Result<(), BackupError>> + Send {
+        let made = files(&self.0).iter().filter(|file| file.ends_with("manifest.json")).count();
+        std::future::ready(if made < 2 { Ok(()) } else { Err(BackupError::Replaced) })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_18_a_server_that_is_replaced_at_the_end_deletes_only_its_own() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(1).await.unwrap();
+    let before = files(&disks.at("checkpoints"));
+    let mut replaced = Replaced(disks.at("checkpoints"));
+    let done = back_up(&shop.store, &shop.places, 1, NOW, &mut replaced).await;
+    assert!(matches!(done, Err(BackupError::Replaced)));
+    assert_eq!(files(&disks.at("checkpoints")), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_18_a_folder_that_others_can_read_is_closed_to_them() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    let store_id = shop.store.store_id().to_string();
+    let folders = ["checkpoints", "ledger", "mark"].map(|name| disks.at(name).join(&store_id));
+    for folder in &folders {
+        fs::create_dir(folder).unwrap();
+        fs::set_permissions(folder, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    shop.back_up(1).await.unwrap();
+    for folder in folders {
+        assert_eq!(fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700);
+    }
+}

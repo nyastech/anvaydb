@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
-use std::fs::DirBuilder;
+use std::fs::{DirBuilder, Permissions};
 use std::io::ErrorKind;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -96,6 +96,22 @@ impl Summing {
         });
         Sum { size: self.size, sha256 }
     }
+}
+
+/// Makes a folder that only this user can use, also if it is there already, as when it was
+/// copied to another disk.
+fn make_private(place: &FilePath, folder: &FilePath) -> std::io::Result<()> {
+    match DirBuilder::new().mode(0o700).create(folder) {
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            let mode = std::fs::metadata(folder)?.permissions().mode();
+            if mode & 0o077 != 0 {
+                std::fs::set_permissions(folder, Permissions::from_mode(mode & 0o700))?;
+            }
+        }
+        made => made?,
+    }
+    // Always, since a crash can have come between the two.
+    std::fs::File::open(place)?.sync_all()
 }
 
 /// Whether nobody else on the network can read what is sent there.
@@ -232,16 +248,7 @@ impl Place {
                 let _place = place;
                 let store = LocalFileSystem::new_with_prefix(&folder)?.with_fsync(true);
                 if let Some(new) = new {
-                    match DirBuilder::new().mode(0o700).create(new) {
-                        Err(error) if error.kind() != ErrorKind::AlreadyExists => {
-                            let source = Box::new(error);
-                            return Err(Error::Generic { store: "folder", source });
-                        }
-                        _ => {}
-                    }
-                    // Always, since a crash can have come between the two.
-                    let synced = std::fs::File::open(&folder).and_then(|folder| folder.sync_all());
-                    synced.map_err(|error| Error::Generic {
+                    make_private(&folder, &new).map_err(|error| Error::Generic {
                         store: "folder",
                         source: Box::new(error),
                     })?;
