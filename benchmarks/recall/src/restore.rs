@@ -23,7 +23,8 @@ const BLOCK: u64 = 4_096;
 /// How often the size of the new store is looked at.
 const LOOK: Duration = Duration::from_millis(100);
 /// Of those that are left, one in so many is looked for in every way there is.
-const LOOKED_FOR: usize = 500;
+/// Not a multiple of [`PER_FACT`], so that those with and without a fact are among them.
+const LOOKED_FOR: usize = 499;
 
 struct Workload {
     runs: usize,

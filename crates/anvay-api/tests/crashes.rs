@@ -6,7 +6,7 @@ mod support;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use support::{Server, TOKEN, body, capture, command, event_id, lookup};
@@ -40,6 +40,24 @@ fn run_for(mut command: Command, time: Duration) -> bool {
     child.wait().unwrap();
     assert!(ended.is_none_or(|status| status.success()), "{command:?}");
     ended.is_some()
+}
+
+/// Requires that it ends by itself with an error. A server that starts would go on for good.
+fn assert_refused(mut command: Command) {
+    let mut child = command.spawn().unwrap();
+    let end = Instant::now() + Duration::from_secs(20);
+    let ended = loop {
+        let status = child.try_wait().unwrap();
+        if status.is_some() || Instant::now() > end {
+            break status;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    if ended.is_none() {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+    assert!(ended.is_some_and(|status| !status.success()), "a server started: {command:?}");
 }
 
 async fn is_there(server: &Server, token: &str, event: &str) -> bool {
@@ -76,7 +94,7 @@ async fn v11_01_a_copy_that_was_cut_off_is_never_used() {
         let is_begun =
             ["ISOLATED", "ISOLATED.tmp"].iter().any(|name| at("again").join(name).exists());
         if is_begun {
-            assert!(!server(&at("again"), TOKEN).status().unwrap().success());
+            assert_refused(server(&at("again"), TOKEN));
         } else if at("again/FORMAT").exists() {
             break;
         }
