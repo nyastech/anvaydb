@@ -74,4 +74,7 @@ away meanwhile. To keep a copy without that, use backups.
 - An erasure whose data is gone from the store, but not yet from all of its files, has the time of its request as
   `completed_at`. The export itself has nothing of it.
 - After a move, two servers can have the same tenant. Nothing stops the old one, so stop it for good.
+- Builds from before this decision do not know the new name of a reviewer that `--identities` gave. If one opens such
+  a store and an erasure has to repair a damaged vote, the vote counts for the earlier name. Do not open an
+  imported store with an earlier build. The version of the store stays, since all else is the same.
 - The import of an export by a later version is tested once there is a later version.

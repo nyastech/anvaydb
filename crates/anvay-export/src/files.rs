@@ -74,10 +74,15 @@ impl<'a> Target<'a> {
 /// Opens a file of an export. A pipe or a device could keep an import waiting, and a link could
 /// lead out of the export.
 pub fn open(path: &Path) -> Result<File, ExportError> {
+    let no_file = || damaged(format!("{} is not a plain file", path.display()));
     if !std::fs::symlink_metadata(path)?.is_file() {
-        return Err(damaged(format!("{} is not a plain file", path.display())));
+        return Err(no_file());
     }
-    Ok(File::open(path)?)
+    // Somebody may have put something else there since, so this does not wait for a pipe or follow
+    // a link, and looks at what it really opened.
+    let flags = libc::O_NONBLOCK | libc::O_NOFOLLOW;
+    let file = OpenOptions::new().read(true).custom_flags(flags).open(path)?;
+    if file.metadata()?.is_file() { Ok(file) } else { Err(no_file()) }
 }
 
 /// Whether a path is in a folder or is that folder, also if it does not exist yet.

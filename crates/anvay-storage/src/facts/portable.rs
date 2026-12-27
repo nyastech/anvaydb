@@ -162,6 +162,9 @@ impl Outlet<'_> {
                 out.require_source(&scope, *source, true)?;
                 is_erased &= out.store.is_erased_at(out.view, out.tenant, *source)?;
             }
+            if fingerprint.is_none() && !is_erased {
+                return Err(StoreError::Inconsistent("the key of a fact is for no request"));
+            }
             // As after an erasure that could read all that it had to.
             let request = fingerprint.filter(|_| !is_erased);
             let Recorded { claim_id, revision, recorded_at, .. } = recorded;

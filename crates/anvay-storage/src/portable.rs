@@ -88,10 +88,10 @@ impl Outlet<'_> {
         match change {
             Change::Insert { event_id } => {
                 self.inserted += 1;
-                self.gone += u64::from(!self.require_event(event_id)?);
+                self.gone += u64::from(!self.require_event(event_id, sequence)?);
             }
             Change::Replace { event_id } => {
-                self.require_event(event_id)?;
+                self.require_event(event_id, sequence)?;
             }
             Change::Remove { event_id } => {
                 if self.has(EVENTS, &location_key(tenant, event_id))? {
@@ -108,13 +108,16 @@ impl Outlet<'_> {
     }
 
     /// Fails if an event of the log is neither there nor erased. Nothing else would tell that it
-    /// is lost. Returns whether it is there.
-    fn require_event(&self, event_id: Uuid) -> Result<bool, StoreError> {
+    /// is lost. Nor may it be older than this change of it. Returns whether it is there.
+    fn require_event(&self, event_id: Uuid, changed: u64) -> Result<bool, StoreError> {
         let Some(EventLocation { scope, sequence }) = self.location(event_id)? else {
             let is_erased = self.store.is_erased_at(self.view, self.tenant, event_id)?;
             let missing = StoreError::Inconsistent("an event is missing");
             return if is_erased { Ok(false) } else { Err(missing) };
         };
+        if sequence < changed {
+            return Err(StoreError::Inconsistent("an event is older than its last change"));
+        }
         // Which event really is there is checked where that one is read.
         self.require_change(
             sequence,

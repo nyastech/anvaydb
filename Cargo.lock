@@ -155,6 +155,7 @@ version = "0.0.1"
 dependencies = [
  "anvay-core",
  "anvay-storage",
+ "libc",
  "rocksdb",
  "serde",
  "serde_json",
