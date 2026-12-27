@@ -153,14 +153,13 @@ impl<'a> Importer<'a> {
     fn put_event(&mut self, record: EventRecord) -> Result<(), StoreError> {
         let Self { store, tenant, .. } = *self;
         let EventRecord { event_id, sequence, recorded_at, actor, request, vote } = record;
-        request.validate()?;
-        recorded_at.to_rfc3339()?;
         self.require(sequence, Change::Insert { event_id })
             .or_else(|_| self.require(sequence, Change::Replace { event_id }))?;
         if store.is_erased(tenant, event_id)? {
             return Err(StoreError::Erased);
         }
         let event = Event { event_id, sequence, recorded_at, actor, request };
+        event.check()?;
         let scope = &event.request.scope;
         note(&mut self.events, scope, sequence);
         let batch = &mut self.batch;

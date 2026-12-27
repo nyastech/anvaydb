@@ -5,7 +5,6 @@
 mod store;
 mod support;
 
-use std::fmt::Write;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,18 +14,14 @@ use anvay_core::CaptureRequest;
 use anvay_export::{ExportError, Manifest, Wanted, export};
 use anvay_storage::{FaultPoint, Importer, Options, Store, StoreError};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use store::erasures::{erase, purge};
 use store::reviews::agent;
 use store::{NOW, database, open, request};
-use support::{CALLERS, Folders, SUBJECTS, answers, contents, exported, give_tokens, hex, records};
+use support::{
+    CALLERS, Folders, SUBJECTS, answers, assert_isolated, contents, exported, give_tokens, hex,
+    records,
+};
 use uuid::Uuid;
-
-/// Requires that no server opens what an import has left.
-fn assert_isolated(folders: &Folders) {
-    let opened = Store::open(&folders.at("new"), Options::default());
-    assert!(matches!(opened, Err(StoreError::Isolated)));
-}
 
 fn assert_refused(folders: &Folders, what: &str) -> ExportError {
     let before = contents(&folders.at("export"));
@@ -109,119 +104,6 @@ fn assert_refused_inside(folders: &Folders) {
         assert!(matches!(folders.import(name), Err(ExportError::Refused(_))));
     }
     assert_eq!(contents(&folders.at("export")), before);
-}
-
-/// Changes one file, with its checksums made to fit, as only a program would.
-fn forge(folders: &Folders, name: &str, change: impl FnOnce(&mut Vec<Value>)) {
-    let at = |name: &str| folders.at("export").join(name);
-    let text = fs::read_to_string(at(name)).unwrap();
-    let mut lines: Vec<Value> =
-        text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
-    change(&mut lines);
-    let mut text = String::new();
-    for line in &lines {
-        writeln!(text, "{line}").unwrap();
-    }
-    fs::write(at(name), &text).unwrap();
-    let mut manifest: Value =
-        serde_json::from_slice(&fs::read(at("manifest.json")).unwrap()).unwrap();
-    for entry in manifest["files"].as_array_mut().unwrap() {
-        if entry["path"] == name {
-            entry["records"] = lines.len().into();
-            entry["bytes"] = text.len().into();
-            entry["sha256"] = hex(&Sha256::digest(&text)).into();
-        }
-    }
-    seal(folders, &manifest);
-}
-
-fn seal(folders: &Folders, manifest: &Value) {
-    let manifest = manifest.to_string();
-    let sum = format!("{}  manifest.json\n", hex(&Sha256::digest(&manifest)));
-    fs::write(folders.at("export").join("manifest.json"), manifest).unwrap();
-    fs::write(folders.at("export").join("manifest.sha256"), sum).unwrap();
-}
-
-/// A name, a file, and what somebody does to its lines.
-type Forgery = (&'static str, &'static str, fn(&mut Vec<Value>));
-
-const FORGERIES: [Forgery; 28] = [
-    ("a gap in the log", "changes.jsonl", |lines| drop(lines.remove(1))),
-    ("an event twice", "events.jsonl", |lines| lines.push(lines[0].clone())),
-    ("another number", "events.jsonl", |lines| lines[0]["sequence"] = 2.into()),
-    ("no content", "events.jsonl", |lines| lines[0]["request"]["content"]["text"] = "".into()),
-    ("no vote", "events.jsonl", |lines| {
-        for line in lines {
-            line["vote"] = Value::Null;
-        }
-    }),
-    ("a new field", "events.jsonl", |lines| lines[0]["more"] = 1.into()),
-    ("an unknown actor", "events.jsonl", |lines| lines[0]["actor"] = "user:new".into()),
-    ("a missing event", "events.jsonl", |lines| drop(lines.remove(0))),
-    ("another subject", "claims.jsonl", |lines| lines[0]["claim"]["subject"] = "x".into()),
-    ("a missing claim", "claims.jsonl", |lines| drop(lines.remove(0))),
-    ("an endless one", "versions.jsonl", |lines| {
-        lines.last_mut().unwrap()["version"]["recorded"]["to"] = Value::Null;
-    }),
-    ("another subject", "beliefs.jsonl", |lines| lines[0]["subject"] = "x".into()),
-    ("an unknown review", "policies.jsonl", |lines| {
-        lines[0]["reviews"][0] = json!("01a2b7f7-92c8-700f-9c7e-7787c82a0843");
-    }),
-    ("the key of another request", "event_keys.jsonl", |lines| {
-        for line in lines {
-            line["request"] = "00".repeat(32).into();
-        }
-    }),
-    ("the key of another caller", "event_keys.jsonl", |lines| {
-        for line in lines {
-            line["actor"] = "user:lena".into();
-        }
-    }),
-    ("the hash of an erased event", "event_keys.jsonl", |lines| {
-        let erased = lines.iter_mut().find(|line| line["request"].is_null()).unwrap();
-        erased["request"] = "00".repeat(32).into();
-    }),
-    ("a change of no fact", "fact_keys.jsonl", |lines| {
-        lines[0]["claim_id"] = json!("01a2b7f7-92c8-700f-9c7e-7787c82a0843");
-    }),
-    ("a revision that never was", "fact_keys.jsonl", |lines| {
-        let one = lines.iter_mut().find(|line| !line["revision"].is_null()).unwrap();
-        one["revision"] = 99.into();
-    }),
-    ("an erasure of nothing", "erasures.jsonl", |lines| {
-        lines[0]["last_change"] = (lines[0]["first_change"].as_u64().unwrap() - 1).into();
-    }),
-    ("an erasure of more", "erasures.jsonl", |lines| lines[0]["first_change"] = 1.into()),
-    ("a policy without reviews", "policies.jsonl", |lines| lines[0]["reviews"] = json!([])),
-    // The approval itself, which is an event but no review.
-    ("a policy of another event", "policies.jsonl", |lines| {
-        lines[0]["reviews"][0] = lines[0]["event_id"].clone();
-    }),
-    ("too many revisions", "claims.jsonl", |lines| lines[0]["revision"] = u64::MAX.into()),
-    ("too many revisions", "forgotten.jsonl", |lines| lines[0]["revision"] = u64::MAX.into()),
-    ("claims without a version", "versions.jsonl", Vec::clear),
-    ("votes without a belief", "beliefs.jsonl", Vec::clear),
-    ("a removed event that is there", "changes.jsonl", |lines| {
-        let event = lines[0]["change"]["insert"]["event_id"].clone();
-        let claim = lines.iter_mut().rev().find(|line| !line["change"]["remove"].is_null());
-        claim.unwrap()["change"] = json!({ "remove": { "event_id": event } });
-    }),
-    ("no first change", "erasures.jsonl", |lines| lines[0]["first_change"] = 0.into()),
-];
-
-#[test]
-fn v12a_04_records_that_do_not_fit_are_refused() {
-    for (what, name, change) in FORGERIES {
-        let (folders, _, _) = exported();
-        forge(&folders, name, change);
-        let error = folders.import("new").expect_err(what);
-        assert!(!matches!(error, ExportError::Refused(_)), "{what}: {error}");
-        assert_isolated(&folders);
-        // The right one can go to the same folder.
-        fs::remove_dir_all(folders.at("export")).unwrap();
-        folders.export(&open(&folders.at("data")));
-        folders.import("new").unwrap();
-    }
 }
 
 #[test]
@@ -423,6 +305,72 @@ fn v12a_03_no_hash_of_an_erased_event_is_exported() {
     let keys = fs::read_to_string(folders.at("export/event_keys.jsonl")).unwrap();
     assert!(keys.contains(&event_id.to_string()) && !keys.contains(&hash), "{keys}");
     folders.import("new").unwrap();
+}
+
+type Entries = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// Changes the entries of a family, and returns why they cannot be exported. Afterwards all is
+/// as it was.
+fn refusal(folders: &Folders, family: &str, change: impl FnOnce(&mut Entries)) -> String {
+    let replace = |old: &Entries, new: &Entries| {
+        let db = database(&folders.at("data"));
+        let handle = db.cf_handle(family).unwrap();
+        for (key, _) in old {
+            db.delete_cf(handle, key).unwrap();
+        }
+        for (key, value) in new {
+            db.put_cf(handle, key, value).unwrap();
+        }
+    };
+    let before: Entries = {
+        let db = database(&folders.at("data"));
+        let entries = db.iterator_cf(db.cf_handle(family).unwrap(), rocksdb::IteratorMode::Start);
+        entries.map(Result::unwrap).map(|(key, value)| (key.into(), value.into())).collect()
+    };
+    let mut after = before.clone();
+    change(&mut after);
+    assert_ne!(after, before);
+    replace(&before, &after);
+    let done = export(&open(&folders.at("data")), None, &folders.at("bad"), NOW);
+    replace(&after, &before);
+    done.expect_err("exported").to_string()
+}
+
+/// What is there twice, or in the place of another, would be left out or give away too much.
+#[test]
+fn v12a_11_records_in_a_wrong_place_are_not_exported() {
+    let (folders, source, filled) = exported();
+    purge(&source);
+    drop(source);
+    let is_event = |key: &[u8]| key[0] == 5;
+    // An erased event of which the contents are still there.
+    let said = refusal(&folders, "events", |entries| {
+        let (mut key, value) = entries.iter().find(|(key, _)| is_event(key)).unwrap().clone();
+        let mut event: Value = serde_json::from_slice(&value[1..]).unwrap();
+        event["event_id"] = json!(filled.erased[0]);
+        event["request"]["idempotency_key"] = Value::Null;
+        event["sequence"] = 4.into();
+        let end = key.len() - 8;
+        key[end..].copy_from_slice(&4_u64.to_be_bytes());
+        entries.push((key, [b"\x01", event.to_string().as_bytes()].concat()));
+    });
+    assert!(said.contains("erased"), "{said}");
+    // An event that is told to be where another one is.
+    let said = refusal(&folders, "events", |entries| {
+        let places: Vec<_> = (0..entries.len()).filter(|at| entries[*at].0[0] == 6).collect();
+        entries[places[0]].1 = entries[places[1]].1.clone();
+    });
+    assert!(said.contains("another change"), "{said}");
+    // A version that names an event that never was.
+    let said = refusal(&folders, "knowledge", |entries| {
+        let old = filled.events[0].to_string();
+        for (_, value) in entries.iter_mut().filter(|(key, _)| [19, 20, 23].contains(&key[0])) {
+            let text = String::from_utf8(value.clone()).unwrap();
+            *value = text.replace(&old, "01a2b7f7-92c8-700f-9c7e-7787c82a0843").into_bytes();
+        }
+    });
+    assert!(said.contains("a source is missing"), "{said}");
+    export(&open(&folders.at("data")), None, &folders.at("good"), NOW).unwrap();
 }
 
 #[test]

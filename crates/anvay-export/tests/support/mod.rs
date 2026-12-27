@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use anvay_core::{Action, CaptureRequest, Claim, Grant, Principal, Timestamp};
 use anvay_export::{ExportError, Exported, Identities, Imported, Wanted, export, import};
-use anvay_storage::{FactRequest, Identity, Question, Store};
+use anvay_storage::{FactRequest, Identity, Options, Question, Store, StoreError};
 use serde_json::json;
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -218,4 +218,10 @@ pub fn exported() -> (Folders, Store, Filled) {
     let filled = fill(&store);
     folders.export(&store);
     (folders, store, filled)
+}
+
+/// Requires that no server opens what an import has left.
+pub fn assert_isolated(folders: &Folders) {
+    let opened = Store::open(&folders.at("new"), Options::default());
+    assert!(matches!(opened, Err(StoreError::Isolated)));
 }

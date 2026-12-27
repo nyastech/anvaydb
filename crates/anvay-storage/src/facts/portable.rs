@@ -12,7 +12,7 @@ use crate::portable::{
     ClaimRecord, FactKeyRecord, ForgottenRecord, Outlet, Record, VersionPlace, VersionRecord,
     first_scope, last_text,
 };
-use crate::records::EventLocation;
+use crate::records::{Change, EventLocation};
 use crate::{Store, StoreError};
 
 /// Two numbers of a key, or none if it does not have exactly them.
@@ -23,6 +23,27 @@ fn numbers(key: &[u8]) -> Option<(u64, u64)> {
 
 fn last_id(key: &[u8]) -> Result<Uuid, StoreError> {
     Ok(Uuid::from_bytes(*key.last_chunk().ok_or(StoreError::Corrupt)?))
+}
+
+/// Fails for a claim that no request could have made.
+fn check_claim(record: &ClaimRecord) -> Result<(), StoreError> {
+    record.claim.validate()?;
+    record.created_at.to_rfc3339()?;
+    record.recorded_at.to_rfc3339()?;
+    if record.claim.id(&record.scope) == record.claim_id {
+        return Ok(());
+    }
+    Err(StoreError::Inconsistent("a claim has the ID of another"))
+}
+
+fn check_version(version: &Version) -> Result<(), StoreError> {
+    check_value(&version.value)?;
+    version.valid.validate()?;
+    version.recorded.validate()?;
+    for basis in std::iter::once(&version.basis).chain(&version.closed_by) {
+        basis.validate()?;
+    }
+    Ok(())
 }
 
 impl Outlet<'_> {
@@ -51,7 +72,8 @@ impl Outlet<'_> {
             }
             let claim_id = last_id(rest)?;
             out.require_versions(&scope, claim_id)?;
-            out.put(Record::Claim(ClaimRecord {
+            out.require_change(sequence, &[Change::Claim { claim_id }])?;
+            let record = ClaimRecord {
                 claim_id,
                 scope,
                 claim,
@@ -61,30 +83,37 @@ impl Outlet<'_> {
                 verified_sequence,
                 created_at,
                 recorded_at,
-            }))
+            };
+            check_claim(&record)?;
+            out.put(Record::Claim(record))
         })
     }
 
     fn versions(&mut self) -> Result<(), StoreError> {
         self.read(KNOWLEDGE, Kind::Known, |out, key, version: Version| {
-            let (_, rest) = first_scope(key)?;
+            let (scope, rest) = first_scope(key)?;
             let (claim_id, place) = rest.split_first_chunk().ok_or(StoreError::Corrupt)?;
             let place = place.try_into().map_err(|_| StoreError::Corrupt)?;
             let place = VersionPlace::Known(u64::from_be_bytes(place));
-            out.version(Uuid::from_bytes(*claim_id), place, version)
+            out.version(&scope, Uuid::from_bytes(*claim_id), place, version)
         })?;
         // Each closed version is stored twice, and once is enough. But both have to be there,
         // or answers about the past would differ from those of the export.
         self.closed(Kind::ClosedByEnd, |_, _, _, _| Ok(()))?;
-        self.closed(Kind::ClosedByStart, |out, claim_id, (change, ordinal), version| {
-            out.version(claim_id, VersionPlace::Closed { change, ordinal }, version)
+        self.closed(Kind::ClosedByStart, |out, (scope, claim_id), (change, ordinal), version| {
+            out.version(scope, claim_id, VersionPlace::Closed { change, ordinal }, version)
         })
     }
 
     /// Passes the closed versions of one order, once each is known to be in the other too.
     fn closed(
         &mut self, kind: Kind,
-        mut each: impl FnMut(&mut Self, Uuid, (u64, u64), Version) -> Result<(), StoreError>,
+        mut each: impl FnMut(
+            &mut Self,
+            (&ScopePath, Uuid),
+            (u64, u64),
+            Version,
+        ) -> Result<(), StoreError>,
     ) -> Result<(), StoreError> {
         self.read(KNOWLEDGE, kind, |out, key, version: Version| {
             let (scope, rest) = first_scope(key)?;
@@ -99,7 +128,7 @@ impl Outlet<'_> {
                     return Err(StoreError::Inconsistent("a version is missing"));
                 }
             }
-            each(out, claim_id, number, version)
+            each(out, (&scope, claim_id), number, version)
         })
     }
 
@@ -117,6 +146,7 @@ impl Outlet<'_> {
             let Receipt { actor, fingerprint, recorded, sources } = receipt;
             let mut is_erased = !sources.is_empty();
             for source in &sources {
+                out.require_source(&scope, *source, true)?;
                 is_erased &= out.store.is_erased_at(out.view, out.tenant, *source)?;
             }
             // As after an erasure that could read all that it had to.
@@ -137,8 +167,19 @@ impl Outlet<'_> {
     }
 
     fn version(
-        &mut self, claim_id: Uuid, place: VersionPlace, version: Version,
+        &mut self, scope: &ScopePath, claim_id: Uuid, place: VersionPlace, version: Version,
     ) -> Result<(), StoreError> {
+        check_version(&version)?;
+        let of = place_key(self.tenant, claim_id);
+        let of: Option<Place> = self.store.get_at(self.view, KNOWLEDGE, &of)?;
+        if of.is_none_or(|of| of.scope != *scope) {
+            return Err(StoreError::Inconsistent("a version names no claim"));
+        }
+        for basis in std::iter::once(&version.basis).chain(&version.closed_by) {
+            for source in &basis.sources {
+                self.require_source(scope, *source, false)?;
+            }
+        }
         self.put(Record::Version(Box::new(VersionRecord { claim_id, place, version })))
     }
 
@@ -203,12 +244,7 @@ impl Store {
         &self, batch: &mut WriteBatch, tenant: Uuid, record: &ClaimRecord,
     ) -> Result<(), StoreError> {
         let ClaimRecord { claim_id, scope, claim, .. } = record.clone();
-        claim.validate()?;
-        record.created_at.to_rfc3339()?;
-        record.recorded_at.to_rfc3339()?;
-        if claim.id(&scope) != claim_id {
-            return Err(StoreError::Inconsistent("a claim has the ID of another"));
-        }
+        check_claim(record)?;
         let space = Space { tenant, scope: &scope };
         let key = space.head(&claim.subject, &claim.predicate, claim_id);
         let (subject, predicate) = (claim.subject.clone(), claim.predicate.clone());
@@ -233,11 +269,8 @@ impl Store {
         let of: Option<Place> = self.get(KNOWLEDGE, &place_key(tenant, *claim_id))?;
         let of = of.ok_or(StoreError::Inconsistent("a version names no claim"))?;
         let space = Space { tenant, scope: &of.scope };
-        check_value(&version.value)?;
-        version.valid.validate()?;
-        version.recorded.validate()?;
+        check_version(version)?;
         for basis in std::iter::once(&version.basis).chain(&version.closed_by) {
-            basis.validate()?;
             self.require_sources(space, &basis.sources)?;
             // The key of the request comes with its own record.
             self.list_sources(batch, space, &basis.sources, *claim_id, None)?;

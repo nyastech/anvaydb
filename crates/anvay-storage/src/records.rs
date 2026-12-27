@@ -34,6 +34,18 @@ pub struct Event {
     pub request: CaptureRequest,
 }
 
+impl Event {
+    /// Looks at the limits that every event has to keep.
+    ///
+    /// # Errors
+    /// Fails if it breaks one.
+    pub fn check(&self) -> Result<(), StoreError> {
+        self.request.validate()?;
+        self.recorded_at.to_rfc3339()?;
+        Ok(())
+    }
+}
+
 /// An event whose content is still JSON text. Decoded, a large event can take
 /// over 30 times its stored size, which is wasted on a reader who gets text.
 #[derive(Debug, Deserialize)]

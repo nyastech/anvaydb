@@ -24,6 +24,13 @@ impl Outlet<'_> {
         Err(StoreError::Inconsistent("a removed event is not erased"))
     }
 
+    /// The scope that an erased event was in.
+    pub(crate) fn erased_scope(&self, event_id: Uuid) -> Result<Option<ScopePath>, StoreError> {
+        let key = erased_key(self.tenant, event_id);
+        let erased: Option<ErasedEvent> = self.store.get_at(self.view, ERASURES, &key)?;
+        Ok(erased.map(|erased| erased.scope))
+    }
+
     pub(crate) fn erasures(&mut self) -> Result<(), StoreError> {
         let (mut changes, mut events) = (0_u64, 0_u64);
         self.read(ERASURES, Kind::Erasure, |out, key, erasure: Erasure| {

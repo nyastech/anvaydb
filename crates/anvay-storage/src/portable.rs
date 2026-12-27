@@ -95,17 +95,61 @@ impl Outlet<'_> {
         self.put(Record::Change(ChangeRecord { sequence, change }))
     }
 
-    /// Fails if an event is neither there nor erased. Nothing else would tell that it is lost.
+    /// Fails if an event of the log is neither there nor erased. Nothing else would tell that it
+    /// is lost.
     fn require_event(&self, event_id: Uuid) -> Result<(), StoreError> {
-        let Self { store, view, tenant, .. } = *self;
-        let location = store.get_at(view, EVENTS, &location_key(tenant, event_id))?;
-        let is_there = if let Some(EventLocation { scope, sequence }) = location {
-            let key = event_key(tenant, &scope, sequence);
-            view.get_pinned_cf(store.family(EVENTS)?, key)?.is_some()
-        } else {
-            store.is_erased_at(view, tenant, event_id)?
+        let Some(EventLocation { scope, sequence }) = self.location(event_id)? else {
+            let is_erased = self.store.is_erased_at(self.view, self.tenant, event_id)?;
+            let missing = StoreError::Inconsistent("an event is missing");
+            return if is_erased { Ok(()) } else { Err(missing) };
         };
-        if is_there { Ok(()) } else { Err(StoreError::Inconsistent("an event is missing")) }
+        // Which event really is there is checked where that one is read.
+        self.require_change(
+            sequence,
+            &[Change::Insert { event_id }, Change::Replace { event_id }],
+        )?;
+        self.require(EVENTS, &event_key(self.tenant, &scope, sequence), "an event is missing")
+    }
+
+    pub fn location(&self, event_id: Uuid) -> Result<Option<EventLocation>, StoreError> {
+        self.store.get_at(self.view, EVENTS, &location_key(self.tenant, event_id))
+    }
+
+    /// Fails unless something of this scope can rest on an event: it is there, or erased, if
+    /// that is allowed.
+    pub fn require_source(
+        &self, scope: &ScopePath, event_id: Uuid, may_be_erased: bool,
+    ) -> Result<(), StoreError> {
+        let is_of_scope = if let Some(location) = self.location(event_id)? {
+            location.scope == *scope
+        } else {
+            may_be_erased && self.erased_scope(event_id)?.is_some_and(|erased| erased == *scope)
+        };
+        if is_of_scope { Ok(()) } else { Err(StoreError::Inconsistent("a source is missing")) }
+    }
+
+    /// Fails unless the log has one of these changes under this number.
+    pub fn require_change(&self, sequence: u64, expected: &[Change]) -> Result<(), StoreError> {
+        let logged = change_key(self.tenant, sequence);
+        let logged: Option<Change> = self.store.get_at(self.view, CHANGES, &logged)?;
+        if logged.is_some_and(|logged| expected.contains(&logged)) {
+            return Ok(());
+        }
+        Err(StoreError::Inconsistent("the log has another change there"))
+    }
+
+    /// Fails unless an event is where its location and the log say, and is not erased.
+    fn check_event(&self, key: &[u8], event: &Event) -> Result<(), StoreError> {
+        let Event { event_id, sequence, .. } = *event;
+        event.check()?;
+        let is_here = first_scope(key)? == (event.request.scope.clone(), &sequence.to_be_bytes());
+        let location = self.location(event_id)?;
+        let is_located =
+            location.is_some_and(|at| at.sequence == sequence && at.scope == event.request.scope);
+        if !is_here || !is_located || self.store.is_erased_at(self.view, self.tenant, event_id)? {
+            return Err(StoreError::Inconsistent("an event is erased or in a wrong place"));
+        }
+        self.require_change(sequence, &[Change::Insert { event_id }, Change::Replace { event_id }])
     }
 
     /// Fails if the key of an event is lost or is not for its request, since a repeated request
@@ -132,7 +176,8 @@ impl Outlet<'_> {
     }
 
     fn events(&mut self) -> Result<(), StoreError> {
-        self.read(EVENTS, Kind::Event, |out, _, event: Event| {
+        self.read(EVENTS, Kind::Event, |out, key, event: Event| {
+            out.check_event(key, &event)?;
             out.require_event_key(&event)?;
             let vote = out.vote_of(&event)?;
             let Event { event_id, sequence, recorded_at, actor, request } = event;
@@ -143,6 +188,7 @@ impl Outlet<'_> {
             let (scope, rest) = first_scope(key)?;
             let key = last_text(rest)?;
             let Receipt { event_id, actor, fingerprint } = receipt;
+            out.require_source(&scope, event_id, true)?;
             // An erasure cannot find the key of an event that was damaged. Its hash would let
             // others guess what was erased.
             let is_erased = out.store.is_erased_at(out.view, out.tenant, event_id)?;

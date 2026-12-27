@@ -6,11 +6,20 @@ use uuid::Uuid;
 
 use super::promote::{Support, policies_of, support_key};
 use super::{Cast, Head, Placed, Space, head_key, placed_key};
-use crate::capture::location_key;
-use crate::keys::{BELIEFS, EVENTS, Kind};
+use crate::keys::{BELIEFS, Kind};
 use crate::portable::{BeliefRecord, Outlet, PolicyRecord, Record, VoteRecord};
-use crate::records::{Event, EventLocation};
+use crate::records::{Change, Event};
 use crate::{Store, StoreError};
+
+fn check_belief(record: &BeliefRecord) -> Result<(), StoreError> {
+    // A topic that no review can have would never get a vote.
+    let topic = Topic::new(&record.subject, &record.campaign)?;
+    let is_plain = (&topic.subject, &topic.campaign) == (&record.subject, &record.campaign);
+    if is_plain && topic.id(&record.scope) == record.belief_id {
+        return Ok(());
+    }
+    Err(StoreError::Inconsistent("a belief has the ID of another"))
+}
 
 impl Outlet<'_> {
     /// How the review in an event counts, or nothing if it has none that does.
@@ -65,6 +74,8 @@ impl Outlet<'_> {
                 return Err(StoreError::Inconsistent("a belief has no vote"));
             }
             let record = BeliefRecord { belief_id, scope, subject, campaign, sequence };
+            check_belief(&record)?;
+            out.require_change(sequence, &[Change::Belief { belief_id }])?;
             out.put(Record::Belief(record))
         })?;
         self.read(BELIEFS, Kind::PromotedBy, |out, key, _: bool| {
@@ -79,8 +90,7 @@ impl Outlet<'_> {
             let event_id = Uuid::from_slice(key).map_err(|_| StoreError::Corrupt)?;
             let Support { belief_id, reviews, promoted } = support;
             out.require_support(belief_id, &reviews)?;
-            let at = location_key(out.tenant, event_id);
-            let at: Option<EventLocation> = out.store.get_at(out.view, EVENTS, &at)?;
+            let at = out.location(event_id)?;
             let at = at.ok_or(StoreError::Inconsistent("the approval of a policy is missing"))?;
             out.require_revision(promoted.claim_id, promoted.revision, &at.scope)?;
             out.put(Record::Policy(PolicyRecord { event_id, belief_id, reviews, promoted }))
@@ -121,12 +131,8 @@ impl Store {
         &self, batch: &mut WriteBatch, tenant: Uuid, record: &BeliefRecord,
     ) -> Result<(), StoreError> {
         let BeliefRecord { belief_id, scope, subject, campaign, sequence } = record.clone();
+        check_belief(record)?;
         let topic = Topic { subject, campaign };
-        // A topic that no review can have would never get a vote.
-        let is_plain = Topic::new(&topic.subject, &topic.campaign)? == topic;
-        if !is_plain || topic.id(&scope) != belief_id {
-            return Err(StoreError::Inconsistent("a belief has the ID of another"));
-        }
         let head = Head { scope, topic, sequence };
         self.put(batch, BELIEFS, &head_key(tenant, belief_id), &head)
     }
