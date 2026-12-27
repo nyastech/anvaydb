@@ -1,11 +1,13 @@
 //! Erasing events, and the ledger of what was erased. See
 //! `docs/decisions/0010-erasing-events.md`.
 
+mod again;
 mod files;
 mod purge;
 
 use std::collections::BTreeSet;
 
+pub use again::Told;
 use anvay_core::{Action, InvalidInput, Principal, ScopePath, Timestamp};
 pub use files::Replaced;
 use rocksdb::{Direction, IteratorMode, Snapshot, WriteBatch};
@@ -14,7 +16,8 @@ use uuid::Uuid;
 
 use crate::capture::location_key;
 use crate::changes::sequence_key;
-use crate::keys::{CONTROL_SEQUENCE, ERASURES, EVENTS, Key, Kind};
+use crate::control::ControlChange;
+use crate::keys::{ERASURES, EVENTS, Key, Kind};
 use crate::records::{Change, decode};
 use crate::{Identity, Store, StoreError};
 
@@ -61,6 +64,25 @@ pub struct Erasure {
 }
 
 impl Erasure {
+    /// One that has hidden these events, each with its number, by changes from `first_change`.
+    fn new(scope: ScopePath, actor: Principal, events: &[(Uuid, u64)], first_change: u64) -> Self {
+        let sequences = || events.iter().map(|(_, sequence)| *sequence);
+        Self {
+            scope,
+            actor,
+            control_sequence: 0,
+            requested_at: Timestamp::from_micros(0),
+            state: ErasureState::Hidden { purged_to: first_change - 1 },
+            first_change,
+            last_change: first_change + events.len() as u64 - 1,
+            events_from: sequences().min().unwrap_or(0),
+            events_to: sequences().max().unwrap_or(0),
+            had_facts: false,
+            had_votes: false,
+            had_reviews: false,
+        }
+    }
+
     /// Its first change, if it has purged votes. These may have replaced earlier ones.
     pub(crate) fn purged_votes(&self) -> Option<u64> {
         self.had_reviews.then_some(self.first_change)
@@ -168,7 +190,8 @@ impl Store {
     }
 
     /// Hides events of several scopes in one write, with an erasure for each scope. The
-    /// caller must hold the coordinator lock.
+    /// first one was asked for, and the others follow from it. The caller must hold the
+    /// coordinator lock.
     fn hide(
         &self, tenant: Uuid, actor: &Principal, all: &[(ScopePath, Vec<(Uuid, u64)>)],
         now: Timestamp,
@@ -176,39 +199,36 @@ impl Store {
         let mut batch = WriteBatch::default();
         let events: usize = all.iter().map(|(_, found)| found.len()).sum();
         let last = self.advance(&mut batch, &sequence_key(tenant), events as u64)?;
-        let last_control = self.advance(&mut batch, CONTROL_SEQUENCE, all.len() as u64)?;
-        let mut first_change = last + 1 - events as u64;
-        let mut ids = Vec::with_capacity(all.len());
-        for ((scope, found), control_sequence) in
-            all.iter().zip(last_control + 1 - all.len() as u64..)
-        {
-            let sequences = || found.iter().map(|(_, sequence)| *sequence);
-            let last_change = first_change + found.len() as u64 - 1;
-            let erasure = Erasure {
+        let ids: Vec<Uuid> = all.iter().map(|_| Uuid::now_v7()).collect();
+        // The ledger has the first one last. It can be stored outside in several parts, and what
+        // was asked for may count as stored only once all that follows from it is.
+        let changes =
+            all.iter().zip(&ids).rev().map(|((scope, events), id)| ControlChange::Erasure {
+                tenant,
+                id: *id,
                 scope: scope.clone(),
                 actor: actor.clone(),
-                control_sequence,
                 requested_at: now,
-                state: ErasureState::Hidden { purged_to: first_change - 1 },
-                first_change,
-                last_change,
-                events_from: sequences().min().unwrap_or(0),
-                events_to: sequences().max().unwrap_or(0),
-                had_facts: false,
-                had_votes: false,
-                had_reviews: false,
-            };
-            ids.push(self.hide_scope(&mut batch, tenant, &erasure, found)?);
-            first_change = last_change + 1;
+                events: events.clone(),
+            });
+        let first_control = self.log_control(&mut batch, changes.collect(), now)?;
+        let controls = (first_control..first_control + all.len() as u64).rev();
+        let mut first_change = last + 1 - events as u64;
+        for (((scope, found), id), control_sequence) in all.iter().zip(&ids).zip(controls) {
+            let mut erasure = Erasure::new(scope.clone(), actor.clone(), found, first_change);
+            erasure.control_sequence = control_sequence;
+            erasure.requested_at = now;
+            self.hide_scope(&mut batch, tenant, *id, &erasure, found)?;
+            first_change += found.len() as u64;
         }
         self.commit(batch)?;
         Ok(ids)
     }
 
     fn hide_scope(
-        &self, batch: &mut WriteBatch, tenant: Uuid, erasure: &Erasure, found: &[(Uuid, u64)],
-    ) -> Result<Uuid, StoreError> {
-        let id = Uuid::now_v7();
+        &self, batch: &mut WriteBatch, tenant: Uuid, id: Uuid, erasure: &Erasure,
+        found: &[(Uuid, u64)],
+    ) -> Result<(), StoreError> {
         let scope = &erasure.scope;
         for ((event_id, sequence), change) in found.iter().zip(erasure.first_change..) {
             self.delete(batch, EVENTS, &location_key(tenant, *event_id))?;
@@ -221,8 +241,7 @@ impl Store {
         self.put(batch, ERASURES, &erasure_key(tenant, id), erasure)?;
         self.put(batch, ERASURES, &unfinished_key(tenant, id), &true)?;
         let erasing = self.erasing(tenant, scope)?;
-        self.put(batch, ERASURES, &erasing_key(tenant, scope), &(erasing + 1))?;
-        Ok(id)
+        self.put(batch, ERASURES, &erasing_key(tenant, scope), &(erasing + 1))
     }
 
     /// An erasure, for callers who may erase in its scope. Returns `None` for any other.

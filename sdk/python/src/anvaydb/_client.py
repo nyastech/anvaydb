@@ -830,11 +830,14 @@ class Client:
             )
 
     def erasure(self, erasure_id: str, *, timeout: float | None = None) -> dict[str, Any]:
-        """How far an erasure is. Its ``status`` is ``purging`` or ``complete``."""
+        """How far an erasure is. Its ``status`` is ``purging``, ``recording`` or ``complete``.
+        While it is ``recording``, no file of the server has the data, but restoring a backup
+        could still undo the erasure."""
         return self._send("GET", f"/v1/erasures/{quote(erasure_id, safe='')}", timeout=timeout)
 
     def wait_until_erased(self, erased: Erased, *, timeout: float = 60.0) -> None:
-        """Returns once no file of the server has the data of the events that were found.
+        """Returns once no file of the server has the data of the events that were found, and
+        no restore can bring it back. Checkpoints from before have it until they are deleted.
         Check ``erased.not_found`` as well: those are not in the scope, and may still
         exist in another one."""
         deadline = time.monotonic() + timeout

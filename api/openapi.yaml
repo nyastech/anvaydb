@@ -308,10 +308,24 @@ paths:
                   erasure_id: { type: string, format: uuid }
                   scope: { $ref: "#/components/schemas/Scope" }
                   actor: { type: string }
-                  events: { type: integer, minimum: 1 }
-                  status: { enum: [purging, complete], description: "complete: no file of the server has the data" }
+                  events:
+                    type: integer
+                    minimum: 0
+                    description: >-
+                      0 after a restore, if the checkpoint was from before all of them were captured
+                  status:
+                    enum: [purging, recording, complete]
+                    description: >-
+                      recording: no file of the server has the data, but the erasure is not yet stored
+                      outside it, so a restore could undo it. complete: that is done too. Checkpoints
+                      from before the erasure still have the data until they are deleted.
                   requested_at: { type: string, format: date-time }
-                  completed_at: { type: [string, "null"], format: date-time }
+                  completed_at:
+                    type: [string, "null"]
+                    format: date-time
+                    description: >-
+                      When the last of the data was removed from this server. Null until the status
+                      is complete, which can be later if the erasure had to wait to be stored.
         "401": { $ref: "#/components/responses/Unauthenticated" }
         "404": { $ref: "#/components/responses/Error" }
         "503": { $ref: "#/components/responses/Error" }

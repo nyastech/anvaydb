@@ -5,11 +5,13 @@ use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::StoreError;
+use crate::isolation::is_isolated;
 use crate::wal::LiveLog;
 
 pub const FORMAT_VERSION: u32 = 2;
@@ -34,13 +36,25 @@ pub struct Format {
 pub struct DataDir {
     path: PathBuf,
     format: Format,
-    _lock: File,
+    /// Shared with a checkpoint, whose files are in the directory too.
+    lock: Arc<File>,
 }
 
 impl DataDir {
-    /// Locks the directory, then reads its format or creates a new one.
-    pub fn open(path: &Path) -> Result<Self, StoreError> {
+    pub fn lock(&self) -> Arc<File> {
+        Arc::clone(&self.lock)
+    }
+
+    /// Locks the directory, then reads its format or creates a new one. One that is being
+    /// restored is opened only with `isolated`.
+    pub fn open(path: &Path, isolated: bool) -> Result<Self, StoreError> {
         let path = &std::path::absolute(path)?;
+        let check = || match (is_isolated(path)?, isolated) {
+            (true, false) => Err(StoreError::Isolated),
+            (false, true) => Err(StoreError::Inconsistent("it is not being restored")),
+            _ => Ok(()),
+        };
+        check()?;
         let file = path.join("FORMAT");
         if file.try_exists()? {
             // Refuses an unsupported store before the lock file is created. The
@@ -48,12 +62,9 @@ impl DataDir {
             read(&file)?;
         }
         create_private(path)?;
-        let lock =
-            OpenOptions::new().create(true).truncate(false).write(true).open(path.join("LOCK"))?;
-        lock.try_lock().map_err(|error| match error {
-            TryLockError::WouldBlock => StoreError::Locked,
-            TryLockError::Error(error) => StoreError::Io(error),
-        })?;
+        let lock = lock(path)?;
+        // Again, since it may have changed before the lock.
+        check()?;
         let format = if file.try_exists()? {
             read(&file)?
         } else if path.join("db").try_exists()? {
@@ -75,7 +86,7 @@ impl DataDir {
         if !format.initialized {
             sync_ancestors(path)?;
         }
-        Ok(Self { path: path.to_owned(), format, _lock: lock })
+        Ok(Self { path: path.to_owned(), format, lock: Arc::new(lock) })
     }
 
     pub const fn format(&self) -> Format {
@@ -117,6 +128,17 @@ impl DataDir {
     }
 }
 
+/// Makes this process the only one that uses the directory, until the file is dropped.
+pub fn lock(path: &Path) -> Result<File, StoreError> {
+    let file =
+        OpenOptions::new().create(true).truncate(false).write(true).open(path.join("LOCK"))?;
+    file.try_lock().map_err(|error| match error {
+        TryLockError::WouldBlock => StoreError::Locked,
+        TryLockError::Error(error) => StoreError::Io(error),
+    })?;
+    Ok(file)
+}
+
 /// Creates any missing folders so that only this user can open them.
 ///
 /// # Errors
@@ -139,12 +161,23 @@ fn read(file: &Path) -> Result<Format, StoreError> {
     serde_json::from_slice(&bytes).map_err(|_| StoreError::Corrupt)
 }
 
-fn write(directory: &Path, format: Format) -> Result<(), StoreError> {
-    let temporary = directory.join("FORMAT.tmp");
-    let mut file = File::create(&temporary)?;
-    file.write_all(&serde_json::to_vec(&format).map_err(|_| StoreError::Corrupt)?)?;
+pub fn write(directory: &Path, format: Format) -> Result<(), StoreError> {
+    let bytes = serde_json::to_vec(&format).map_err(|_| StoreError::Corrupt)?;
+    replace(directory, "FORMAT", &bytes)
+}
+
+/// Replaces a file at once, so that a crash leaves the old or the new one.
+pub fn replace(directory: &Path, name: &str, bytes: &[u8]) -> Result<(), StoreError> {
+    let temporary = directory.join(format!("{name}.tmp"));
+    // What a crash has left. If it is a link, only that goes, and not what it leads to.
+    match fs::remove_file(&temporary) {
+        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
+    let mut file = File::create_new(&temporary)?;
+    file.write_all(bytes)?;
     file.sync_all()?;
-    fs::rename(temporary, directory.join("FORMAT"))?;
+    fs::rename(temporary, directory.join(name))?;
     sync(directory)
 }
 
@@ -155,7 +188,7 @@ pub fn sync(directory: &Path) -> Result<(), StoreError> {
 /// Syncs every folder above `path`. Without that, a power loss could remove a
 /// new folder along with everything synced inside it. Which ones an interrupted
 /// start created is unknown, so none can be skipped.
-fn sync_ancestors(path: &Path) -> Result<(), StoreError> {
+pub fn sync_ancestors(path: &Path) -> Result<(), StoreError> {
     for folder in path.ancestors().skip(1) {
         match sync(folder) {
             // A folder this user cannot read, such as another user's home, was

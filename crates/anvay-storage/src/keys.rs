@@ -16,10 +16,17 @@ pub const KNOWLEDGE: &str = "knowledge";
 pub const ERASURES: &str = "erasures";
 /// Votes and promotions. Stores made before it get it when they are opened.
 pub const BELIEFS: &str = "beliefs";
+/// The ledger. Stores made before it get it when they are opened.
+pub const CONTROL: &str = "control";
 pub const FAMILIES: [&str; 5] = [META, ACCESS, EVENTS, JOBS, CHANGES];
 
 pub const STORE_ID: &[u8] = b"store_id";
 pub const CONTROL_SEQUENCE: &[u8] = b"control_sequence";
+/// The first and last place of the ledger, and how far it is stored elsewhere.
+pub const CONTROL_BASE: &[u8] = b"control_base";
+pub const CONTROL_HEAD: &[u8] = b"control_head";
+pub const CONTROL_STORED: &[u8] = b"control_stored";
+pub const CONTROL_WRITER: &[u8] = b"control_writer";
 pub const NEWEST_VECTOR_SET: &[u8] = b"newest_vector_set";
 pub const PIPELINE: &[u8] = b"pipeline";
 /// Set once the facts that rest on each event are listed.
@@ -93,6 +100,8 @@ pub enum Kind {
     Member = 40,
     /// An event of an earlier version that cannot be read, by its scope and number.
     UnlistedVotes = 41,
+    /// An entry of the ledger.
+    Control = 42,
 }
 
 #[derive(Clone)]

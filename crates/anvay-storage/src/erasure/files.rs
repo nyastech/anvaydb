@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
+use std::sync::PoisonError;
 use std::thread::sleep;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -14,7 +15,9 @@ use uuid::Uuid;
 use super::{Erasure, ErasureState, Unfinished, erasure_key, unfinished_key};
 use crate::capture::event_key;
 use crate::format::sync;
-use crate::keys::{BELIEFS, ERASURES, EVENTS, FAMILIES, KNOWLEDGE, Key, Kind, META, VECTORS};
+use crate::keys::{
+    BELIEFS, CONTROL, ERASURES, EVENTS, FAMILIES, KNOWLEDGE, Key, Kind, META, VECTORS,
+};
 use crate::vectors::end_of;
 use crate::{Store, StoreError, wal};
 
@@ -110,8 +113,16 @@ impl Store {
         // While it writes another file, RocksDB leaves deleting to its next job, which may
         // be hours away. This gives it one.
         let gone = || Ok(self.unused_files(&database)?.is_disjoint(&replaced.0));
+        // Files that a checkpoint shares are not gone before it is.
+        if self.has_staging()? {
+            return Ok(false);
+        }
         self.while_log_moves(|| {
-            if !self.start_new_manifest(&database)? || !wait_until(SOON, gone)? {
+            // Again, since one can have been made before this had the lock.
+            if self.has_staging()?
+                || !self.start_new_manifest(&database)?
+                || !wait_until(SOON, gone)?
+            {
                 return Ok(false);
             }
             // Or a power loss could bring the files back.
@@ -120,9 +131,10 @@ impl Store {
         })
     }
 
-    fn while_log_moves<T>(
+    pub(crate) fn while_log_moves<T>(
         &self, work: impl FnOnce() -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
+        let _moving = self.moving.lock().unwrap_or_else(PoisonError::into_inner);
         self.let_log_move(true);
         let done = work();
         let settled = self.begin().and_then(|guard| {
@@ -146,8 +158,7 @@ impl Store {
             return Ok(None);
         }
         let database = self.data_dir().join("db");
-        let log = self.start_new_log()?;
-        if !wait_until(PATIENCE, || Ok(wal::oldest(&database)? >= log))? {
+        if !self.empty_logs()? {
             return Ok(None);
         }
         for range in self.together(self.touched(erasures)?)? {
@@ -187,10 +198,18 @@ impl Store {
     }
 
     /// Something to write that means nothing.
-    fn probe(&self) -> Result<WriteBatch, StoreError> {
+    pub(crate) fn probe(&self) -> Result<WriteBatch, StoreError> {
         let mut batch = WriteBatch::default();
         self.put(&mut batch, META, b"new_log", &true)?;
         Ok(batch)
+    }
+
+    /// Has all that is only in the logs written to other files, and waits until the logs are
+    /// gone, or returns `false` if that takes too long.
+    pub(crate) fn empty_logs(&self) -> Result<bool, StoreError> {
+        let log = self.start_new_log()?;
+        let database = self.data_dir().join("db");
+        wait_until(PATIENCE, || Ok(wal::oldest(&database)? >= log))
     }
 
     /// Makes `RocksDB` write all that is only in its logs to other files, so that it
@@ -206,7 +225,7 @@ impl Store {
         let vectors = self.db.cf_handle(VECTORS).map(|_| VECTORS);
         let families: Vec<_> = FAMILIES
             .into_iter()
-            .chain([KNOWLEDGE, ERASURES, BELIEFS])
+            .chain([KNOWLEDGE, ERASURES, BELIEFS, CONTROL])
             .chain(vectors)
             .map(|name| self.family(name))
             .collect::<Result<_, _>>()?;

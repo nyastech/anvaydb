@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -14,10 +14,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use uuid::Uuid;
 
+use crate::checkpoint::clear_staging;
 use crate::format::{DataDir, Format, create_private};
 use crate::keys::{
-    BELIEFS, CHANGES, CONTROL_SEQUENCE, DEPENDENTS_LISTED, ERASURES, EVENTS, FAMILIES, JOBS,
-    KNOWLEDGE, Key, Kind, META, STORE_ID, VECTORS, VOTES_LISTED,
+    BELIEFS, CHANGES, CONTROL, CONTROL_SEQUENCE, DEPENDENTS_LISTED, ERASURES, EVENTS, FAMILIES,
+    JOBS, KNOWLEDGE, Key, Kind, META, STORE_ID, VECTORS, VOTES_LISTED,
 };
 use crate::queue::QueueIndex;
 use crate::records::{decode, encode};
@@ -45,6 +46,8 @@ pub struct Options {
     pub fault: Option<FaultHook>,
     /// Prepares the store for vectors. Servers without them cannot open it then.
     pub vectors: bool,
+    /// Opens only a store that is being restored. Without it, such a store is refused.
+    pub isolated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,8 +59,8 @@ pub struct RecordCounts {
 }
 
 /// The files outside `RocksDB` that must agree with it.
-struct Files {
-    directory: DataDir,
+pub struct Files {
+    pub(crate) directory: DataDir,
     log: LiveLog,
 }
 
@@ -74,7 +77,11 @@ impl Files {
 pub struct Store {
     // Dropped in this order: the database closes before the lock is released.
     pub(crate) db: DB,
-    files: Mutex<Files>,
+    pub(crate) files: Mutex<Files>,
+    /// Held while this process may make `RocksDB` start new logs.
+    pub(crate) moving: Mutex<()>,
+    /// Whether there is a checkpoint, which uses the only folder for one.
+    pub(crate) staged: Arc<AtomicBool>,
     data_dir: PathBuf,
     id: Uuid,
     coordinator: Mutex<()>,
@@ -87,6 +94,7 @@ pub struct Store {
     /// What rests on each event is unknown because of damage.
     pub(crate) unlisted: AtomicBool,
     writable: AtomicBool,
+    pub(crate) expects_stored: AtomicBool,
     fault: Option<FaultHook>,
 }
 
@@ -116,6 +124,13 @@ fn vector_options() -> rocksdb::Options {
     options.set_block_based_table_factory(&blocks);
     options.set_compression_type(DBCompressionType::None);
     options
+}
+
+fn open_directory(data_dir: &Path, isolated: bool) -> Result<DataDir, StoreError> {
+    let mut directory = DataDir::open(data_dir, isolated)?;
+    clear_staging(data_dir)?;
+    repair_log(&mut directory)?;
+    Ok(directory)
 }
 
 /// Finishes what a power loss interrupted, or refuses a damaged log.
@@ -159,7 +174,7 @@ fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, Store
     let has_vectors = has(VECTORS);
     // Families that later versions added.
     let (known, added): (Vec<_>, Vec<_>) =
-        [KNOWLEDGE, ERASURES, BELIEFS].into_iter().partition(|f| has(f));
+        [KNOWLEDGE, ERASURES, BELIEFS, CONTROL].into_iter().partition(|f| has(f));
     families.extend(known.iter().map(|name| ColumnFamilyDescriptor::new(*name, record_options())));
     if has_vectors {
         families.push(ColumnFamilyDescriptor::new(VECTORS, vector_options()));
@@ -175,6 +190,21 @@ fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, Store
     // or a later start would see records after a torn one and refuse to run.
     File::open(path)?.sync_all()?;
     Ok(db)
+}
+
+/// Checks that the database is the one of the directory. A new one becomes that.
+fn identify(db: &DB, directory: &mut DataDir, log: &mut LiveLog) -> Result<(), StoreError> {
+    let format = directory.format();
+    let identity = db.get_cf(family(db, META)?, STORE_ID)?;
+    match identity.map(|bytes| decode::<Uuid>(&bytes)).transpose()? {
+        Some(id) if id == format.store_id => Ok(()),
+        Some(_) => Err(StoreError::Inconsistent("FORMAT and database identities differ")),
+        None if format.initialized => Err(StoreError::Inconsistent("database has no identity")),
+        None => {
+            db.write_opt(first_records(db, format.store_id)?, &durable())?;
+            directory.record_write(log)
+        }
+    }
 }
 
 /// What a new store starts with.
@@ -194,29 +224,17 @@ impl Store {
     /// Fails if the format is unsupported, another process owns the directory,
     /// or the files are inconsistent.
     pub fn open(data_dir: &Path, options: Options) -> Result<Self, StoreError> {
-        let mut directory = DataDir::open(data_dir)?;
-        repair_log(&mut directory)?;
+        let mut directory = open_directory(data_dir, options.isolated)?;
         let format = directory.format();
         let db = open_database(&directory.database(), format, options.vectors)?;
         let mut log = LiveLog::find(&directory.database())?;
-        let identity = db.get_cf(family(&db, META)?, STORE_ID)?;
-        match identity.map(|bytes| decode::<Uuid>(&bytes)).transpose()? {
-            Some(id) if id == format.store_id => {}
-            Some(_) => {
-                return Err(StoreError::Inconsistent("FORMAT and database identities differ"));
-            }
-            None if format.initialized => {
-                return Err(StoreError::Inconsistent("database has no identity"));
-            }
-            None => {
-                db.write_opt(first_records(&db, format.store_id)?, &durable())?;
-                directory.record_write(&mut log)?;
-            }
-        }
+        identify(&db, &mut directory, &mut log)?;
         directory.mark_initialized()?;
         let store = Self {
             db,
             files: Mutex::new(Files { directory, log }),
+            moving: Mutex::new(()),
+            staged: Arc::default(),
             data_dir: data_dir.to_owned(),
             id: format.store_id,
             coordinator: Mutex::new(()),
@@ -226,8 +244,15 @@ impl Store {
             unmarked: Mutex::default(),
             unlisted: AtomicBool::new(false),
             writable: AtomicBool::new(true),
+            expects_stored: AtomicBool::new(false),
             fault: options.fault,
         };
+        store.start_ledger()?;
+        // Whatever the settings are now, there can be a checkpoint that would bring back what
+        // is erased from here on.
+        if store.stored_control()?.is_some() {
+            store.expect_stored();
+        }
         store.load_queue()?;
         store.mark_old_scopes()?;
         store.list_dependents()?;

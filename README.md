@@ -7,9 +7,10 @@ the answer changed, in one process with no external database.
 **Status: early development.** Today it stores events durably, suppresses
 duplicate requests, enforces scoped access and processes events in background
 jobs that survive crashes. It finds events by their words and, if you connect an
-embedding provider, by their meaning, in up to seven scopes at once. Corrections,
-deletion and backup are not built yet. The storage format may change without
-migration.
+embedding provider, by their meaning, in up to seven scopes at once. It keeps what
+was known before a correction, learns from structured reviews, erases events with
+what rests on them, and makes backups that do not bring erased events back. Export
+and import are not built yet. The storage format may change without migration.
 
 ## Try it
 
@@ -165,6 +166,52 @@ undone, and an erased correction does not bring back the value it replaced. Copi
 the data directory, and what an embedding provider received, are not reached. A fact
 that names no source can only be withdrawn. Older versions cannot open a store after
 this one has. See [decision 0010](docs/decisions/0010-erasing-events.md).
+
+## Backups that do not bring back what was erased
+A restored backup would also bring back erased events and withdrawn access. So those changes
+are stored in a ledger of their own, and in a third place there is a mark of how far it goes. A restored
+store opens only once it has every change up to the mark.
+
+```sh
+anvaydb serve --data-dir ./data \
+  --backup-url s3://backups/shop --ledger-url s3://ledger/shop --mark-url file:///mnt/other/mark
+```
+
+- A checkpoint is made each day, and the newest 7 are kept. See `--backup-interval` and
+  `--backup-keep`. **Until a checkpoint is deleted, it still has what was erased since.**
+- The three places must differ. Put them on different machines or accounts, or losing one can mean
+  losing all. A folder must exist. For a mounted disk, use a folder on it, so that
+  it is missing whenever the disk is.
+- Each bucket has keys of its own: `ANVAY_BACKUP_S3_ACCESS_KEY_ID`,
+  `ANVAY_BACKUP_S3_SECRET_ACCESS_KEY` and `ANVAY_BACKUP_S3_REGION`, with `_ENDPOINT` for other
+  services than Amazon's, and the same with `ANVAY_LEDGER_S3_` and `ANVAY_MARK_S3_`. The service has to
+  support conditional writes (`If-None-Match`). Set a rule in the bucket for checkpoints that deletes
+  incomplete uploads, since an interrupted backup can leave some.
+- Nothing is encrypted before it is sent. Use encrypted buckets and disks.
+- If the ledger or the mark cannot be reached, changes are in effect all the same, but
+  an erasure stays at `recording`. Watch `anvay_ledger_pending_changes`,
+  `anvay_ledger_oldest_pending_age_seconds` and `anvay_checkpoint_age_seconds`.
+- To give up backups, delete all checkpoints, and start the server once without the URLs and with
+  `--forget-backups`. Without that, no erasure completes any more.
+
+After the loss of a server, make sure that it is stopped, and restore to an empty folder:
+
+```sh
+anvaydb restore --data-dir ./restored \
+  --backup-url s3://backups/shop --ledger-url s3://ledger/shop --mark-url file:///mnt/other/mark
+```
+
+- Events and facts from after the checkpoint are lost. **So are erasures and changes of access that
+  were still pending.** Start the restored server where only you can reach it, such as at the
+  default `--listen 127.0.0.1:3141`, repeat them, and only then let others use it. So far, only
+  `--profile demo` with `ANVAY_DEMO_TOKEN` gives access, as in the first example. Without it, a start
+  withdraws the access that this profile gave.
+- If the ledger does not match the mark, no server opens the folder, and the message says why.
+  Run the same command again once the reason is gone.
+- An old server that still runs stops within about a minute, if it can reach the mark. What it stored meanwhile is not in
+  the restored one.
+- `anvaydb backup` makes a checkpoint while the server is stopped. See
+  [decision 0013](docs/decisions/0013-backups-and-restore.md).
 
 ## Search by meaning
 

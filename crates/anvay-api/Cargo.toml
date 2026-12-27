@@ -13,6 +13,7 @@ name = "anvaydb"
 path = "src/main.rs"
 
 [dependencies]
+anvay-backup.workspace = true
 anvay-core.workspace = true
 anvay-embedding.workspace = true
 anvay-index.workspace = true

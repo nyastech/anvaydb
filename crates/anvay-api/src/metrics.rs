@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anvay_core::Timestamp;
 use anvay_embedding::{Calls, Totals as Embedded};
 use anvay_index::{IndexError, TextIndex};
-use anvay_storage::{QueueStats, Store};
+use anvay_storage::{Pending, QueueStats, Store, StoreError};
 use anvay_worker::{Counters, Totals, now};
 use axum::Router;
 use axum::extract::State;
@@ -15,6 +15,7 @@ use axum::routing::get;
 use tokio::sync::Mutex;
 
 use crate::Models;
+use crate::backups::Made;
 
 /// Counting reads the whole queue, so only one request at a time does it.
 struct Source {
@@ -23,14 +24,17 @@ struct Source {
     index: Arc<TextIndex>,
     models: Models,
     turn: Arc<Mutex<()>>,
+    /// When the newest checkpoint was made, if there are to be any.
+    made: Option<Made>,
 }
 
 /// Totals for the whole server, without a login. Serve it only on an address
 /// that the operator alone can reach.
 pub fn router(
     store: Arc<Store>, index: Arc<TextIndex>, models: Models, counters: Arc<Counters>,
+    made: Option<Made>,
 ) -> Router {
-    let source = Arc::new(Source { store, counters, index, models, turn: Arc::default() });
+    let source = Arc::new(Source { store, counters, index, models, turn: Arc::default(), made });
     Router::new().route("/metrics", get(metrics)).with_state(source)
 }
 
@@ -43,8 +47,7 @@ fn render(stats: QueueStats, lag: Option<u64>, totals: Totals, writable: bool) -
             let _ = writeln!(text, "{name}{labels} {value}");
         }
     };
-    let age = stats.oldest.map_or(0, |oldest| (now().as_micros() - oldest.as_micros()).max(0));
-    let age = format!("{}.{:06}", age / 1_000_000, age % 1_000_000);
+    let age = age(stats.oldest);
     let rows = [
         ("{state=\"ready\"}", stats.ready.to_string()),
         ("{state=\"delayed\"}", stats.delayed.to_string()),
@@ -77,14 +80,40 @@ fn render(stats: QueueStats, lag: Option<u64>, totals: Totals, writable: bool) -
 }
 
 fn render_erasures(waiting: usize, oldest: Option<Timestamp>) -> String {
-    let age = oldest.map_or(0, |oldest| (now().as_micros() - oldest.as_micros()).max(0));
-    let age = format!("{}.{:06}", age / 1_000_000, age % 1_000_000);
+    let age = age(oldest);
     format!(
         "# HELP anvay_erasures_unfinished Erasures whose data is not removed from all files.\n\
          # TYPE anvay_erasures_unfinished gauge\nanvay_erasures_unfinished {waiting}\n\
          # HELP anvay_oldest_erasure_age_seconds Age of the oldest unfinished erasure.\n\
          # TYPE anvay_oldest_erasure_age_seconds gauge\nanvay_oldest_erasure_age_seconds {age}\n"
     )
+}
+
+/// Nothing without a ledger outside the store.
+fn render_backups(store: &Store, made: Option<&Made>) -> Result<String, StoreError> {
+    if !store.expects_stored() {
+        return Ok(String::new());
+    }
+    let Pending { changes, since } = store.pending_control()?;
+    let mut rows = vec![
+        ("anvay_ledger_pending_changes", "Changes not stored outside yet.", changes.to_string()),
+        ("anvay_ledger_oldest_pending_age_seconds", "Age of the oldest of them.", age(since)),
+    ];
+    // Left out while there is none, since any age would mislead.
+    if let Some(newest) = made.and_then(Made::newest) {
+        rows.push(("anvay_checkpoint_age_seconds", "Age of the newest one.", age(Some(newest))));
+    }
+    let mut text = String::new();
+    for (name, help, value) in rows {
+        let _ = writeln!(text, "# HELP {name} {help}\n# TYPE {name} gauge\n{name} {value}");
+    }
+    Ok(text)
+}
+
+/// Seconds since then, or 0 without a time.
+fn age(since: Option<Timestamp>) -> String {
+    let age = since.map_or(0, |since| (now().as_micros() - since.as_micros()).max(0));
+    format!("{}.{:06}", age / 1_000_000, age % 1_000_000)
 }
 
 /// Nothing without a provider.
@@ -116,6 +145,7 @@ async fn metrics(State(source): State<Arc<Source>>) -> impl IntoResponse {
     let store = Arc::clone(&source.store);
     let index = Arc::clone(&source.index);
     let embeddings = source.models.embeddings.clone();
+    let made = source.made.clone();
     let stats = tokio::task::spawn_blocking(move || {
         // Held by the count itself: a disconnected client must not free it early.
         let _turn = turn;
@@ -126,7 +156,8 @@ async fn metrics(State(source): State<Arc<Source>>) -> impl IntoResponse {
         let unfinished = store.unfinished_erasures()?;
         let oldest = unfinished.iter().map(|waiting| waiting.erasure.requested_at).min();
         let more = render_erasures(unfinished.len() + store.damaged_erasures()?.len(), oldest)
-            + &embedding;
+            + &embedding
+            + &render_backups(&store, made.as_ref())?;
         Ok::<_, IndexError>((store.queue_stats(now())?, index.lag()?, more))
     })
     .await;

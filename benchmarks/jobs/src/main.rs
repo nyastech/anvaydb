@@ -215,8 +215,13 @@ async fn drain(
     }
     let (shared, processor) = (Arc::clone(store), Provider(Arc::clone(provider)));
     let index = Arc::new(TextIndex::open(Arc::clone(store), store.data_dir()));
-    let config =
-        Config { processor, jobs: options, limits: Limits::default(), models: Models::default() };
+    let config = Config {
+        processor,
+        jobs: options,
+        limits: Limits::default(),
+        models: Models::default(),
+        backups: None,
+    };
     let stopped = async { drop(stop.await) };
     let server = tokio::spawn(async move {
         anvay_api::serve(shared, index, config, listener, None, stopped).await?;

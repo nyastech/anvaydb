@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use anvay_backup::BackupError;
 use anvay_index::TextIndex;
 use anvay_storage::{Store, StoreError};
 use anvay_worker::{Options, Processor, Worker};
@@ -10,6 +11,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
+use crate::backups::{self, Backups};
 use crate::indexer::Indexer;
 use crate::limits::LimitedListener;
 use crate::purger::Purger;
@@ -24,6 +26,7 @@ pub struct Config<P> {
     pub jobs: Options,
     pub limits: Limits,
     pub models: Models,
+    pub backups: Option<Backups>,
 }
 
 /// Why the server ended early.
@@ -31,6 +34,8 @@ pub struct Config<P> {
 pub enum ServeError {
     Store(StoreError),
     Network(std::io::Error),
+    /// Another copy of the store has taken over.
+    Replaced,
 }
 
 impl std::error::Error for ServeError {}
@@ -40,17 +45,18 @@ impl std::fmt::Display for ServeError {
         match self {
             Self::Store(error) => error.fmt(formatter),
             Self::Network(error) => error.fmt(formatter),
+            Self::Replaced => BackupError::Replaced.fmt(formatter),
         }
     }
 }
 
-async fn signal(mut stopped: watch::Receiver<bool>) {
+pub async fn signal(mut stopped: watch::Receiver<bool>) {
     // An error means the sender is gone, which also means stop.
     let _ = stopped.wait_for(|stop| *stop).await;
 }
 
 /// Ends with the server, or soon after a stop. Dropping the runtime closes
-/// connections that are still open, but waits for storage calls that have started.
+/// connections that are still open.
 async fn drain(
     server: impl Future<Output = std::io::Result<()>>, stopped: watch::Receiver<bool>,
 ) -> Result<(), ServeError> {
@@ -65,6 +71,22 @@ async fn drain(
             Ok(())
         }
     }
+}
+
+/// Tells everything to stop once `stop` ends, or when the sender is used.
+fn stop_with(
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> (watch::Sender<bool>, watch::Receiver<bool>) {
+    let (stopping, stopped) = watch::channel(false);
+    let (stop_all, all_stopped) = (stopping.clone(), signal(stopped.clone()));
+    tokio::spawn(async move {
+        tokio::select! {
+            () = stop => { let _ = stopping.send(true); }
+            // Or this would wait for good if the server ended by itself.
+            () = all_stopped => {}
+        }
+    });
+    (stop_all, stopped)
 }
 
 async fn until_stopped(
@@ -87,21 +109,17 @@ pub async fn serve<P: Processor>(
     let indexer = Indexer::start(Arc::clone(&index)).map_err(ServeError::Network)?;
     let purger =
         Purger::start(Arc::clone(&store), Arc::clone(&index)).map_err(ServeError::Network)?;
-    let (stopping, stopped) = watch::channel(false);
+    let (stop_all, stopped) = stop_with(stop);
     let metrics_server = metrics_listener.map(|listener| {
         let (store, index) = (Arc::clone(&store), Arc::clone(&index));
-        let app = metrics::router(store, index, config.models.clone(), worker.counters());
+        let made = config.backups.as_ref().map(Backups::made);
+        let app = metrics::router(store, index, config.models.clone(), worker.counters(), made);
         tokio::spawn(until_stopped(listener, app, stopped.clone()))
     });
-    tokio::spawn(async move {
-        stop.await;
-        let _ = stopping.send(true);
-    });
-    let embedding = config
-        .models
-        .embeddings
-        .clone()
-        .map(|embeddings| tokio::spawn(embedder::run(embeddings, stopped.clone())));
+    let embeddings = config.models.embeddings.clone();
+    let embedding =
+        embeddings.map(|embeddings| tokio::spawn(embedder::run(embeddings, stopped.clone())));
+    let outside = backups::run(Arc::clone(&store), config.backups, stopped.clone());
     let app = crate::router(store, index, config.models, config.limits);
     let server = axum::serve(LimitedListener::new(listener, config.limits), app)
         .with_graceful_shutdown(signal(stopped.clone()));
@@ -116,10 +134,12 @@ pub async fn serve<P: Processor>(
     };
     // Both stop together, so jobs do not wait for slow clients. A broken
     // listener ends the server at once; its jobs' leases then expire.
-    tokio::try_join!(requests, async {
+    let ended = tokio::try_join!(requests, outside, async {
         jobs.await;
         Ok(())
-    })?;
+    });
+    // Also after an error, or open connections would go on, and with a replaced server too.
+    let _ = stop_all.send(true);
     metrics_server.iter().for_each(JoinHandle::abort);
-    Ok(())
+    ended.map(|_| ())
 }

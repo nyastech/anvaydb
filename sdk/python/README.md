@@ -72,11 +72,15 @@ If the server has a model for it, let that suggest how a review in plain words c
 written as a structured one. It can be wrong, so somebody should compare it with the quote:
 
 ```python
-for found in client.suggest_reviews(event_id).suggestions:
+said = client.capture(
+    scope, text="Asha: no company directories for payroll in the US.", modality="feedback"
+)
+for found in client.suggest_reviews(said.event_id).suggestions:
     print(found.quote, "->", found.decision, found.subject, dict(found.campaign))
 ```
 
-Nothing is stored, and nothing counts until a `review` is captured as above.
+The review in plain words is stored like any event. The suggestions are not, and nothing counts until
+a `review` is captured as above.
 
 Erase events, with all that rests only on them. This cannot be undone:
 
