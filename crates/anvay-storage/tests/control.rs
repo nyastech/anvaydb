@@ -136,11 +136,29 @@ fn v10b_14_only_an_empty_folder_is_isolated() {
     assert!(Isolation::begin(dir.path(), Uuid::nil(), String::new()).is_err());
     let left: Vec<_> = fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
     assert_eq!(left, ["notes.txt"]);
-    // Nor is a file elsewhere written through a link.
-    let (to, notes) = (tempfile::tempdir().unwrap(), dir.path().join("notes.txt"));
-    std::os::unix::fs::symlink(&notes, to.path().join("ISOLATED.tmp")).unwrap();
-    Isolation::begin(to.path(), Uuid::nil(), String::new()).unwrap();
-    assert_eq!(fs::read(notes).unwrap(), b"mine");
+    // Files of somebody else that only have a name in common with those of a restore.
+    let begin = |path: &Path| Isolation::begin(path, Uuid::nil(), String::new());
+    let to = tempfile::tempdir().unwrap();
+    let (lock, unfinished) = (to.path().join("LOCK"), to.path().join("ISOLATED.tmp"));
+    std::os::unix::fs::symlink(dir.path().join("notes.txt"), &unfinished).unwrap();
+    assert!(begin(to.path()).is_err());
+    fs::remove_file(&unfinished).unwrap();
+    fs::write(&unfinished, "{\"check").unwrap();
+    assert!(begin(to.path()).is_err());
+    fs::write(&lock, "").unwrap();
+    fs::write(&unfinished, "mine").unwrap();
+    assert!(begin(to.path()).is_err());
+    assert_eq!(fs::read(&unfinished).unwrap(), b"mine");
+    // A link is never what a restore left, whatever it leads to.
+    let elsewhere = dir.path().join("elsewhere");
+    fs::write(&elsewhere, "{\"check").unwrap();
+    fs::remove_file(&unfinished).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &unfinished).unwrap();
+    assert!(begin(to.path()).is_err());
+    fs::remove_file(&unfinished).unwrap();
+    // This is what a restore leaves that was interrupted right there.
+    fs::write(&unfinished, "{\"check").unwrap();
+    begin(to.path()).unwrap();
 }
 
 #[test]

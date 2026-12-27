@@ -1,6 +1,7 @@
 //! A folder that a store is being restored to. No server opens it until all is there.
 
 use std::fs::{self, File};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -36,12 +37,30 @@ pub struct Isolation {
 fn is_unused(path: &Path) -> Result<bool, StoreError> {
     let unfinished = format!("{ISOLATED}.tmp");
     for entry in fs::read_dir(path)? {
-        let name = entry?.file_name();
-        if name != "LOCK" && name != unfinished.as_str() {
+        let entry = entry?;
+        let (name, kind) = (entry.file_name(), entry.metadata()?);
+        let is_left = if name == "LOCK" {
+            kind.is_file() && kind.len() == 0
+        } else {
+            // The lock comes first, so this is never alone.
+            name == unfinished.as_str()
+                && kind.is_file()
+                && path.join("LOCK").try_exists()?
+                && is_state(&entry.path())?
+        };
+        if !is_left {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// Whether this has the start of a [`State`], or as much of it as was written.
+fn is_state(path: &Path) -> Result<bool, StoreError> {
+    const START: &[u8] = b"{\"checkpoint\":";
+    let mut found = Vec::new();
+    File::open(path)?.take(START.len() as u64).read_to_end(&mut found)?;
+    Ok(START.starts_with(&found))
 }
 
 impl Isolation {

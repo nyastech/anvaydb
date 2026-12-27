@@ -262,7 +262,8 @@ async fn backups(
 ) -> Result<Option<Backups>, Box<dyn Error>> {
     let Some(places) = places else {
         if forget {
-            store.forget_stored()?;
+            let store = Arc::clone(store);
+            spawn_blocking(move || store.forget_stored()).await??;
         } else if store.expects_stored() {
             tracing::warn!(
                 "changes are no longer stored outside, so a restore may undo them, and no \
