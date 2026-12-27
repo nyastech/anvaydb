@@ -107,15 +107,16 @@ pub async fn run(
         if places.has_backup() {
             let mut ledger = Ledger { store: Arc::clone(&store), places: Arc::clone(&places) };
             make_checkpoints(&mut ledger, &places, interval, keep, &made).await;
+        } else {
+            std::future::pending::<()>().await;
         }
-        std::future::pending::<()>().await;
     };
     tokio::select! {
         // Both can be cut off at any moment, like by a crash.
         () = signal(stopped) => Ok(()),
         () = publish(publisher) => Err(ServeError::Replaced),
         () = watch(watched) => Err(ServeError::Replaced),
-        () = checkpoints => Ok(()),
+        () = checkpoints => Err(ServeError::Replaced),
     }
 }
 
@@ -159,12 +160,15 @@ struct Ledger {
     places: Arc<Places>,
 }
 
+/// Ends only once another copy of the store has taken over.
 async fn make_checkpoints(
     ledger: &mut Ledger, places: &Places, interval: Duration, keep: usize, made: &Made,
 ) {
     loop {
         match make_next(ledger, places, interval, keep, made).await {
             Ok(Kept { id, bytes }) => tracing::info!(%id, bytes, "made a checkpoint"),
+            // The others may not find out, if the mark cannot be reached from now on.
+            Err(BackupError::Replaced) => return,
             Err(error) => {
                 tracing::error!(%error, "a checkpoint could not be made");
                 sleep(CHECKPOINT_AFTER_FAILURE.min(interval)).await;
@@ -228,5 +232,36 @@ impl Cover for Ledger {
             wait = (2 * wait).min(LONGEST);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use anvay_backup::{Keys, Urls, Wanted, restore};
+    use anvay_storage::Options;
+
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn v10b_11_a_server_also_stops_if_a_checkpoint_finds_it_was_replaced() {
+        let disks = tempfile::tempdir().unwrap();
+        let at = |name: &str| disks.path().join(name);
+        let url = |name| {
+            std::fs::create_dir(at(name)).unwrap();
+            Some((format!("file://{}", at(name).display()), Keys::default()))
+        };
+        let urls = Urls { backup: url("checkpoints"), ledger: url("ledger"), mark: url("mark") };
+        let places = Arc::new(Places::new(urls, &at("data")).unwrap().unwrap());
+        let store = Arc::new(Store::open(&at("data"), Options::default()).unwrap());
+        // It has nothing to store, so it does not look at the mark for that.
+        let mut publisher = Publisher::new(Arc::clone(&store), Arc::clone(&places));
+        back_up(&store, &places, 7, now(), &mut publisher).await.unwrap();
+        restore(&places, &at("new"), Wanted::default()).await.unwrap();
+        let backups = Backups::new(publisher, places, Duration::ZERO, 7);
+        let (_stop, stopped) = watch::channel(false);
+        // Before it looks for this alone.
+        let ended = timeout(CHECK / 2, run(store, Some(backups), stopped)).await.unwrap();
+        assert!(matches!(ended, Err(ServeError::Replaced)));
     }
 }

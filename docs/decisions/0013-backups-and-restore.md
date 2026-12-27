@@ -119,6 +119,10 @@ ahead of it. A running server looks for this every 30 seconds and with each chan
 minute if a place does not answer. This goes on while the ledger is slow or cannot be reached. While the mark cannot be reached, it cannot know, and logs that. **If the mark cannot be reached at a start, the server starts all the same,** since
 otherwise an outage there would stop it. It checks as soon as it can.
 
+If the place of the mark was set back, as from a backup, a mark that is missing is an outage too. But if
+the newest one left is of another server, it stops. That can also be the one from before its own
+restore. Nothing there tells the two apart, and a start fails in both cases too.
+
 ## Limits
 - An erasure hides events that the checkpoint has. For one that was captured after the
   checkpoint and then erased, the content is not there. If its sender repeats it, it is stored

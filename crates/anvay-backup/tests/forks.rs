@@ -8,7 +8,7 @@ mod support;
 use std::fs;
 use std::sync::Arc;
 
-use anvay_backup::{Publisher, Wanted, restore};
+use anvay_backup::{BackupError, Publisher, Wanted, Watch, restore};
 use anvay_core::Action;
 use support::{Disks, Shop, assert_isolated, copy_folder, files, restore_newest};
 
@@ -154,4 +154,31 @@ async fn v10b_11_what_a_replaced_server_still_adds_does_not_count() {
     // An earlier mark tells that it was replaced, so nobody has to accept anything.
     let done = restore_newest(&disks.places(), &disks.at("third")).await.unwrap();
     assert_eq!(done.changes, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_11_a_new_server_is_noticed_also_if_the_marks_were_set_back() {
+    // How many marks were lost, of which the restore makes one again.
+    for lost in 1..=3 {
+        let disks = Disks::new();
+        let mut shop = Shop::new(&disks.at("data"), disks.places());
+        shop.back_up(7).await.unwrap();
+        for revoked in [false, true, false] {
+            shop.put(Action::Promote, revoked);
+            shop.publisher.publish().await.unwrap();
+        }
+        let mut watch = Watch::new(Arc::clone(&shop.store), disks.places());
+        watch.check().await.unwrap();
+        let marks = disks.marks();
+        for mark in &marks[marks.len() - lost..] {
+            fs::remove_file(mark).unwrap();
+        }
+        // Marks that are only missing are no other server.
+        let missing = watch.check().await.unwrap_err();
+        assert!(missing.to_string().contains("is missing"), "{missing}");
+        let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
+        restore(&disks.places(), &disks.at("new"), accepted).await.unwrap();
+        assert!(matches!(watch.check().await, Err(BackupError::Replaced)));
+        assert!(matches!(shop.publisher.check().await, Err(BackupError::Replaced)));
+    }
 }

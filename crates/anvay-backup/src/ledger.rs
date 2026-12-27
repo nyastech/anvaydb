@@ -62,15 +62,6 @@ impl Mark {
         }
     }
 
-    /// Fails if it is not there any more, as when a disk is not mounted now. Another mark
-    /// there would hide that.
-    pub async fn confirm(&self, place: &Place) -> Result<(), BackupError> {
-        match Self::read(place, self.store_id, self.number).await? {
-            Some(there) if there == *self => Ok(()),
-            _ => Err(place.unexpected("the newest mark of this store is missing")),
-        }
-    }
-
     /// The newest mark, if there is any after this number.
     pub async fn after(
         place: &Place, store_id: Uuid, known: u64,

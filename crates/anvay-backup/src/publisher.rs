@@ -8,6 +8,7 @@ use anvay_storage::{Store, StoreError};
 
 use crate::checkpoints::Cover;
 use crate::ledger::{Mark, Part};
+use crate::place::Place;
 use crate::{BackupError, Places, blocking};
 
 /// Entries for one object, in bytes. One entry can be larger.
@@ -39,13 +40,12 @@ impl Publisher {
     /// # Errors
     /// Fails with [`BackupError::Replaced`] if one has, and otherwise if that is not known.
     pub async fn check(&mut self) -> Result<(), BackupError> {
-        let store_id = self.store.store_id();
         match &self.mark {
             // Not only the next one, which could have been lost.
-            Some(mark) => match Mark::after(&self.places.mark, store_id, mark.number).await? {
-                Some(next) => self.adopt(next).await,
-                None => mark.confirm(&self.places.mark).await,
-            },
+            Some(mark) => {
+                let newest = newest_since(&self.store, &self.places.mark, mark).await?;
+                if newest == *mark { Ok(()) } else { self.adopt(newest).await }
+            }
             None => self.begin().await,
         }
     }
@@ -224,19 +224,36 @@ impl Watch {
     /// # Errors
     /// Fails with [`BackupError::Replaced`] if there is one, and otherwise if that is not known.
     pub async fn check(&mut self) -> Result<(), BackupError> {
-        let (marks, store_id) = (&self.places.mark, self.store.store_id());
+        let marks = &self.places.mark;
         let newest = match &self.known {
-            Some(known) => Mark::after(marks, store_id, known.number).await?,
-            None => Mark::newest(marks, store_id).await?,
+            Some(known) => Some(newest_since(&self.store, marks, known).await?),
+            None => Mark::newest(marks, self.store.store_id()).await?,
         };
         if let Some(mark) = newest {
             expect_own(&self.store, &mark).await?;
             self.known = Some(mark);
-        } else if let Some(known) = &self.known {
-            known.confirm(marks).await?;
         }
         Ok(())
     }
+}
+
+/// The newest mark, which is this one if no other was made. If the marks were themselves
+/// restored from a backup, another server can have made one with the same number, or with a
+/// smaller one. So those are looked at too before this one is just missing, as when a disk is
+/// not mounted now.
+async fn newest_since(
+    store: &Arc<Store>, marks: &Place, known: &Mark,
+) -> Result<Mark, BackupError> {
+    if let Some(later) = Mark::after(marks, known.store_id, known.number).await? {
+        return Ok(later);
+    }
+    if let Some(there) = Mark::read(marks, known.store_id, known.number).await? {
+        return Ok(there);
+    }
+    if let Some(earlier) = Mark::newest(marks, known.store_id).await? {
+        expect_own(store, &earlier).await?;
+    }
+    Err(marks.unexpected("the newest mark of this store is missing"))
 }
 
 /// Fails if another copy of the store has made this mark.
