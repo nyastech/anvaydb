@@ -345,11 +345,22 @@ async fn v10b_06_11_what_a_refused_copy_left_in_the_ledger_can_be_passed_over() 
     let mut shop = Shop::reopen(&disks.at("data"), disks.places());
     let mut clone = Shop::reopen(&disks.at("clone"), disks.places());
     clone.publisher.check().await.unwrap();
+    copy_folder(&disks.at("mark"), &disks.at("older-marks"));
     shop.put(Action::Promote, false);
     shop.publisher.publish().await.unwrap();
     clone.put(Action::Operate, true);
     clone.put(Action::Operate, true);
+    let before = files(&disks.at("ledger"));
     assert!(matches!(clone.publisher.publish().await, Err(BackupError::Replaced)));
+    assert_eq!(files(&disks.at("ledger")), before);
+    // It looks first, but the other one can be faster in between. Then its part is left.
+    fs::rename(disks.at("mark"), disks.at("right-marks")).unwrap();
+    fs::rename(disks.at("older-marks"), disks.at("mark")).unwrap();
+    let mut clone = Publisher::new(std::sync::Arc::clone(&clone.store), disks.places());
+    clone.publish().await.unwrap();
+    assert_eq!(files(&disks.at("ledger")).len(), before.len() + 1);
+    fs::remove_dir_all(disks.at("mark")).unwrap();
+    fs::rename(disks.at("right-marks"), disks.at("mark")).unwrap();
     drop((shop, clone));
     let to = disks.at("new");
     assert_isolated(&restore_newest(&disks.places(), &to).await, &to, "1 changes after its mark");

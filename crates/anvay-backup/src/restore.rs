@@ -263,11 +263,10 @@ async fn unmarked(
     ledger: &Place, parts: &[&Part], mark: ControlHead,
 ) -> Result<(Vec<ControlEntry>, ControlHead), BackupError> {
     let mut known: BTreeMap<u64, Vec<ControlEntry>> = BTreeMap::new();
-    // How far those reach that cannot be read.
-    let mut damaged = 0;
+    let mut damaged = Vec::new();
     for part in parts {
         let Some(entries) = part.read(ledger).await? else {
-            damaged = damaged.max(part.last);
+            damaged.push(part);
             continue;
         };
         for entry in entries {
@@ -287,8 +286,10 @@ async fn unmarked(
         at = entry.head();
         way.push(entry);
     }
-    if damaged > at.sequence {
-        // Nobody can tell what is in it, such as a withdrawal of access.
+    // The hash in its name can tell that all in it is known from others. If not, it can have
+    // anything, such as a withdrawal of access.
+    let is_known = |part: &Part| way.iter().any(|entry| part.ends_at(entry.head()));
+    if !damaged.iter().all(|part| is_known(part)) {
         return Err(isolated("the ledger has a damaged part after its mark"));
     }
     Ok((way, at))

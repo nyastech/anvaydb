@@ -118,7 +118,11 @@ impl Publisher {
             if entries.is_empty() {
                 return Ok(());
             }
-            mark.confirm(&self.places.mark).await?;
+            // Not only for the next number, which could be free although there are later ones.
+            self.check().await?;
+            if self.mark.as_ref() != Some(&mark) {
+                continue;
+            }
             self.expect_part(&mark).await?;
             let ledger = &self.places.ledger;
             let (part, head) = Part::create(ledger, mark.store_id, mark.writer, &entries).await?;

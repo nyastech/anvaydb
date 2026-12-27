@@ -419,6 +419,11 @@ async fn v10b_11_an_old_copy_stops_also_if_the_next_mark_was_lost() {
     new.put(Action::Promote, true);
     new.publisher.publish().await.unwrap();
     fs::remove_file(&disks.marks()[known]).unwrap();
+    let there = disks.marks();
+    shop.put(Action::Promote, true);
+    assert!(matches!(shop.publisher.publish().await, Err(BackupError::Replaced)));
+    assert_eq!(disks.marks(), there);
+    assert_eq!(shop.store.pending_control().unwrap().changes, 1);
     assert!(matches!(shop.publisher.check().await, Err(BackupError::Replaced)));
 }
 

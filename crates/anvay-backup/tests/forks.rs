@@ -66,3 +66,42 @@ async fn v10b_06_a_damaged_part_after_the_mark_is_not_passed_over() {
     fs::write(&part, whole).unwrap();
     assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_06_a_damaged_part_matters_unless_others_have_all_of_it() {
+    let disks = Disks::new();
+    let use_marks = |name: &str| {
+        fs::remove_dir_all(disks.at("mark")).unwrap();
+        copy_folder(&disks.at(name), &disks.at("mark"));
+    };
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    copy_folder(&disks.at("mark"), &disks.at("older-marks"));
+    let before = files(&disks.at("ledger"));
+    drop(shop);
+    copy_folder(&disks.at("data"), &disks.at("clone"));
+    let mut clone = Shop::reopen(&disks.at("clone"), disks.places());
+    clone.put(Action::Operate, true);
+    clone.publisher.publish().await.unwrap();
+    let mut parts = files(&disks.at("ledger"));
+    parts.retain(|part| !before.contains(part));
+    let of_clone = parts.pop().unwrap();
+    let whole = fs::read(&of_clone).unwrap();
+    fs::write(&of_clone, "damaged").unwrap();
+    // The other copy goes on for longer, and all of its parts are whole.
+    use_marks("older-marks");
+    let mut shop = Shop::reopen(&disks.at("data"), disks.places());
+    for revoked in [false, true] {
+        shop.put(Action::Promote, revoked);
+        shop.publisher.publish().await.unwrap();
+    }
+    drop((shop, clone));
+    use_marks("older-marks");
+    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
+    let to = disks.at("new");
+    assert_isolated(&restore(&disks.places(), &to, accepted).await, &to, "a damaged part");
+    fs::write(&of_clone, whole).unwrap();
+    assert_isolated(&restore(&disks.places(), &to, accepted).await, &to, "in two ways");
+    fs::remove_file(&of_clone).unwrap();
+    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 2);
+}
