@@ -1,0 +1,57 @@
+seed = 20261228
+histories = 200
+runs = 5
+events = 100000
+facts = 20000
+scopes = 100
+# Each is exported and imported on its own, one after another. The times are of all together.
+tenants = 4
+# Erased before each export.
+erased = 1000
+# In each run, at least this many of the events left are looked for in every way there is.
+looked_for = 150
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "histories"
+min = 200
+
+[[gate]]
+metric = "history_mismatches"
+max = 0
+
+[[gate]]
+metric = "history_erased_returned"
+max = 0
+
+[[gate]]
+metric = "history_corrections"
+min = 200
+
+[[gate]]
+metric = "history_policies"
+min = 200
+
+[[gate]]
+metric = "history_erasures"
+min = 200
+
+[[gate]]
+metric = "transfer_runs"
+min = 5
+
+[[gate]]
+metric = "transfer_max_s"
+max = 900
+
+[[gate]]
+metric = "export_ratio_max"
+max = 3
+
+[[gate]]
+metric = "record_mismatches"
+max = 0
+
+[[gate]]
+metric = "erased_returned"
+max = 0

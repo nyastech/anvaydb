@@ -399,6 +399,45 @@ class GateTest(unittest.TestCase):
         ))
         self.assertIn("exactly once", check(runs[:1] * 2)[0])
 
+    def test_transfer_reports_must_support_their_metrics(self):
+        workload = {
+            "runs": 2, "events": 10, "facts": 2, "scopes": 3, "tenants": 4, "erased": 1, "looked_for": 4, "histories": 2,
+        }
+        run = {
+            "events": 10, "facts": 2, "scopes": 3, "tenants": 4, "erased": 1, "looked_for": 4, "different": 0, "wrong": 0,
+            "returned": 0, "export_s": 1.0, "import_s": 2.0, "index_s": 0.5, "source_bytes": 100, "export_bytes": 250,
+            "source": [9, 0, 9, 12], "imported": [9, 0, 9, 12],
+        }
+        runs = [run | {"run": number} for number in range(2)]
+        histories = [[1, 2, 3, 0, 0], [4, 5, 6, 0, 0]]
+        metrics = {
+            "histories": 2, "history_corrections": 5, "history_policies": 7, "history_erasures": 9, "history_mismatches": 0,
+            "history_erased_returned": 0, "transfer_runs": 2, "transfer_max_s": 3.5, "export_ratio_max": 2.5,
+            "record_mismatches": 0, "erased_returned": 0,
+        }
+        check = lambda runs, metrics=metrics, rows=histories: verify.check_transfers(workload, runs, rows, metrics)
+        self.assertEqual(check(runs), [])
+        for name in metrics:
+            self.assertTrue(check(runs, metrics | {name: metrics[name] + 1}))
+        self.rejects(check, runs, (
+            ({"events": 9}, "the workload"),
+            ({"tenants": 1}, "the workload"),
+            ({"erased": 0}, "the workload"),
+            ({"source": [10, 0, 9, 12]}, "the workload"),
+            ({"looked_for": 3}, "what was imported"),
+            ({"export_bytes": 0}, "what was imported"),
+            ({"import_s": float("nan")}, "unusable time"),
+            ({"imported": [9, 0]}, "unusable records"),
+            ({"imported": [8, 0, 9, 12]}, "record_mismatches"),
+            ({"different": 1}, "record_mismatches"),
+            ({"wrong": 1}, "record_mismatches"),
+            ({"returned": 1}, "erased_returned"),
+        ))
+        self.assertIn("exactly once", check(runs[:1] * 2)[0])
+        self.assertIn("every history", check(runs, rows=histories[:1])[0])
+        self.assertIn("unusable", check(runs, rows=[[1, 2, 3, 0], histories[1]])[0])
+        self.assertIn("history_mismatches", check(runs, rows=[[1, 2, 3, 1, 0], histories[1]])[0])
+
     def test_erasure_reports_must_support_their_metrics(self):
         workload = {
             "runs": 2, "events": 10, "facts": 2, "scopes": 3, "clients": 4, "sizes": [1, 2, 5],

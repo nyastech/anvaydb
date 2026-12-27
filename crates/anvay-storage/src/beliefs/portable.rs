@@ -1,0 +1,110 @@
+//! Votes, beliefs and policies in an export.
+
+use anvay_core::{Review, ScopePath, Topic};
+use rocksdb::WriteBatch;
+use uuid::Uuid;
+
+use super::promote::{Support, policies_of, support_key};
+use super::{Cast, Head, Placed, Space, head_key, placed_key};
+use crate::keys::{BELIEFS, Kind};
+use crate::portable::{BeliefRecord, Outlet, PolicyRecord, Record, VoteRecord};
+use crate::records::Event;
+use crate::{Store, StoreError};
+
+impl Outlet<'_> {
+    /// How the review in an event counts, or nothing if it has none that does.
+    pub(crate) fn vote_of(&self, event: &Event) -> Result<Option<VoteRecord>, StoreError> {
+        let Self { store, view, tenant, .. } = *self;
+        let placed: Option<Placed> =
+            store.get_at(view, BELIEFS, &placed_key(tenant, event.event_id))?;
+        let is_review = matches!(Review::read(&event.request, &event.actor), Ok(Some(_)));
+        let missing = StoreError::Inconsistent("a vote is missing");
+        let Some(Placed { belief_id, .. }) = placed else {
+            return if is_review { Err(missing) } else { Ok(None) };
+        };
+        let space = Space { tenant, scope: &event.request.scope };
+        let cast = store.get_at(view, BELIEFS, &space.vote(belief_id, event.event_id))?;
+        let Cast { reviewer, replaced, .. } = cast.ok_or(missing)?;
+        Ok(Some(VoteRecord { reviewer, replaced }))
+    }
+
+    pub(crate) fn beliefs(&mut self) -> Result<(), StoreError> {
+        self.read(BELIEFS, Kind::Belief, |out, key, head: Head| {
+            let belief_id = Uuid::from_slice(key).map_err(|_| StoreError::Corrupt)?;
+            let Head { scope, topic: Topic { subject, campaign }, sequence } = head;
+            let record = BeliefRecord { belief_id, scope, subject, campaign, sequence };
+            out.put(Record::Belief(record))
+        })?;
+        self.read(BELIEFS, Kind::Promotion, |out, key, support: Support| {
+            let event_id = Uuid::from_slice(key).map_err(|_| StoreError::Corrupt)?;
+            let Support { belief_id, reviews, promoted } = support;
+            out.put(Record::Policy(PolicyRecord { event_id, belief_id, reviews, promoted }))
+        })
+    }
+}
+
+impl Store {
+    /// Whether every review of the tenant that an earlier version stored has a vote.
+    pub(crate) fn are_reviews_listed(&self, tenant: Uuid) -> Result<bool, StoreError> {
+        Ok(self.are_all_listed()? && !self.has_any(BELIEFS, Kind::UnlistedVotes, tenant)?)
+    }
+
+    /// Adds the vote of an imported event, and no belief, which has its own record.
+    pub(crate) fn import_vote(
+        &self, batch: &mut WriteBatch, tenant: Uuid, event: &Event, vote: Option<&VoteRecord>,
+    ) -> Result<(), StoreError> {
+        let review = Review::read(&event.request, &event.actor).unwrap_or_default();
+        match (review, vote) {
+            (Some(review), Some(VoteRecord { reviewer, replaced })) => {
+                let review = Review { reviewer: reviewer.clone(), ..review };
+                self.add_vote(batch, tenant, event, &review, *replaced, None)
+            }
+            (None, None) => Ok(()),
+            _ => Err(StoreError::Inconsistent("a vote and the review of its event differ")),
+        }
+    }
+
+    pub(crate) fn import_belief(
+        &self, batch: &mut WriteBatch, tenant: Uuid, record: &BeliefRecord,
+    ) -> Result<(), StoreError> {
+        let BeliefRecord { belief_id, scope, subject, campaign, sequence } = record.clone();
+        let topic = Topic { subject, campaign };
+        // A topic that no review can have would never get a vote.
+        let is_plain = Topic::new(&topic.subject, &topic.campaign)? == topic;
+        if !is_plain || topic.id(&scope) != belief_id {
+            return Err(StoreError::Inconsistent("a belief has the ID of another"));
+        }
+        let head = Head { scope, topic, sequence };
+        self.put(batch, BELIEFS, &head_key(tenant, belief_id), &head)
+    }
+
+    pub(crate) fn import_policy(
+        &self, batch: &mut WriteBatch, tenant: Uuid, record: PolicyRecord,
+    ) -> Result<(), StoreError> {
+        let PolicyRecord { event_id, belief_id, reviews, promoted } = record;
+        if promoted.event_id != event_id || self.location(tenant, event_id)?.is_none() {
+            return Err(StoreError::Inconsistent("a policy names no event"));
+        }
+        for review in &reviews {
+            // As after the purge of an erased one.
+            if self.is_erased(tenant, *review)? {
+                continue;
+            }
+            if self.location(tenant, *review)?.is_none() {
+                return Err(StoreError::Inconsistent("a policy names no review"));
+            }
+            let link = policies_of(tenant, *review).fixed(event_id.as_bytes());
+            self.put(batch, BELIEFS, &link.into_bytes(), &true)?;
+        }
+        let support = Support { belief_id, reviews, promoted };
+        self.put(batch, BELIEFS, &support_key(tenant, event_id), &support)
+    }
+
+    /// Notes the newest change of a belief of this scope.
+    pub(crate) fn mark_beliefs(
+        &self, batch: &mut WriteBatch, tenant: Uuid, scope: &ScopePath, sequence: u64,
+    ) -> Result<(), StoreError> {
+        let key = Space { tenant, scope }.under(Kind::NewestBeliefInScope).into_bytes();
+        self.put(batch, BELIEFS, &key, &sequence)
+    }
+}

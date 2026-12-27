@@ -77,6 +77,16 @@ pub enum Content {
 pub struct Fingerprint([u8; 32]);
 
 impl Fingerprint {
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
     /// Equal for equal requests, whatever order JSON object keys arrived in.
     ///
     /// # Errors

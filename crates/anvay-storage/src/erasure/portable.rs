@@ -1,0 +1,79 @@
+//! Erasures in an export. They say what must not be stored again, and nothing of what it was.
+
+use anvay_core::ScopePath;
+use rocksdb::WriteBatch;
+use uuid::Uuid;
+
+use super::{ErasedEvent, Erasure, ErasureState, erased_key, erasure_key};
+use crate::keys::{ERASURES, Kind};
+use crate::portable::{ErasedRecord, ErasureRecord, Outlet, Record};
+use crate::{Store, StoreError};
+
+impl Outlet<'_> {
+    pub(crate) fn erasures(&mut self) -> Result<(), StoreError> {
+        self.read(ERASURES, Kind::Erasure, |out, key, erasure: Erasure| {
+            let completed_at = match erasure.state {
+                ErasureState::Hidden { .. } => {
+                    return Err(StoreError::Inconsistent("an erasure began during the export"));
+                }
+                // Its contents are only in files that this store still has to rewrite. The
+                // export has none of them.
+                ErasureState::Purged { .. } => erasure.requested_at,
+                ErasureState::Complete { at } => at,
+            };
+            let Erasure { scope, actor, requested_at, first_change, last_change, .. } = erasure;
+            out.put(Record::Erasure(ErasureRecord {
+                id: Uuid::from_slice(key).map_err(|_| StoreError::Corrupt)?,
+                scope,
+                actor,
+                requested_at,
+                completed_at,
+                first_change,
+                last_change,
+            }))
+        })?;
+        self.read(ERASURES, Kind::ErasedEvent, |out, key, erased: ErasedEvent| {
+            let event_id = Uuid::from_slice(key).map_err(|_| StoreError::Corrupt)?;
+            let ErasedEvent { erasure, scope, sequence } = erased;
+            out.put(Record::Erased(ErasedRecord { event_id, erasure, scope, sequence }))
+        })
+    }
+}
+
+impl Store {
+    pub(crate) fn import_erasure(
+        &self, batch: &mut WriteBatch, tenant: Uuid, record: &ErasureRecord,
+    ) -> Result<(), StoreError> {
+        let ErasureRecord { id, scope, actor, .. } = record;
+        // Its number in the ledger stays 0, since the ledger of this store starts after it.
+        let erasure = Erasure {
+            requested_at: record.requested_at,
+            state: ErasureState::Complete { at: record.completed_at },
+            last_change: record.last_change,
+            ..Erasure::new(scope.clone(), actor.clone(), &[], record.first_change)
+        };
+        self.put(batch, ERASURES, &erasure_key(tenant, *id), &erasure)
+    }
+
+    pub(crate) fn import_erased(
+        &self, batch: &mut WriteBatch, tenant: Uuid, record: &ErasedRecord,
+    ) -> Result<(), StoreError> {
+        let ErasedRecord { event_id, erasure, scope, sequence } = record;
+        let known: Option<Erasure> = self.get(ERASURES, &erasure_key(tenant, *erasure))?;
+        if known.is_none_or(|known| known.scope != *scope) {
+            return Err(StoreError::Inconsistent("an erased event names no erasure of its scope"));
+        }
+        let entry = ErasedEvent { erasure: *erasure, scope: scope.clone(), sequence: *sequence };
+        self.put(batch, ERASURES, &erased_key(tenant, *event_id), &entry)
+    }
+
+    /// Whether something may rest on this event of the scope: it is there, or erased.
+    pub(crate) fn was_event_of(
+        &self, tenant: Uuid, scope: &ScopePath, event_id: Uuid,
+    ) -> Result<bool, StoreError> {
+        if let Some(location) = self.location(tenant, event_id)? {
+            return Ok(location.scope == *scope);
+        }
+        Ok(self.erased_event(tenant, event_id)?.is_some_and(|erased| erased.scope == *scope))
+    }
+}

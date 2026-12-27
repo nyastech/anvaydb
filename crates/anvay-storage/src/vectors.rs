@@ -227,6 +227,14 @@ impl Store {
         self.commit(batch)
     }
 
+    /// The model of every set, or none if the store never used vectors.
+    ///
+    /// # Errors
+    /// Fails if they cannot be read.
+    pub fn vector_models(&self) -> Result<Vec<VectorSpace>, StoreError> {
+        Ok(self.any_vector_sets()?.into_iter().map(|set| set.space).collect())
+    }
+
     /// Every set, or none if the store never used vectors.
     pub(crate) fn any_vector_sets(&self) -> Result<Vec<VectorSet>, StoreError> {
         if self.db.cf_handle(VECTORS).is_some() { self.vector_sets() } else { Ok(Vec::new()) }

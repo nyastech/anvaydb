@@ -53,7 +53,7 @@ impl Store {
         Ok(self.are_all_listed()? && next.is_none_or(|(key, _)| !key.starts_with(&unlisted)))
     }
 
-    fn are_all_listed(&self) -> Result<bool, StoreError> {
+    pub(super) fn are_all_listed(&self) -> Result<bool, StoreError> {
         Ok(self.get::<bool>(META, VOTES_LISTED)?.is_some())
     }
 

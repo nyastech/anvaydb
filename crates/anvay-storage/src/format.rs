@@ -192,6 +192,9 @@ pub fn sync(directory: &Path) -> Result<(), StoreError> {
 /// Syncs every folder above `path`. Without that, a power loss could remove a
 /// new folder along with everything synced inside it. Which ones an interrupted
 /// start created is unknown, so none can be skipped.
+///
+/// # Errors
+/// Fails if one cannot be synced.
 pub fn sync_ancestors(path: &Path) -> Result<(), StoreError> {
     for folder in path.ancestors().skip(1) {
         match sync(folder) {

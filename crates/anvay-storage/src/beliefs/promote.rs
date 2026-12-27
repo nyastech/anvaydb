@@ -48,18 +48,18 @@ pub struct Promoted {
 
 /// What a policy rests on. Nobody can read this through the target scope.
 #[derive(Serialize, Deserialize)]
-struct Support {
-    belief_id: Uuid,
+pub(super) struct Support {
+    pub(super) belief_id: Uuid,
     /// The reviews that counted for it when it was approved.
-    reviews: Vec<Uuid>,
-    promoted: Promoted,
+    pub(super) reviews: Vec<Uuid>,
+    pub(super) promoted: Promoted,
 }
 
-fn support_key(tenant: Uuid, event_id: Uuid) -> Vec<u8> {
+pub(super) fn support_key(tenant: Uuid, event_id: Uuid) -> Vec<u8> {
     Key::tenant(Kind::Promotion, tenant).fixed(event_id.as_bytes()).into_bytes()
 }
 
-fn policies_of(tenant: Uuid, review: Uuid) -> Key {
+pub(super) fn policies_of(tenant: Uuid, review: Uuid) -> Key {
     Key::tenant(Kind::PromotedBy, tenant).fixed(review.as_bytes())
 }
 

@@ -144,8 +144,13 @@ impl Server {
 
     /// Waits as long as V11 lets a restore take. The gate says whether that was too long.
     pub async fn wait_searchable(&self) -> Result<()> {
+        self.wait_searchable_in(0).await
+    }
+
+    /// Of a server that need not have the tenant of the first workspace.
+    pub async fn wait_searchable_in(&self, workspace: usize) -> Result<()> {
         let started = Instant::now();
-        while self.recall(0, "a").await?.is_none() {
+        while self.recall(workspace, "a").await?.is_none() {
             if started.elapsed() > 16 * HANG_TIMEOUT {
                 return Err("the server never became searchable".into());
             }

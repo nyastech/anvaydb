@@ -131,7 +131,9 @@ impl Store {
 
     /// Records that the newest changes of a tenant are kept, and will be. All builds
     /// that can open the store since facts exist keep them.
-    fn mark_tenant(&self, batch: &mut WriteBatch, tenant: Uuid) -> Result<(), StoreError> {
+    pub(crate) fn mark_tenant(
+        &self, batch: &mut WriteBatch, tenant: Uuid,
+    ) -> Result<(), StoreError> {
         self.put(batch, META, &marked_key(tenant), &true)
     }
 

@@ -1,0 +1,179 @@
+//! Everything that belongs to one tenant, as records that do not depend on how this store
+//! keeps them. See `docs/decisions/0015-export-and-import.md`.
+
+mod import;
+mod record;
+
+use anvay_core::{Grant, ScopePath};
+use rocksdb::{Direction, IteratorMode, Snapshot};
+use serde::de::DeserializeOwned;
+use uuid::Uuid;
+
+pub use self::import::Importer;
+pub use self::record::{
+    BeliefRecord, ChangeRecord, ClaimRecord, ErasedRecord, ErasureRecord, EventKeyRecord,
+    EventRecord, FactKeyRecord, ForgottenRecord, PolicyRecord, Record, Section, VersionPlace,
+    VersionRecord, VoteRecord,
+};
+use crate::capture::{event_key, location_key};
+use crate::keys::{ACCESS, CHANGES, EVENTS, Key, Kind, first_text};
+use crate::records::{Change, Event, EventLocation, Receipt, decode};
+use crate::{ErasureState, Store, StoreError};
+
+type Each<'a> = &'a mut dyn FnMut(Record) -> Result<(), StoreError>;
+
+/// The records of one tenant at one moment, on their way out.
+pub struct Outlet<'a> {
+    pub store: &'a Store,
+    pub view: &'a Snapshot<'a>,
+    pub tenant: Uuid,
+    each: Each<'a>,
+}
+
+impl Outlet<'_> {
+    pub fn put(&mut self, record: Record) -> Result<(), StoreError> {
+        (self.each)(record)
+    }
+
+    /// Passes each record of a kind, with its key after the tenant. One that cannot be read
+    /// ends the export, which would not be whole without it.
+    pub fn read<T: DeserializeOwned>(
+        &mut self, family: &str, kind: Kind,
+        mut each: impl FnMut(&mut Self, &[u8], T) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let (store, view) = (self.store, self.view);
+        let prefix = Key::tenant(kind, self.tenant).into_bytes();
+        let start = IteratorMode::From(&prefix, Direction::Forward);
+        for entry in view.iterator_cf(store.family(family)?, start) {
+            let (key, value) = entry?;
+            let Some(rest) = key.strip_prefix(prefix.as_slice()) else { break };
+            let record = decode(&value).inspect_err(|_| {
+                tracing::error!(kind = kind as u8, "a record is damaged, so nothing is exported");
+            })?;
+            each(self, rest, record)?;
+        }
+        Ok(())
+    }
+
+    fn change(&mut self, sequence: u64, change: Change) -> Result<(), StoreError> {
+        if let Change::Insert { event_id } = change {
+            self.require_event(event_id)?;
+        }
+        self.put(Record::Change(ChangeRecord { sequence, change }))
+    }
+
+    /// Fails if an event is neither there nor erased. Nothing else would tell that it is lost.
+    fn require_event(&self, event_id: Uuid) -> Result<(), StoreError> {
+        let Self { store, view, tenant, .. } = *self;
+        let location = store.get_at(view, EVENTS, &location_key(tenant, event_id))?;
+        let is_there = if let Some(EventLocation { scope, sequence }) = location {
+            let key = event_key(tenant, &scope, sequence);
+            view.get_pinned_cf(store.family(EVENTS)?, key)?.is_some()
+        } else {
+            store.is_erased_at(view, tenant, event_id)?
+        };
+        if is_there { Ok(()) } else { Err(StoreError::Inconsistent("an event is missing")) }
+    }
+
+    fn events(&mut self) -> Result<(), StoreError> {
+        self.read(EVENTS, Kind::Event, |out, _, event: Event| {
+            let vote = out.vote_of(&event)?;
+            let Event { event_id, sequence, recorded_at, actor, request } = event;
+            let record = EventRecord { event_id, sequence, recorded_at, actor, request, vote };
+            out.put(Record::Event(Box::new(record)))
+        })?;
+        self.read(EVENTS, Kind::Receipt, |out, key, receipt: Receipt| {
+            let (scope, rest) = first_scope(key)?;
+            let key = last_text(rest)?;
+            let Receipt { event_id, actor, fingerprint: request } = receipt;
+            out.put(Record::EventKey(EventKeyRecord { scope, key, event_id, actor, request }))
+        })
+    }
+
+    fn all(&mut self) -> Result<(), StoreError> {
+        self.read(ACCESS, Kind::Grant, |out, _, grant: Grant| out.put(Record::Grant(grant)))?;
+        let newest = self.store.newest_change(self.tenant)?;
+        let mut last: u64 = 0;
+        self.read(CHANGES, Kind::Change, |out, key, change| {
+            last += 1;
+            if key.first_chunk() != Some(&last.to_be_bytes()) {
+                return Err(StoreError::Inconsistent("a change is missing from the log"));
+            }
+            out.change(last, change)
+        })?;
+        if last != newest {
+            return Err(StoreError::Inconsistent("the newest changes are missing from the log"));
+        }
+        self.erasures()?;
+        self.events()?;
+        self.facts()?;
+        self.beliefs()
+    }
+}
+
+/// The scope that a key starts with after its tenant, and what follows.
+pub fn first_scope(key: &[u8]) -> Result<(ScopePath, &[u8]), StoreError> {
+    let (scope, rest) = first_text(key).ok_or(StoreError::Corrupt)?;
+    let scope = std::str::from_utf8(scope).map_err(|_| StoreError::Corrupt)?;
+    Ok((ScopePath::parse(scope).map_err(|_| StoreError::Corrupt)?, rest))
+}
+
+/// The text that is all that is left of a key.
+pub fn last_text(key: &[u8]) -> Result<String, StoreError> {
+    let (text, rest) = first_text(key).ok_or(StoreError::Corrupt)?;
+    let text = std::str::from_utf8(text).ok().filter(|_| rest.is_empty());
+    text.map(str::to_owned).ok_or(StoreError::Corrupt)
+}
+
+impl Store {
+    /// Passes all that a tenant has to `each`, in the order of [`Section::ALL`], except
+    /// credentials, which are never exported, and what can be made again: background work,
+    /// indexes and vectors. First it deletes what erasures have only hidden so far.
+    ///
+    /// # Errors
+    /// Fails if `each` does, or anything is missing or cannot be read. Then what was passed
+    /// is not everything.
+    pub fn export(
+        &self, tenant: Uuid, mut each: impl FnMut(Record) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        if !self.tenants()?.contains(&tenant) {
+            return Err(StoreError::Inconsistent("there is no such tenant"));
+        }
+        self.purge_hidden(tenant)?;
+        self.require_all_listed(tenant)?;
+        let view = self.snapshot();
+        Outlet { store: self, view: &view, tenant, each: &mut each }.all()
+    }
+
+    fn purge_hidden(&self, tenant: Uuid) -> Result<(), StoreError> {
+        // Whose it is cannot be told.
+        if !self.damaged_erasures()?.is_empty() {
+            return Err(StoreError::Inconsistent("an erasure cannot be read"));
+        }
+        for unfinished in self.unfinished_erasures()? {
+            let is_hidden = matches!(unfinished.erasure.state, ErasureState::Hidden { .. });
+            if unfinished.tenant == tenant && is_hidden {
+                while self.purge_step(tenant, unfinished.id)? {}
+            }
+        }
+        Ok(())
+    }
+
+    /// What damage kept from being listed after an upgrade cannot be exported.
+    fn require_all_listed(&self, tenant: Uuid) -> Result<(), StoreError> {
+        if self.are_facts_listed(tenant)? && self.are_reviews_listed(tenant)? {
+            return Ok(());
+        }
+        Err(StoreError::Inconsistent("not all facts and reviews of an earlier version are listed"))
+    }
+
+    /// Whether there is any key of this kind for the tenant.
+    pub(crate) fn has_any(
+        &self, family: &str, kind: Kind, tenant: Uuid,
+    ) -> Result<bool, StoreError> {
+        let prefix = Key::tenant(kind, tenant).into_bytes();
+        let start = IteratorMode::From(&prefix, Direction::Forward);
+        let first = self.db.iterator_cf(self.family(family)?, start).next().transpose()?;
+        Ok(first.is_some_and(|(key, _)| key.starts_with(&prefix)))
+    }
+}

@@ -98,3 +98,9 @@ id = "V11"
 parent = "V11"
 phase = 7
 title = "Faults during backups, restores and upgrades"
+
+[[step]]
+id = "V12a"
+parent = "V12"
+phase = 7
+title = "Export and import"

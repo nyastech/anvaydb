@@ -99,7 +99,7 @@ stamp() {
 }
 
 run_tests() {
-    local digest status=0 results=(target/nextest/default/tests.xml target/tmp/v02{a,b}-metrics.json target/tmp/v{07,08a,08b,10a,10b}-metrics.json)
+    local digest status=0 results=(target/nextest/default/tests.xml target/tmp/v02{a,b}-metrics.json target/tmp/v{07,08a,08b,10a,10b,12a}-metrics.json)
     unstamp "${results[@]}"
     digest="$(provenance)"
     cargo nextest run --workspace --locked --no-fail-fast || status=$?
@@ -137,11 +137,11 @@ measure() {
 # A short development run by default. Pass --full for the acceptance workload,
 # which counts only on an isolated runner. Name a benchmark to run only that one.
 bench() {
-    local which=(capture jobs index visibility recall vectors hybrid facts erase beliefs restore) full=() name
-    case "${1:-}" in capture | jobs | index | visibility | recall | vectors | hybrid | facts | erase | beliefs | restore) which=("$1") && shift ;; esac
+    local which=(capture jobs index visibility recall vectors hybrid facts erase beliefs restore transfer) full=() name
+    case "${1:-}" in capture | jobs | index | visibility | recall | vectors | hybrid | facts | erase | beliefs | restore | transfer) which=("$1") && shift ;; esac
     if [ "${1:-}" = --full ]; then full=(--full) && shift; fi
     if [ "$#" -gt 0 ]; then
-        echo "[ERROR] usage: [BASELINE=<commit>] ./bolt bench [capture|jobs|index|visibility|recall|vectors|hybrid|facts|erase|beliefs|restore] [--full]" >&2
+        echo "[ERROR] usage: [BASELINE=<commit>] ./bolt bench [capture|jobs|index|visibility|recall|vectors|hybrid|facts|erase|beliefs|restore|transfer] [--full]" >&2
         return 2
     fi
     for name in "${which[@]}"; do "bench_${name}" ${full[@]+"${full[@]}"}; done
@@ -163,6 +163,7 @@ bench_vectors() { bench_search vectors target/v06a-metrics.json "$@"; }
 bench_facts() { bench_search facts target/v07-facts-metrics.json "$@"; }
 bench_erase() { bench_search erase target/v10a-erase-metrics.json "$@"; }
 bench_restore() { bench_search restore target/v11-metrics.json "$@"; }
+bench_transfer() { bench_search transfer target/v12a-transfer-metrics.json "$@"; }
 bench_beliefs() { bench_search beliefs target/v08a-beliefs-metrics.json "$@"; }
 bench_hybrid() { bench_search hybrid target/v09b-metrics.json "$@"; }
 

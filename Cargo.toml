@@ -15,6 +15,7 @@ anvay-api = { path = "crates/anvay-api" }
 anvay-backup = { path = "crates/anvay-backup" }
 anvay-core = { path = "crates/anvay-core" }
 anvay-embedding = { path = "crates/anvay-embedding" }
+anvay-export = { path = "crates/anvay-export" }
 anvay-index = { path = "crates/anvay-index" }
 anvay-recall = { path = "crates/anvay-recall" }
 anvay-storage = { path = "crates/anvay-storage" }

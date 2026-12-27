@@ -2,6 +2,7 @@
 //! `docs/decisions/0011-learning-from-reviews.md`.
 
 mod listing;
+mod portable;
 mod promote;
 mod purge;
 mod read;

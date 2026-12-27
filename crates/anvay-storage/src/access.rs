@@ -42,7 +42,9 @@ fn credential_key(token: &TokenHash) -> Vec<u8> {
     Key::global(Kind::Credential).fixed(token).into_bytes()
 }
 
-fn grant_key(tenant: Uuid, principal: &Principal, scope: &ScopePath, action: Action) -> Vec<u8> {
+pub fn grant_key(
+    tenant: Uuid, principal: &Principal, scope: &ScopePath, action: Action,
+) -> Vec<u8> {
     let action = match action {
         Action::Capture => 1,
         Action::Lookup => 2,

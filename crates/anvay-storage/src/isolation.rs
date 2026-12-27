@@ -146,6 +146,21 @@ impl Isolation {
         Ok(true)
     }
 
+    /// Lets this process make a new store in the folder, without one of an earlier try. Until
+    /// [`Self::end`], a further try starts anew too.
+    ///
+    /// # Errors
+    /// Fails if what is there cannot be removed.
+    pub fn begin_empty(&mut self) -> Result<(), StoreError> {
+        if self.needs_files()? {
+            fs::remove_dir(self.path.join("db"))?;
+            sync(&self.path)?;
+            self.lock = None;
+            return Ok(());
+        }
+        Err(StoreError::Inconsistent("a restore to this folder has not ended"))
+    }
+
     /// Notes that all files are there and synced, and lets a store be opened with them.
     ///
     /// # Errors

@@ -140,3 +140,9 @@ impl Key {
         self.0
     }
 }
+
+/// The first text of what is left of a key, as [`Key::text`] writes it, and what follows.
+pub fn first_text(key: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (length, rest) = key.split_first_chunk()?;
+    rest.split_at_checked(usize::try_from(u32::from_be_bytes(*length)).ok()?)
+}

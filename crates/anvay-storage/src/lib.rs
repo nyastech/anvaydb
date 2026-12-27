@@ -16,6 +16,7 @@ mod isolation;
 mod jobs;
 mod keys;
 mod operate;
+mod portable;
 mod queue;
 mod recall;
 mod records;
@@ -36,10 +37,15 @@ pub use error::StoreError;
 pub use facts::{
     Answer, Change as FactChange, ClaimState, ClaimText, FactRequest, Question, Recalled, Recorded,
 };
-pub use format::create_private;
+pub use format::{create_private, sync_ancestors};
 pub use isolation::Isolation;
 pub use jobs::{Exchange, Finished, Lease, Outcome};
 pub use operate::FailedPage;
+pub use portable::{
+    BeliefRecord, ChangeRecord, ClaimRecord, ErasedRecord, ErasureRecord, EventKeyRecord,
+    EventRecord, FactKeyRecord, ForgottenRecord, Importer, PolicyRecord, Record, Section,
+    VersionPlace, VersionRecord, VoteRecord,
+};
 pub use queue::QueueStats;
 pub use records::{Change, Event, EventText, Job, JobState};
 pub use share::ExchangeRequest;

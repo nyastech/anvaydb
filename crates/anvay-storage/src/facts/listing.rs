@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use super::purge::{dependent_keys, dependents, unknown_sources};
 use super::{Head, Place, Receipt, Recorded, Space, place_key};
-use crate::keys::{DEPENDENTS_LISTED, KNOWLEDGE, Key, Kind, META};
+use crate::keys::{DEPENDENTS_LISTED, KNOWLEDGE, Key, Kind, META, first_text};
 use crate::records::decode;
 use crate::{Store, StoreError};
 
@@ -18,14 +18,8 @@ const LISTED_PER_WRITE: usize = 10_000;
 /// The tenant, the scope, and what follows them.
 fn parts(key: &[u8]) -> Option<(Uuid, &[u8], &[u8])> {
     let (tenant, rest) = key.get(1..)?.split_first_chunk()?;
-    let (scope, rest) = text(rest)?;
+    let (scope, rest) = first_text(rest)?;
     Some((Uuid::from_bytes(*tenant), scope, rest))
-}
-
-/// A text as [`Key::text`] writes it, and what follows.
-fn text(key: &[u8]) -> Option<(&[u8], &[u8])> {
-    let (length, rest) = key.split_first_chunk()?;
-    rest.split_at_checked(usize::try_from(u32::from_be_bytes(*length)).ok()?)
 }
 
 impl Store {
@@ -106,7 +100,7 @@ impl Store {
             }
             let (tenant, scope, rest) = parts(&key).ok_or(StoreError::Corrupt)?;
             let string = |text| std::str::from_utf8(text).map_err(|_| StoreError::Corrupt);
-            let named = string(text(rest).ok_or(StoreError::Corrupt)?.0)?;
+            let named = string(first_text(rest).ok_or(StoreError::Corrupt)?.0)?;
             let scope = ScopePath::parse(string(scope)?).map_err(|_| StoreError::Corrupt)?;
             let Ok(receipt) = decode::<Receipt>(&value) else {
                 // A retry with its key fails, so it gives nothing away.
