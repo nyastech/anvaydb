@@ -437,3 +437,24 @@ async fn v10b_09_a_part_lost_while_no_mark_can_be_made_is_stored_again() {
     let restored = restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
     assert_eq!(restored.changes, 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_09_a_part_lost_after_a_lost_answer_is_stored_again() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    shop.put(Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
+    let before = files(&disks.at("ledger"));
+    shop.put(Action::Promote, true);
+    // The mark is made, but this publisher is not told.
+    Publisher::new(Arc::clone(&shop.store), disks.places()).publish().await.unwrap();
+    let mut parts = files(&disks.at("ledger"));
+    parts.retain(|part| !before.contains(part));
+    fs::remove_file(&parts[0]).unwrap();
+    shop.put(Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
+    drop(shop);
+    let restored = restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
+    assert_eq!(restored.changes, 3);
+}

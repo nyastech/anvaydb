@@ -22,7 +22,7 @@ pub struct Publisher {
     places: Arc<Places>,
     /// The newest mark, once it is known to be of this store.
     mark: Option<Mark>,
-    /// The part stored last. If it is gone, the ledger is not the one that it was.
+    /// The part that led to the last mark. If it is gone, the ledger is not the one that it was.
     part: Option<Part>,
     /// When the ledger was last found to have all up to the mark.
     compared: Option<Instant>,
@@ -129,17 +129,20 @@ impl Publisher {
             let next = mark.next(mark.writer, head);
             let there = next.create(&self.places.mark).await?;
             self.adopt(there.unwrap_or(next)).await?;
-            // Not before. Else the next try would not look for the one that led to the last mark.
             self.part = Some(part);
         }
         Ok(())
     }
 
-    /// Looks whether the part stored last is still there, and at the whole ledger if not.
+    /// Looks whether the part that leads to the mark is still there, and at the whole ledger if
+    /// not, or if it is not known. The mark can be one whose answer was lost, or that could not
+    /// be made for a newer part.
     async fn expect_part(&mut self, mark: &Mark) -> Result<(), BackupError> {
-        if let Some(part) = &self.part
-            && !part.is_in(&self.places.ledger).await?
-        {
+        let is_there = match self.part.as_ref().filter(|part| part.ends_at(mark.head)) {
+            Some(part) => part.is_in(&self.places.ledger).await?,
+            None => false,
+        };
+        if !is_there {
             // First, so that a failure is not taken for a ledger that has all.
             self.compared = None;
             self.repair(mark).await?;
