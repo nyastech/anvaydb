@@ -15,7 +15,7 @@ use anvay_storage::StoreError;
 use store::NOW;
 use store::erasures::{left_in_files, purge, rewrite};
 use store::facts::scope;
-use support::bucket::{Bucket, keys};
+use support::bucket::{self, Bucket};
 use support::{Disks, OTHER, Shop, assert_isolated, copy_folder, files, restore_newest};
 use uuid::Uuid;
 
@@ -266,13 +266,7 @@ async fn v10b_18_old_checkpoints_and_unfinished_ones_are_deleted() {
 async fn v10b_20_buckets_work_like_folders_with_their_own_keys() {
     let (disks, bucket) = (Disks::new(), Bucket::default());
     let at = bucket.start().await;
-    let places = || {
-        let place =
-            |name: &str| Some((format!("s3://{name}/shop"), keys(&format!("{name}-key"), &at)));
-        let (backup, ledger, mark) = (place("checkpoints"), place("ledger"), place("mark"));
-        let places = Places::new(Urls { backup, ledger, mark }, &disks.at("data"));
-        std::sync::Arc::new(places.unwrap().unwrap())
-    };
+    let places = || bucket::places(&at, &disks.at("data"));
     let mut shop = Shop::new(&disks.at("data"), places());
     let (kept, erased) = lose_after_changes(&mut shop).await;
     // An outage changes nothing about what is in effect here.

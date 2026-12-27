@@ -8,9 +8,11 @@ mod support;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
-use anvay_backup::{BackupError, Cover, back_up};
+use anvay_backup::{BackupError, Cover, Wanted, back_up, restore};
 use store::NOW;
+use support::bucket::{Bucket, places};
 use support::{Disks, Shop, files, restore_newest};
 
 /// Deletes a file of the copy once all are there, as another server could.
@@ -195,4 +197,18 @@ async fn v10b_18_the_last_checkpoint_of_a_replaced_server_takes_nothing_back() {
     let newer = third.back_up(1).await.unwrap();
     let left = restore_newest(&disks.places(), &disks.at("fourth")).await.unwrap();
     assert_eq!(left.checkpoint, newer.id);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_18_a_checkpoint_that_is_completed_during_a_look_stays() {
+    let (disks, bucket) = (Disks::new(), Bucket::default());
+    let places = places(&bucket.start().await, &disks.at("data"));
+    let mut shop = Shop::new(&disks.at("data"), Arc::clone(&places));
+    let first = shop.back_up(7).await.unwrap();
+    // As if a server on a copy of the same disk had completed it only now.
+    bucket.leave_out("manifest.json");
+    shop.back_up(7).await.unwrap();
+    let wanted = Wanted { checkpoint: Some(first.id), ..Wanted::default() };
+    let restored = restore(&places, &disks.at("new"), wanted).await.unwrap();
+    assert_eq!(restored.checkpoint, first.id);
 }

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::fmt::Write;
 use std::sync::{Arc, Mutex};
 
-use anvay_backup::Keys;
+use anvay_backup::{Keys, Places, Urls};
 use axum::Router;
 use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
@@ -26,6 +26,8 @@ struct Objects {
     refuse_parts: bool,
     /// Fail the next writes under this name although they work.
     lose: Option<String>,
+    /// Leave keys with this end out of the next list.
+    leave_out: Option<String>,
 }
 
 #[derive(Clone, Default)]
@@ -64,9 +66,21 @@ impl Bucket {
         self.0.lock().unwrap().lose = Some(bucket.to_owned());
     }
 
+    /// The next list has no keys with this end, as if they came right after it.
+    pub fn leave_out(&self, end: &str) {
+        self.0.lock().unwrap().leave_out = Some(end.to_owned());
+    }
+
     pub fn asked(&self) -> Vec<(String, String)> {
         self.0.lock().unwrap().asked.clone()
     }
+}
+
+/// Three buckets there, each with a key of its own.
+pub fn places(at: &str, data_dir: &std::path::Path) -> Arc<Places> {
+    let place = |name: &str| Some((format!("s3://{name}/shop"), keys(&format!("{name}-key"), at)));
+    let (backup, ledger, mark) = (place("checkpoints"), place("ledger"), place("mark"));
+    Arc::new(Places::new(Urls { backup, ledger, mark }, data_dir).unwrap().unwrap())
 }
 
 pub fn keys(id: &str, endpoint: &str) -> Keys {
@@ -107,7 +121,7 @@ async fn answer(
             objects.stored.remove(&place);
             StatusCode::NO_CONTENT.into_response()
         }
-        _ if place.1.is_empty() => list(&objects, &place.0, &query),
+        _ if place.1.is_empty() => list(&mut objects, &place.0, &query),
         _ => objects.stored.get(&place).map_or_else(
             || StatusCode::NOT_FOUND.into_response(),
             |bytes| {
@@ -166,10 +180,15 @@ fn part(
     .into_response()
 }
 
-fn list(objects: &Objects, bucket: &str, query: &HashMap<String, String>) -> Response {
+fn list(objects: &mut Objects, bucket: &str, query: &HashMap<String, String>) -> Response {
     let (prefix, after) = (query.get("prefix"), query.get("start-after"));
+    let keys: Vec<_> = objects.stored.keys().filter(|(within, _)| within == bucket).collect();
+    let is_there = |end: &mut String| keys.iter().any(|(_, key)| key.ends_with(end.as_str()));
+    let left_out = objects.leave_out.take_if(is_there);
     let fits = |key: &String| {
-        prefix.is_none_or(|prefix| key.starts_with(prefix)) && after.is_none_or(|after| key > after)
+        left_out.as_ref().is_none_or(|end| !key.ends_with(end))
+            && prefix.is_none_or(|prefix| key.starts_with(prefix))
+            && after.is_none_or(|after| key > after)
     };
     let mut text = "<ListBucketResult><IsTruncated>false</IsTruncated>".to_owned();
     for ((within, key), bytes) in &objects.stored {

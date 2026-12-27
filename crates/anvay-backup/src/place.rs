@@ -15,15 +15,13 @@ use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::local::LocalFileSystem;
 use object_store::path::Path;
 use object_store::{
-    BackoffConfig, ClientOptions, Error, MultipartUpload, ObjectStore, ObjectStoreExt, PutMode,
-    RetryConfig,
+    BackoffConfig, ClientOptions, Error, ObjectStore, ObjectStoreExt, PutMode, RetryConfig,
 };
 use sha2::{Digest, Sha256};
 use tokio::fs::File;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::runtime::Handle;
+use tokio::io::AsyncWriteExt;
 use tokio::sync::Semaphore;
-use tokio::task::{JoinError, JoinSet, spawn_blocking};
+use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 use url::{Host, Url};
 
@@ -35,19 +33,13 @@ const CONNECT: Duration = Duration::from_secs(5);
 const SILENCE: Duration = Duration::from_secs(60);
 const RETRYING: Duration = Duration::from_secs(180);
 /// How long a folder may take to answer, as on a disk of another machine.
-const OPEN: Duration = Duration::from_secs(10);
+pub const OPEN: Duration = Duration::from_secs(10);
 /// How long one step may take after that, such as a part of a file or completing it. While
 /// one hangs, the staged files of a checkpoint keep every erasure from being complete.
 const STEP: Duration = Duration::from_secs(600);
 /// Calls that may wait for that at once.
 const OPENING: usize = 4;
 const RETRIES: usize = 2;
-const PART: u64 = 8 * 1024 * 1024;
-/// How many parts S3 takes for one file.
-const MOST_PARTS: u64 = 10_000;
-/// Parts of one file that are sent at once.
-const PARTS: usize = 2;
-
 enum Location {
     Folder {
         folder: PathBuf,
@@ -98,12 +90,6 @@ impl Summing {
         });
         Sum { size: self.size, sha256 }
     }
-}
-
-/// How much of a file with this many bytes to send at once.
-const fn part_size(file: u64) -> u64 {
-    let least = file.div_ceil(MOST_PARTS);
-    if least > PART { least } else { PART }
 }
 
 /// Makes a folder that only this user can use, also if it is there already, as when it was
@@ -210,6 +196,10 @@ impl Place {
         }
     }
 
+    pub const fn is_folder(&self) -> bool {
+        matches!(self.location, Location::Folder { .. })
+    }
+
     pub fn overlaps(&self, other: &Self) -> bool {
         match (&self.location, &other.location) {
             (Location::Folder { folder: a, .. }, Location::Folder { folder: b, .. }) => {
@@ -228,7 +218,7 @@ impl Place {
     }
 
     /// Services repeat keys in some of their answers.
-    fn failed(&self, error: &Error) -> BackupError {
+    pub fn failed(&self, error: &Error) -> BackupError {
         let secrets = self.secrets.iter().filter(|secret| !secret.is_empty());
         let why = secrets.fold(error.to_string(), |why, secret| why.replace(secret, "[hidden]"));
         BackupError::Place { place: self.name, why }
@@ -241,7 +231,9 @@ impl Place {
     /// The store, and where in it everything is. A folder must exist: if it is where a disk
     /// belongs that is not mounted, creating it would write to the wrong disk. What is put
     /// in it under `new` is only for this user.
-    async fn open(&self, new: Option<&str>) -> Result<(Arc<dyn ObjectStore>, Path), BackupError> {
+    pub async fn open(
+        &self, new: Option<&str>,
+    ) -> Result<(Arc<dyn ObjectStore>, Path), BackupError> {
         let (folder, opening) = match &self.location {
             Location::Folder { folder, opening } => (folder.clone(), Arc::clone(opening)),
             Location::Bucket { prefix, client, .. } => {
@@ -270,11 +262,11 @@ impl Place {
         Ok((Arc::new(opened), Path::default()))
     }
 
-    fn at(prefix: &Path, key: &str) -> Path {
+    pub fn at(prefix: &Path, key: &str) -> Path {
         prefix.parts().chain(Path::from(key).parts()).collect()
     }
 
-    async fn within<T>(&self, step: impl Future<Output = T>) -> Result<T, BackupError> {
+    pub async fn within<T>(&self, step: impl Future<Output = T>) -> Result<T, BackupError> {
         timeout(STEP, step).await.map_err(|_| self.silent())
     }
 
@@ -323,11 +315,16 @@ impl Place {
     ) -> Result<BTreeMap<String, u64>, BackupError> {
         let (store, prefix) = self.open(None).await?;
         let (under, after) = (Self::at(&prefix, under), Self::at(&prefix, key));
-        let found = store.list_with_offset(Some(&under), &after).map_ok(|object| {
+        let mut found = store.list_with_offset(Some(&under), &after);
+        let mut sizes = BTreeMap::new();
+        // Each page has the whole time, since a list can have any number of them.
+        while let Some(object) =
+            self.within(found.try_next()).await?.map_err(|error| self.failed(&error))?
+        {
             let parts = object.location.parts().skip(prefix.parts().count());
-            (parts.collect::<Path>().to_string(), object.size)
-        });
-        self.within(found.try_collect()).await?.map_err(|error| self.failed(&error))
+            sizes.insert(parts.collect::<Path>().to_string(), object.size);
+        }
+        Ok(sizes)
     }
 
     pub async fn has(&self, key: &str) -> Result<bool, BackupError> {
@@ -384,54 +381,6 @@ impl Place {
         Ok(())
     }
 
-    /// Copies a file there.
-    pub async fn upload(&self, key: &str, from: &FilePath) -> Result<Sum, BackupError> {
-        let (store, prefix) = self.open(Some(key)).await?;
-        let file = File::open(from).await?;
-        let to = Self::at(&prefix, key);
-        let upload = self.within(store.put_multipart(&to)).await?;
-        let mut upload = Unfinished(Some(upload.map_err(|error| self.failed(&error))?));
-        let sent = self.send(file, &mut upload).await;
-        if sent.is_err()
-            && let Some(mut upload) = upload.0.take()
-        {
-            abort(&mut *upload).await;
-        }
-        upload.0 = None;
-        sent
-    }
-
-    async fn send(&self, mut file: File, upload: &mut Unfinished) -> Result<Sum, BackupError> {
-        let Some(upload) = &mut upload.0 else { return Err(self.unexpected("nothing to send")) };
-        let (mut sum, mut sending) = (Summing::new(), JoinSet::new());
-        let size = part_size(file.metadata().await?.len());
-        loop {
-            let mut part = Vec::new();
-            (&mut file).take(size).read_to_end(&mut part).await?;
-            if part.is_empty() {
-                break;
-            }
-            sum.add(&part);
-            if sending.len() >= PARTS {
-                self.sent(self.within(sending.join_next()).await?)?;
-            }
-            sending.spawn(upload.put_part(part.into()));
-        }
-        while let Some(done) = self.within(sending.join_next()).await? {
-            self.sent(Some(done))?;
-        }
-        self.within(upload.complete()).await?.map_err(|error| self.failed(&error))?;
-        Ok(sum.sum())
-    }
-
-    fn sent(&self, part: Option<Result<Result<(), Error>, JoinError>>) -> Result<(), BackupError> {
-        match part {
-            Some(Ok(sent)) => sent.map_err(|error| self.failed(&error)),
-            Some(Err(_)) => Err(self.unexpected("a part was not sent to its end")),
-            None => Ok(()),
-        }
-    }
-
     /// Reads a file from there, and writes it to `to` if that is given, which is synced.
     pub async fn download(&self, key: &str, to: Option<&FilePath>) -> Result<Sum, BackupError> {
         let (store, prefix) = self.open(None).await?;
@@ -456,38 +405,5 @@ impl Place {
             file.sync_all().await?;
         }
         Ok(sum.sum())
-    }
-}
-
-/// A service keeps the parts of an upload, with all that is in them, until it is told that
-/// the rest will not come. No list of objects has them.
-struct Unfinished(Option<Box<dyn MultipartUpload>>);
-
-impl Drop for Unfinished {
-    /// For one that is cut off. If the server stops, there may be no time left for it.
-    fn drop(&mut self) {
-        if let (Some(mut upload), Ok(runtime)) = (self.0.take(), Handle::try_current()) {
-            runtime.spawn(async move { abort(&mut *upload).await });
-        }
-    }
-}
-
-async fn abort(upload: &mut dyn MultipartUpload) {
-    // The error itself could have a key in it.
-    if !matches!(timeout(OPEN, upload.abort()).await, Ok(Ok(()))) {
-        tracing::warn!("the parts of an unfinished upload could not be removed");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{MOST_PARTS, PART, part_size};
-
-    #[test]
-    fn v10b_18_no_file_needs_more_parts_than_s3_takes() {
-        assert_eq!(part_size(0), PART);
-        for file in [MOST_PARTS * PART, MOST_PARTS * PART + 1, 5 << 40] {
-            assert!(file.div_ceil(part_size(file)) <= MOST_PARTS);
-        }
     }
 }

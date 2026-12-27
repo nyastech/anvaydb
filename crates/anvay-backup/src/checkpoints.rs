@@ -359,8 +359,16 @@ async fn prune(
     let ids: BTreeSet<Uuid> = names.iter().filter_map(|name| name.parse().ok()).collect();
     let mut done = Ok(());
     for id in ids.iter().filter(|id| **id < newest && goes(id)) {
+        let gone = async {
+            // A server on a copy of the same disk can have completed it since the list was made.
+            let manifest = format!("{}/{MANIFEST}", folder(store_id, *id));
+            if !complete.contains(id) && place.has(&manifest).await? {
+                return Ok(());
+            }
+            delete(place, store_id, *id).await
+        };
         // One that stays must not keep the others, which can have what was erased.
-        if let Err(error) = delete(place, store_id, *id).await {
+        if let Err(error) = gone.await {
             done = Err(error);
         }
     }
