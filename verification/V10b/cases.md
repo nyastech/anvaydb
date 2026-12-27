@@ -27,3 +27,4 @@ withdrawn. Then the disk is lost.
 | V10b-19 | Capture, recall and erase while a checkpoint is made | All go on; the checkpoint is consistent |
 | V10b-20 | Do all of it with an S3 stand-in | Same results; each place gets only its own credentials |
 | V10b-21 | Change a checkpoint together with its manifest, so that they agree | Refused before anything is copied |
+| V10b-22 | Erase the last review behind a policy of another scope, and store the ledger in parts | The erasure is not reported as complete before that of the policy is stored too |

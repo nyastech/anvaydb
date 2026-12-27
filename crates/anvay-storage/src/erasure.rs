@@ -190,7 +190,8 @@ impl Store {
     }
 
     /// Hides events of several scopes in one write, with an erasure for each scope. The
-    /// caller must hold the coordinator lock.
+    /// first one was asked for, and the others follow from it. The caller must hold the
+    /// coordinator lock.
     fn hide(
         &self, tenant: Uuid, actor: &Principal, all: &[(ScopePath, Vec<(Uuid, u64)>)],
         now: Timestamp,
@@ -199,17 +200,21 @@ impl Store {
         let events: usize = all.iter().map(|(_, found)| found.len()).sum();
         let last = self.advance(&mut batch, &sequence_key(tenant), events as u64)?;
         let ids: Vec<Uuid> = all.iter().map(|_| Uuid::now_v7()).collect();
-        let changes = all.iter().zip(&ids).map(|((scope, events), id)| ControlChange::Erasure {
-            tenant,
-            id: *id,
-            scope: scope.clone(),
-            actor: actor.clone(),
-            requested_at: now,
-            events: events.clone(),
-        });
+        // The ledger has the first one last. It can be stored outside in several parts, and what
+        // was asked for may count as stored only once all that follows from it is.
+        let changes =
+            all.iter().zip(&ids).rev().map(|((scope, events), id)| ControlChange::Erasure {
+                tenant,
+                id: *id,
+                scope: scope.clone(),
+                actor: actor.clone(),
+                requested_at: now,
+                events: events.clone(),
+            });
         let first_control = self.log_control(&mut batch, changes.collect(), now)?;
+        let controls = (first_control..first_control + all.len() as u64).rev();
         let mut first_change = last + 1 - events as u64;
-        for (((scope, found), id), control_sequence) in all.iter().zip(&ids).zip(first_control..) {
+        for (((scope, found), id), control_sequence) in all.iter().zip(&ids).zip(controls) {
             let mut erasure = Erasure::new(scope.clone(), actor.clone(), found, first_change);
             erasure.control_sequence = control_sequence;
             erasure.requested_at = now;

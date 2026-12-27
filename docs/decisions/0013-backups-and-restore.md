@@ -50,7 +50,8 @@ restored store serves nothing until it has all of them.
 - The server compares the ledger with its own copy at a start, each day, and when the part stored last is gone.
   It stores again what is missing, as after a disk was replaced, before anything new. It goes by
   the names of the parts, which have their hashes, and does not read all of them.
-- An erasure is reported as complete only when its entry is stored too. Until then its status is
+- An erasure is reported as complete only when its entry is stored too. If it also erases policies of
+  other scopes, their entries come before its own, so they are stored by then. Until then its status is
   `recording`. Changes that are not
   yet stored are counted in the metrics, with the age of the oldest.
 - **If the volume is lost while changes are pending, they are lost with it.** A restore

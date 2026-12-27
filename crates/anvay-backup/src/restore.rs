@@ -57,11 +57,12 @@ pub async fn restore(
         return Err(isolated("the files are of another store"));
     }
     apply(places, &store, manifest.head, wanted.accept_unmarked).await?;
-    let changes = store.control_head()?.sequence.saturating_sub(manifest.head.sequence);
-    blocking(move || {
+    let changes = blocking(move || {
+        let end = store.control_head()?.sequence;
         // Closed first, so that a server can open it at once.
         drop(store);
-        isolation.end()
+        isolation.end()?;
+        Ok(end.saturating_sub(manifest.head.sequence))
     })
     .await?;
     let Manifest { store_id, checkpoint_id: checkpoint, made_at, .. } = manifest;
@@ -137,11 +138,13 @@ async fn apply(
     let mark = Mark::newest(&places.mark, store_id).await?;
     let mark = mark.ok_or_else(|| isolated("there is no mark for this store"))?;
     let parts = Part::all(&places.ledger, store_id).await?;
-    let own = store.control_head()?;
+    let (reader, marked_at) = (Arc::clone(store), mark.head.sequence);
+    let heads = move || Ok((reader.control_head()?, reader.control_head_at(marked_at)?));
+    let (own, own_at_mark) = blocking(heads).await?;
     // An earlier try was told to accept entries without a mark, and stopped before it made one.
     let accepted = own.sequence > mark.head.sequence
         && checkpoint.sequence <= mark.head.sequence
-        && store.control_head_at(mark.head.sequence)? == Some(mark.head);
+        && own_at_mark == Some(mark.head);
     let way =
         if accepted { Vec::new() } else { marked(&places.ledger, &parts, own, mark.head).await? };
     let after = after_mark(places, &mark, &parts).await?;
@@ -163,7 +166,8 @@ async fn apply(
         apply_new(store, entries).await?;
     }
     apply_new(store, unmarked).await?;
-    if store.control_head()? != end {
+    let reader = Arc::clone(store);
+    if blocking(move || reader.control_head()).await? != end {
         return Err(isolated("the ledger does not lead to the mark"));
     }
     take_over(places, store, &mark, end).await

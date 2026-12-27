@@ -126,7 +126,7 @@ fn v08a_13_a_policy_tells_nothing_about_its_reviews() {
 }
 
 #[test]
-fn v08a_14_a_policy_goes_with_the_last_review_behind_it() {
+fn v08a_14_v10b_22_a_policy_goes_with_the_last_review_behind_it() {
     let dir = tempfile::tempdir().unwrap();
     let store = open(dir.path());
     let agent = agent(&store);
@@ -148,6 +148,11 @@ fn v08a_14_a_policy_goes_with_the_last_review_behind_it() {
     assert_eq!((done.erased, done.erasures.len()), (1, 3));
     // Three that were asked for, and that of the policy.
     assert_eq!(store.unfinished_erasures().unwrap().len(), 4);
+    // The one asked for has the last number in the ledger. Once that is stored elsewhere, so
+    // is the one of the policy.
+    let last = store.control_head().unwrap().sequence;
+    let number = |id| store.erasure(&agent, id, || NOW).unwrap().unwrap().control_sequence;
+    assert_eq!(done.erasures.iter().map(|id| number(*id)).max(), Some(last));
     for _ in 0..2 {
         assert_eq!(policies(&store, &lena), Vec::<Value>::new());
         assert!(store.event(&lena, approval, || NOW).unwrap().is_none());
