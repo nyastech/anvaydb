@@ -22,8 +22,13 @@ pub struct Mark {
     pub head: ControlHead,
 }
 
+/// Has nothing but marks, so that looking for newer ones lists no more than those.
+fn marks_key(store_id: Uuid) -> String {
+    format!("{store_id}/marks")
+}
+
 fn mark_key(store_id: Uuid, number: u64) -> String {
-    format!("{store_id}/{number:020}.json")
+    format!("{}/{number:020}.json", marks_key(store_id))
 }
 
 impl Mark {
@@ -70,7 +75,7 @@ impl Mark {
     pub async fn after(
         place: &Place, store_id: Uuid, known: u64,
     ) -> Result<Option<Self>, BackupError> {
-        let keys = place.list_after(&store_id.to_string(), &mark_key(store_id, known)).await?;
+        let keys = place.list_after(&marks_key(store_id), &mark_key(store_id, known)).await?;
         let number = |key: &String| {
             let name = key.rsplit('/').next()?.strip_suffix(".json")?;
             name.parse::<u64>().ok().filter(|number| *key == mark_key(store_id, *number))

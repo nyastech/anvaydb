@@ -135,3 +135,20 @@ async fn v10b_18_a_folder_that_others_can_read_is_closed_to_them() {
         assert_eq!(fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700);
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_18_looking_for_marks_lists_nothing_of_the_checkpoints() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(1).await.unwrap();
+    let of_checkpoints =
+        disks.at("mark").join(shop.store.store_id().to_string()).join("checkpoints");
+    // Listing it would fail, and it grows with each checkpoint.
+    fs::set_permissions(&of_checkpoints, fs::Permissions::from_mode(0o000)).unwrap();
+    let checked = shop.publisher.check().await;
+    shop.put(anvay_core::Action::Promote, false);
+    let published = shop.publisher.publish().await;
+    fs::set_permissions(&of_checkpoints, fs::Permissions::from_mode(0o700)).unwrap();
+    checked.unwrap();
+    published.unwrap();
+}

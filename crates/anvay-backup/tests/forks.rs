@@ -105,3 +105,31 @@ async fn v10b_06_a_damaged_part_matters_unless_others_have_all_of_it() {
     fs::remove_file(&of_clone).unwrap();
     assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_06_a_missing_part_after_the_mark_is_not_passed_over() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    copy_folder(&disks.at("mark"), &disks.at("older-marks"));
+    let before = files(&disks.at("ledger"));
+    for revoked in [false, false, true] {
+        shop.put(Action::Promote, revoked);
+        shop.publisher.publish().await.unwrap();
+    }
+    drop(shop);
+    fs::remove_dir_all(disks.at("mark")).unwrap();
+    copy_folder(&disks.at("older-marks"), &disks.at("mark"));
+    let mut parts = files(&disks.at("ledger"));
+    parts.retain(|part| !before.contains(part));
+    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
+    let to = disks.at("new");
+    // Right after the mark, and further on.
+    for missing in &parts[..2] {
+        let whole = fs::read(missing).unwrap();
+        fs::remove_file(missing).unwrap();
+        assert_isolated(&restore(&disks.places(), &to, accepted).await, &to, "a gap");
+        fs::write(missing, whole).unwrap();
+    }
+    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 3);
+}

@@ -276,6 +276,14 @@ async fn unmarked(
             }
         }
     }
+    // Whether each can be followed back to the number of the mark, and so either follows it or
+    // is seen to be of another history.
+    let is_linked = |entry: &ControlEntry| {
+        let Some(number) = entry.sequence.checked_sub(1) else { return false };
+        let before = known.get(&number).into_iter().flatten();
+        number == mark.sequence || before.into_iter().any(|before| entry.follows(before.head()))
+    };
+    let linked = known.values().flatten().all(is_linked);
     let (mut way, mut at) = (Vec::new(), mark);
     while let Some(next) = known.remove(&(at.sequence + 1)) {
         let mut next = next.into_iter().filter(|entry| entry.follows(at));
@@ -291,6 +299,9 @@ async fn unmarked(
     let is_known = |part: &Part| way.iter().any(|entry| part.ends_at(entry.head()));
     if !damaged.iter().all(|part| is_known(part)) {
         return Err(isolated("the ledger has a damaged part after its mark"));
+    }
+    if !linked {
+        return Err(isolated("the ledger has a gap after its mark"));
     }
     Ok((way, at))
 }

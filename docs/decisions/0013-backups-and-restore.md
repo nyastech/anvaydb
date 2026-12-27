@@ -103,7 +103,8 @@ are passed over then: a server on a copy of the same disk can have left them. If
 two ways, neither is taken. Changes from a server that no mark knows count here too: then the mark is
 older than the ledger, as if its place was itself restored from a backup. The log says how many parts were left out.
 A damaged part after the mark keeps the store isolated, unless the hash in its name shows that other
-parts have all of it.
+parts have all of it. So does a gap: each part after the mark must be seen to follow it, or to be of
+another history.
 
 Running it again continues where it stopped.
 
