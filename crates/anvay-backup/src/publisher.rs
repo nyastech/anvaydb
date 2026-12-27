@@ -155,7 +155,13 @@ impl Publisher {
     /// lacks, as when its disk was replaced. What comes after a gap would be worth nothing.
     /// After a failure, the next try finds what this one has stored.
     async fn repair(&mut self, mark: &Mark) -> Result<(), BackupError> {
-        let parts = Part::all(&self.places.ledger, mark.store_id).await?;
+        let ledger = &self.places.ledger;
+        let parts = Part::all(ledger, mark.store_id).await?;
+        if let Some(part) = parts.first() {
+            // An earlier try can have made one of them and then failed at this. It would count
+            // here, although a power loss could take it away.
+            ledger.settle(&part.key()).await?;
+        }
         let (store, head) = (Arc::clone(&self.store), mark.head);
         let (gaps, last) = blocking(move || {
             let gaps = gaps(&store, &parts, head.sequence)?;

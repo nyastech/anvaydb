@@ -12,6 +12,7 @@ use uuid::Uuid;
 use crate::checkpoints::{Manifest, all, backup, folder};
 use crate::ledger::{Mark, Part};
 use crate::place::Place;
+use crate::way::{Step, marked};
 use crate::{BackupError, Places, blocking};
 
 const MARKS_AT_ONCE: usize = 64;
@@ -39,7 +40,7 @@ pub struct Restored {
     pub changes: u64,
 }
 
-fn isolated(why: impl Into<String>) -> BackupError {
+pub fn isolated(why: impl Into<String>) -> BackupError {
     BackupError::Isolated(why.into())
 }
 
@@ -135,8 +136,8 @@ async fn copy(
 
 /// What is to be applied, and what is not.
 struct Plan {
-    /// The parts that lead to the mark.
-    way: Vec<Part>,
+    /// What leads to the mark.
+    way: Vec<Step>,
     /// The entries after it.
     unmarked: Vec<ControlEntry>,
     end: ControlHead,
@@ -166,9 +167,10 @@ async fn apply(
     for part in beside {
         tracing::warn!("left out: {part}");
     }
-    for part in way {
+    for Step { part, to } in way {
         let entries = part.read(&places.ledger).await?;
-        let entries = entries.ok_or_else(|| isolated("the ledger has changed meanwhile"))?;
+        let mut entries = entries.ok_or_else(|| isolated("the ledger has changed meanwhile"))?;
+        entries.retain(|entry| entry.sequence <= to);
         apply_new(store, entries).await?;
     }
     apply_new(store, unmarked).await?;
@@ -310,63 +312,6 @@ async fn apply_new(store: &Arc<Store>, mut entries: Vec<ControlEntry>) -> Result
         BackupError::Store(StoreError::Inconsistent(why)) => isolated(why),
         error => error,
     })
-}
-
-/// The parts that lead from a place in the ledger to the mark, found from the end, where only
-/// one hash fits. Also what each entry on the way ends with.
-async fn marked(
-    ledger: &Place, parts: &[Part], own: ControlHead, mark: ControlHead,
-) -> Result<(Vec<Part>, BTreeMap<u64, ControlHead>), BackupError> {
-    if mark.sequence < own.sequence {
-        return Err(isolated("the mark is older than the checkpoint"));
-    }
-    let mut ends: BTreeMap<_, Vec<&Part>> = BTreeMap::new();
-    // They are in order, and the last of a list is tried first. That is to be the longest.
-    for part in parts.iter().rev() {
-        ends.entry(part.end()).or_default().push(part);
-    }
-    let ending = |at: ControlHead| {
-        let hash = at.hash.to_string();
-        ends.get(&(at.sequence, hash.as_str())).cloned().unwrap_or_default()
-    };
-    // Parts can overlap, so one that fits can lead to where another is missing. Then the next
-    // one is tried. Each place is left only once, however it was reached.
-    let (mut after, mut heads) = (BTreeMap::new(), BTreeMap::new());
-    let (mut at, mut lowest) = (mark, mark.sequence);
-    let mut open = ending(mark);
-    while at.sequence > own.sequence {
-        let Some(part) = open.pop() else {
-            let missing = format!("the ledger has no intact entries up to number {lowest}");
-            return Err(isolated(missing));
-        };
-        if after.contains_key(&part.first.saturating_sub(1)) {
-            continue;
-        }
-        let entries = part.read(ledger).await?;
-        let Some(entries) = entries else { continue };
-        let Some(first) = entries.first() else { continue };
-        at = first.before()?;
-        // Its end is on the way, and so is all that leads to it.
-        heads.extend(entries.iter().map(|entry| (entry.sequence, entry.head())));
-        lowest = lowest.min(at.sequence);
-        after.insert(at.sequence, part);
-        open.extend(ending(at));
-    }
-    // Also inside of a part. If none was read, the store is at the mark already.
-    if *heads.get(&own.sequence).unwrap_or(&at) != own {
-        return Err(isolated("the ledger is not the one of this checkpoint"));
-    }
-    Ok((in_order(&after, at.sequence, mark.sequence), heads))
-}
-
-/// The parts from one place to another, by what each comes after.
-fn in_order(after: &BTreeMap<u64, &Part>, mut from: u64, to: u64) -> Vec<Part> {
-    let mut way = Vec::new();
-    while let Some(part) = after.get(&from).filter(|_| from < to) {
-        way.push(Part::clone(part));
-        from = part.last;
-    }
-    way
 }
 
 /// All different entries after the mark by number, and the parts that cannot be read.

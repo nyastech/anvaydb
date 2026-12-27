@@ -375,6 +375,44 @@ async fn v10b_05_another_way_through_the_ledger_is_found() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn v10b_05_parts_that_overlap_make_up_for_a_lost_one() {
+    let disks = Disks::new();
+    let use_marks = |name: &str| {
+        fs::remove_dir_all(disks.at("mark")).unwrap();
+        copy_folder(&disks.at(name), &disks.at("mark"));
+    };
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    copy_folder(&disks.at("mark"), &disks.at("marks-at-0"));
+    let publish = async |shop: &Shop| {
+        let before = files(&disks.at("ledger"));
+        let mut unaware = Publisher::new(Arc::clone(&shop.store), disks.places());
+        unaware.publish().await.unwrap();
+        let mut made = files(&disks.at("ledger"));
+        made.retain(|part| !before.contains(part));
+        made.pop().unwrap()
+    };
+    // 1, then 1 to 2, and 2 to 3, as if some marks had not been seen.
+    shop.put(Action::Promote, false);
+    let first = publish(&shop).await;
+    copy_folder(&disks.at("mark"), &disks.at("marks-at-1"));
+    use_marks("marks-at-0");
+    shop.put(Action::Operate, true);
+    let both = publish(&shop).await;
+    use_marks("marks-at-1");
+    shop.put(Action::Promote, true);
+    publish(&shop).await;
+    drop(shop);
+    fs::remove_file(first).unwrap();
+    let done = restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
+    assert_eq!(done.changes, 3);
+    // Without that one too, nothing has the first change.
+    fs::remove_file(both).unwrap();
+    let to = disks.at("newer");
+    assert_isolated(&restore_newest(&disks.places(), &to).await, &to, "no intact entries");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn v10b_06_a_ledger_that_was_cut_in_a_write_is_not_accepted() {
     let disks = Disks::new();
     let mut shop = Shop::new(&disks.at("data"), disks.places());

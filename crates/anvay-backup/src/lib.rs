@@ -9,6 +9,7 @@ mod publisher;
 mod restore;
 mod settings;
 mod upload;
+mod way;
 
 use anvay_storage::StoreError;
 pub use checkpoints::{Cover, Kept, back_up, newest_made_at};
