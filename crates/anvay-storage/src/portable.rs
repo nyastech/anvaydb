@@ -32,6 +32,8 @@ pub struct Outlet<'a> {
     pub store: &'a Store,
     pub view: &'a Snapshot<'a>,
     pub tenant: Uuid,
+    /// How many events the log says were stored.
+    pub inserted: u64,
     /// How many events the log says were erased.
     pub removed: u64,
     /// How many events of the log are not there any more.
@@ -85,6 +87,7 @@ impl Outlet<'_> {
         let tenant = self.tenant;
         match change {
             Change::Insert { event_id } => {
+                self.inserted += 1;
                 self.gone += u64::from(!self.require_event(event_id)?);
             }
             Change::Replace { event_id } => {
@@ -186,7 +189,10 @@ impl Outlet<'_> {
     }
 
     fn events(&mut self) -> Result<(), StoreError> {
+        let (mut events, mut keys) = (0_u64, 0_u64);
         self.read(EVENTS, Kind::Event, |out, key, event: Event| {
+            events += 1;
+            keys += u64::from(event.request.idempotency_key.is_some());
             out.check_event(key, &event)?;
             out.require_event_key(&event)?;
             let vote = out.vote_of(&event)?;
@@ -194,6 +200,10 @@ impl Outlet<'_> {
             let record = EventRecord { event_id, sequence, recorded_at, actor, request, vote };
             out.put(Record::Event(Box::new(record)))
         })?;
+        // Each was stored once, whatever happened to it since.
+        if self.inserted != events + self.gone {
+            return Err(StoreError::Inconsistent("the events are not those of the log"));
+        }
         self.read(EVENTS, Kind::Receipt, |out, key, receipt: Receipt| {
             let (scope, rest) = first_scope(key)?;
             let key = last_text(rest)?;
@@ -203,8 +213,11 @@ impl Outlet<'_> {
             // others guess what was erased.
             let is_erased = out.store.is_erased_at(out.view, out.tenant, event_id)?;
             let request = fingerprint.filter(|_| !is_erased);
+            keys = keys.wrapping_sub(u64::from(!is_erased));
             out.put(Record::EventKey(EventKeyRecord { scope, key, event_id, actor, request }))
-        })
+        })?;
+        // Each event has its own, so any more are of no request.
+        if keys == 0 { Ok(()) } else { Err(StoreError::Inconsistent("a key is of no request")) }
     }
 
     fn all(&mut self) -> Result<(), StoreError> {
@@ -272,7 +285,16 @@ impl Store {
         self.purge_hidden(tenant)?;
         self.require_all_listed(tenant)?;
         let view = self.snapshot();
-        Outlet { store: self, view: &view, tenant, removed: 0, gone: 0, each: &mut each }.all()
+        Outlet {
+            store: self,
+            view: &view,
+            tenant,
+            inserted: 0,
+            removed: 0,
+            gone: 0,
+            each: &mut each,
+        }
+        .all()
     }
 
     fn purge_hidden(&self, tenant: Uuid) -> Result<(), StoreError> {

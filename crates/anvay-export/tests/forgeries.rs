@@ -48,7 +48,20 @@ fn seal(folders: &Folders, manifest: &Value) {
 /// A name, a file, and what somebody does to its lines.
 type Forgery = (&'static str, &'static str, fn(&mut Vec<Value>));
 
-const FORGERIES: [Forgery; 28] = [
+const FORGERIES: [Forgery; 31] = [
+    ("a replaced event that never was", "changes.jsonl", |lines| {
+        lines[0]["change"] = json!({ "replace": lines[0]["change"]["insert"] });
+    }),
+    ("an event that was stored twice", "changes.jsonl", |lines| {
+        let mut again = lines[0].clone();
+        again["sequence"] = (lines.len() + 1).into();
+        lines.push(again);
+    }),
+    ("a second key of an event", "event_keys.jsonl", |lines| {
+        let mut more = lines.iter().find(|line| !line["request"].is_null()).unwrap().clone();
+        more["key"] = "another".into();
+        lines.push(more);
+    }),
     ("a gap in the log", "changes.jsonl", |lines| drop(lines.remove(1))),
     ("an event twice", "events.jsonl", |lines| lines.push(lines[0].clone())),
     ("another number", "events.jsonl", |lines| lines[0]["sequence"] = 2.into()),
