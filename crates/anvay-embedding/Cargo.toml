@@ -1,6 +1,6 @@
 [package]
 name = "anvay-embedding"
-description = "Optional embeddings from an HTTP provider"
+description = "Optional embeddings and suggested reviews from HTTP providers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

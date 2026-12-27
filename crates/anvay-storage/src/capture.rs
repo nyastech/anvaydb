@@ -157,6 +157,27 @@ impl Store {
         self.read_event(identity, event_id, clock)
     }
 
+    /// Like [`Self::event_text`], for a caller who may also capture in the event's scope.
+    /// Both are checked at the same moment.
+    ///
+    /// # Errors
+    /// Returns [`StoreError::Denied`] if the caller may look up the event but not capture.
+    pub fn event_text_to_capture(
+        &self, identity: &Identity, event_id: Uuid, clock: impl FnOnce() -> Timestamp,
+    ) -> Result<Option<EventText>, StoreError> {
+        let view = self.snapshot();
+        let now = clock();
+        let tenant = identity.tenant();
+        let location = self.get_at(&view, EVENTS, &location_key(tenant, event_id))?;
+        let Some(EventLocation { scope, sequence }) = location else { return Ok(None) };
+        match self.check_access_at(&view, identity, &scope, Action::Lookup, || now) {
+            Err(StoreError::Denied) => return Ok(None),
+            allowed => allowed?,
+        }
+        self.check_access_at(&view, identity, &scope, Action::Capture, || now)?;
+        self.get_at(&view, EVENTS, &event_key(tenant, &scope, sequence))
+    }
+
     fn read_event<T: DeserializeOwned>(
         &self, identity: &Identity, event_id: Uuid, clock: impl FnOnce() -> Timestamp,
     ) -> Result<Option<T>, StoreError> {

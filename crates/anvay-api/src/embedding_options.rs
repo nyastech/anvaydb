@@ -12,6 +12,15 @@ const KEY: &str = "ANVAY_EMBEDDING_KEY";
 const TIMEOUT: Duration = Duration::from_secs(30);
 const RETRY: Duration = Duration::from_secs(1);
 
+/// A key from the environment, where an empty one means none.
+pub fn key(name: &str) -> Result<Option<String>, String> {
+    match std::env::var(name) {
+        Ok(key) if !key.is_empty() => Ok(Some(key)),
+        Ok(_) | Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(_) => Err(format!("{name} is not valid text")),
+    }
+}
+
 #[derive(Args)]
 pub struct EmbeddingOptions {
     /// Also search by meaning, with vectors from this address. It must accept
@@ -62,19 +71,11 @@ impl EmbeddingOptions {
             _ => return Err("embeddings need an address, a model and a dimension".into()),
         };
         let space = VectorSpace { model, version: self.version, dimension };
-        let key = match std::env::var(KEY) {
-            Ok(key) if !key.is_empty() => Some(key),
-            Ok(_) | Err(std::env::VarError::NotPresent) => None,
-            Err(_) => return Err(format!("{KEY} is not valid text").into()),
-        };
+        let key = key(KEY)?;
         let minimum_similarity = self.minimum_similarity;
-        Ok(Some(Provider::new(Settings {
-            url,
-            key,
-            space,
-            minimum_similarity,
-            timeout: TIMEOUT,
-            retry: RETRY,
-        })?))
+        let settings =
+            Settings { url, key, space, minimum_similarity, timeout: TIMEOUT, retry: RETRY };
+        let provider = Provider::new(settings).map_err(|error| format!("embeddings: {error}"))?;
+        Ok(Some(provider))
     }
 }

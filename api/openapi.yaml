@@ -372,6 +372,38 @@ paths:
           description: JOB_NOT_FAILED. Nothing was changed.
           content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
         "503": { $ref: "#/components/responses/Error" }
+  /v1/events/{event_id}/suggest-reviews:
+    post:
+      summary: Let a model suggest structured reviews for a review in plain words
+      description: >
+        Off unless the operator configured a model. Needs a lookup and a capture grant
+        for the event's exact scope. The first 16 KiB of its text are sent to the model,
+        each time this is asked. Nothing is stored and nothing counts: to make a
+        suggestion count, capture it as a review and say whose it is. It can be wrong. Only
+        that the quote is in the text has been checked. Allow for more than the 30
+        seconds that the model has by default.
+      parameters:
+        - { name: event_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { $ref: "#/components/parameters/Actor" }
+      responses:
+        "200":
+          description: What the model suggests, which can be nothing
+          content: { application/json: { schema: { $ref: "#/components/schemas/Suggestions" } } }
+        "401": { $ref: "#/components/responses/Unauthenticated" }
+        "403": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "408": { $ref: "#/components/responses/Error" }
+        "413": { $ref: "#/components/responses/Error" }
+        "409":
+          description: NOTHING_TO_SUGGEST. Only feedback with text content is sent.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "501":
+          description: SUGGESTIONS_OFF. This server has no such model.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "502":
+          description: MODEL_FAILED. The model gave no usable answer in time.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+        "503": { $ref: "#/components/responses/Error" }
   /v1/jobs/failed:
     get:
       summary: List a scope's failed jobs, oldest event first
@@ -438,7 +470,7 @@ components:
       required: [error_code, message, details]
       properties:
         error_code:
-          enum: [INVALID_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, PAYLOAD_MISMATCH, IDEMPOTENCY_KEY_TAKEN, JOB_NOT_FAILED, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, REQUEST_TIMEOUT, SERVER_BUSY, INDEX_REBUILDING, STORAGE_UNAVAILABLE, FACT_CONFLICT, FACT_CHANGED, NO_MAJORITY, ERASED]
+          enum: [INVALID_REQUEST, UNAUTHENTICATED, FORBIDDEN, NOT_FOUND, PAYLOAD_MISMATCH, IDEMPOTENCY_KEY_TAKEN, JOB_NOT_FAILED, PAYLOAD_TOO_LARGE, UNSUPPORTED_MEDIA_TYPE, REQUEST_TIMEOUT, SERVER_BUSY, INDEX_REBUILDING, STORAGE_UNAVAILABLE, FACT_CONFLICT, FACT_CHANGED, NO_MAJORITY, ERASED, NOTHING_TO_SUGGEST, SUGGESTIONS_OFF, MODEL_FAILED]
         message: { type: string }
         details: { type: object }
     Content:
@@ -641,6 +673,27 @@ components:
         more_events: { type: boolean, description: There are more events than were counted }
         context: { type: object, required: [observed_at], properties: { observed_at: { type: string, format: date-time, description: Of the first event } } }
         ended_at: { type: string, format: date-time }
+    Suggestions:
+      type: object
+      required: [event_id, model, suggestions, left_out, truncated]
+      properties:
+        event_id: { type: string, format: uuid }
+        model: { type: string, description: The configured name of the model }
+        suggestions:
+          type: array
+          maxItems: 8
+          items:
+            type: object
+            required: [subject, decision, campaign, quote, start, end]
+            properties:
+              subject: { type: string }
+              decision: { enum: [approve, reject] }
+              campaign: { $ref: "#/components/schemas/Campaign" }
+              quote: { type: string, description: Words of the event's text }
+              start: { type: integer, minimum: 0, description: "Where the quote starts in the text, in Unicode characters" }
+              end: { type: integer, description: Where it ends. The character there is not part of it }
+        left_out: { type: integer, description: "Suggestions that broke a rule, repeated another or were too many" }
+        truncated: { type: boolean, description: Only the beginning of the text was sent }
     Belief:
       type: object
       required: [id, scope, subject, campaign, decision, approvals, rejections, reviews, more, unreadable]

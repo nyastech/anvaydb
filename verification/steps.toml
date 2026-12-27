@@ -80,3 +80,9 @@ id = "V08a"
 parent = "V08"
 phase = 6
 title = "Beliefs from structured reviews, episodes and promotion"
+
+[[step]]
+id = "V08b"
+parent = "V08"
+phase = 6
+title = "Suggested reviews from free text, behind a flag"

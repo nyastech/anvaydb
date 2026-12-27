@@ -8,7 +8,7 @@ use anvay_core::{
 use anvay_storage::EventText;
 use anvay_worker::now;
 use axum::Json;
-use axum::body::Bytes;
+use axum::body::{Bytes, to_bytes};
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{FromRequest, Path, Query, Request, State};
 use axum::http::header::CONTENT_TYPE;
@@ -114,6 +114,17 @@ pub async fn read_body(request: Request) -> Result<Bytes, ApiError> {
         StatusCode::PAYLOAD_TOO_LARGE => ApiError::too_large(),
         _ => ApiError::invalid("body could not be read"),
     })
+}
+
+/// Reads the body of a request that needs none. If some of it is left, the server does not
+/// notice that the client has gone, and works on for nobody.
+pub async fn skip_body(request: Request) -> Result<(), ApiError> {
+    const MOST: usize = 1024;
+    timeout(BODY_TIMEOUT, to_bytes(request.into_body(), MOST))
+        .await
+        .map_err(|_| ApiError::body_timeout())?
+        .map_err(|_| ApiError::too_large())?;
+    Ok(())
 }
 
 /// Writes wait for each other, so only some may take up storage calls.

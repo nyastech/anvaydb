@@ -6,7 +6,7 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use anvay_api::{Config, Limits};
+use anvay_api::{Config, Limits, Models};
 use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp};
 use anvay_index::TextIndex;
 use anvay_storage::{Options, Store};
@@ -90,9 +90,9 @@ impl Drop for Server {
     }
 }
 
-/// A server of an agent and of Lena, who may promote what the agent has learned. It is not
-/// the demo, whose only caller is the agent.
-pub fn server_with_person(dir: &Path) -> Server {
+/// Access for an agent and for Lena, who may promote what the agent has learned. The demo
+/// has only the agent.
+pub fn provision_person(dir: &Path) {
     let store = Store::open(dir, Options::default()).unwrap();
     let (tenant, lena) = (Uuid::now_v7(), "user:lena");
     let agent = Principal::parse(ACTOR).unwrap();
@@ -117,7 +117,10 @@ pub fn server_with_person(dir: &Path) -> Server {
     put(ACTOR, SCOPE, &[Action::Operate, Action::Erase]);
     put(lena, SCOPE, &[Action::Recall]);
     put(lena, POLICIES, &[Action::Promote, Action::Recall, Action::Lookup]);
-    drop(store);
+}
+
+pub fn server_with_person(dir: &Path) -> Server {
+    provision_person(dir);
     Server::spawn(command(dir))
 }
 
@@ -205,7 +208,7 @@ pub async fn serve(store: impl Into<Arc<Store>>) -> String {
     let base = format!("http://{}", listener.local_addr().unwrap());
     let store = store.into();
     let index = Arc::new(index(&store));
-    let app = anvay_api::router(store, index, None, Limits::default());
+    let app = anvay_api::router(store, index, Models::default(), Limits::default());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     base
 }
