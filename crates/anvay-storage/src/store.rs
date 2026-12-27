@@ -32,6 +32,8 @@ const BACKGROUND_PATIENCE: Duration = Duration::from_millis(100);
 /// Where a test can interrupt a commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FaultPoint {
+    /// Before a family of records is made that an earlier version did not have.
+    BeforeFamily,
     BeforeCommit,
     AfterCommit,
 }
@@ -48,6 +50,16 @@ pub struct Options {
     pub vectors: bool,
     /// Opens only a store that is being restored. Without it, such a store is refused.
     pub isolated: bool,
+}
+
+impl Options {
+    fn reach(&self, point: FaultPoint) -> Result<(), StoreError> {
+        reach(self.fault.as_ref(), point)
+    }
+}
+
+fn reach(fault: Option<&FaultHook>, point: FaultPoint) -> Result<(), StoreError> {
+    fault.map_or(Ok(()), |hook| hook(point))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,7 +155,7 @@ fn repair_log(directory: &mut DataDir) -> Result<(), StoreError> {
     repair.apply()
 }
 
-fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, StoreError> {
+fn open_database(path: &Path, format: Format, wanted: &Options) -> Result<DB, StoreError> {
     if !format.initialized {
         // An existing data directory keeps its permissions, but what is stored
         // in it is private.
@@ -181,9 +193,10 @@ fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, Store
     }
     let mut db = DB::open_cf_descriptors(&options, path, families)?;
     for name in added {
+        wanted.reach(FaultPoint::BeforeFamily)?;
         db.create_cf(name, &record_options())?;
     }
-    if vectors && !has_vectors {
+    if wanted.vectors && !has_vectors {
         db.create_cf(VECTORS, &vector_options())?;
     }
     // Opening replaces a torn log. Its removal must be durable before new writes,
@@ -226,7 +239,7 @@ impl Store {
     pub fn open(data_dir: &Path, options: Options) -> Result<Self, StoreError> {
         let mut directory = open_directory(data_dir, options.isolated)?;
         let format = directory.format();
-        let db = open_database(&directory.database(), format, options.vectors)?;
+        let db = open_database(&directory.database(), format, &options)?;
         let mut log = LiveLog::find(&directory.database())?;
         identify(&db, &mut directory, &mut log)?;
         directory.mark_initialized()?;
@@ -359,7 +372,7 @@ impl Store {
     }
 
     fn reach(&self, point: FaultPoint) -> Result<(), StoreError> {
-        self.fault.as_ref().map_or(Ok(()), |hook| hook(point))
+        reach(self.fault.as_ref(), point)
     }
 
     pub(crate) fn family(&self, name: &str) -> Result<&ColumnFamily, StoreError> {

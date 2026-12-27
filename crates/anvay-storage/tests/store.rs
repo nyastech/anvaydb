@@ -166,7 +166,7 @@ fn an_injected_write_failure_is_not_acknowledged_and_stops_writes() {
     drop(store);
     let hook = |point| match point {
         FaultPoint::BeforeCommit => Err(StoreError::Inconsistent("injected")),
-        FaultPoint::AfterCommit => Ok(()),
+        FaultPoint::BeforeFamily | FaultPoint::AfterCommit => Ok(()),
     };
     let store =
         Store::open(dir.path(), Options { fault: Some(Box::new(hook)), ..Options::default() })

@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use anvay_backup::Publisher;
-use anvay_core::{Content, ScopePath, Timestamp};
+use anvay_core::{Content, Decision, ScopePath, Timestamp};
 use anvay_storage::{FaultPoint, Identity, Options, Question, Store, StoreError};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -73,7 +73,17 @@ fn assert_told(store: &Store, told: &Value) {
         };
         let claims = store.ask(&caller, &scope, &question, || NOW).unwrap().claims;
         assert_eq!(claims.len(), 1, "{fact}");
-        assert_eq!(claims[0].versions.len(), 1, "{fact}");
+        let values: Vec<_> = claims[0].versions.iter().map(|version| &version.value).collect();
+        assert_eq!(values, [&fact["value"]]);
+    }
+    let review = told["review"].as_str().unwrap().parse().unwrap();
+    assert!(store.event(&caller, review, || NOW).unwrap().is_some());
+    // Since phase 6b, reviews say something about their subject. Those from before do so too.
+    let beliefs = store.belief_ids_after(caller.tenant(), None, 10).unwrap();
+    assert_eq!(beliefs.len(), 1);
+    for id in beliefs {
+        let belief = store.belief(&caller, id, || NOW).unwrap().unwrap();
+        assert_eq!(belief.sources(Decision::Reject).collect::<Vec<_>>(), [review]);
     }
 }
 
@@ -155,7 +165,8 @@ fn v11_03_04_a_store_of_an_unknown_version_is_refused_without_a_change() {
 fn v11_05_an_upgrade_that_is_stopped_at_any_write_ends_at_the_next_start() {
     let mut stops = 0;
     for name in KNOWN {
-        for point in [FaultPoint::BeforeCommit, FaultPoint::AfterCommit] {
+        let all = [FaultPoint::BeforeFamily, FaultPoint::BeforeCommit, FaultPoint::AfterCommit];
+        for point in all {
             for nth in 1.. {
                 let disks = Disks::new();
                 let told = unpack(name, &disks.at("data"));
@@ -176,8 +187,8 @@ fn v11_05_an_upgrade_that_is_stopped_at_any_write_ends_at_the_next_start() {
             }
         }
     }
-    // Each has at least the start of its ledger to write.
-    assert!(stops >= 2 * KNOWN.len(), "{stops}");
+    // Each has at least the start of its ledger to write, and a family for it to make.
+    assert!(stops >= 3 * KNOWN.len(), "{stops}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

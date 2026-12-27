@@ -1,8 +1,9 @@
 # V11: faults during backups, restores and upgrades
 
+The five timed restores are measured, not a case here. See `acceptance.md`.
+
 | Case | Action | Required outcome |
 |---|---|---|
-| V11-00 | Lose a store of pilot size five times after erasures, and restore it each time | The time until search finds everything, the age of the checkpoint, the most disk that was needed, and the records, all within the limits |
 | V11-01 | Cut off the copy of a checkpoint, and of a restore | Neither is offered or opened; the original store goes on; the next try ends |
 | V11-02 | Change a byte of a checkpoint, or cut a file short | The restore refuses; the original store, the checkpoint and the ledger are unchanged; an older checkpoint can be restored |
 | V11-03 | Open a store, and restore a checkpoint, that a newer version made | Refused, and the message names the versions; no file changes |

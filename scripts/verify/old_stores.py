@@ -97,7 +97,7 @@ def fill(server: Server) -> dict:
     stored = server.capture("review", {"kind": "json", "data": {"review": review}})
     counts = stored.get("review", {}).get("counts", False)
     erased = [event["id"] for event in events[-2:] if erase(server, event["id"])]
-    return {"events": events, "facts": known, "erased": erased, "review_counts": counts}
+    return {"events": events, "facts": known, "erased": erased, "review": stored["event_id"], "review_counts": counts}
 
 
 def pack(data: Path, to: Path) -> None:

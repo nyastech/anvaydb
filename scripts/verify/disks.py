@@ -180,10 +180,12 @@ def full_during_an_upgrade(lab) -> None:
             disk.shell(f"install -d -o 65532 -g 65532 -m 700 {DATA}")
             lab.run("cp", str(OLD / "phase-5.tar.gz"), f"{disk.helper}:/old.tar.gz")
             disk.shell(f"tar -xzf /old.tar.gz -C {DATA} && chown -R 65532:65532 {DATA}")
+            before = disk.shell(f"ls {DATA}/db")
             disk.fill("data", left_kib)
             server = disk.launch("serve", "--data-dir", DATA, "--profile", "demo")
             until("a start or its failure", lambda name=server: started(lab, name) is not None)
-            failed += started(lab, server) is False
+            changed = disk.shell(f"ls {DATA}/db") != before
+            failed += started(lab, server) is False and changed
             lab.remove(server)
             disk.free("data")
             base = disk.serve()
@@ -192,7 +194,7 @@ def full_during_an_upgrade(lab) -> None:
             disk.kill()
     finally:
         lab.token = token
-    require(failed >= 1, "there was always enough room")
+    require(failed >= 1, "no upgrade was stopped after it had begun")
 
 
 def running(lab, name: str) -> bool:
@@ -221,10 +223,16 @@ def full_during_a_backup(lab) -> None:
     status, erased = lab.request(base, "/v1/events/erase", {"scope": SCOPE, "event_ids": [first]})
     require(status == 202, f"the erasure was refused: {status} {erased}")
     path = f"/v1/erasures/{erased['erasures'][0]}"
-    time.sleep(5)
-    status, state = lab.request(base, path)
-    require(state["status"] == "recording", f"without a ledger the erasure is {state}")
+    until("an erasure that waits", lambda: lab.request(base, path)[1]["status"] == "recording")
     third = capture(lab, base, "third", "Rejected castor.example.")
+    disk.kill()
+    # The checkpoint would have a change that the ledger does not have.
+    code, said = disk.once("backup", "--data-dir", DATA, *URLS)
+    require(code == 1, f"backed up without the ledger: {said}")
+    require(disk.checkpoints() == 1, "a checkpoint that the ledger does not reach")
+    base = disk.serve()
+    require(lab.request(base, path)[1]["status"] != "complete", "complete without the ledger")
+    require_events(lab, base, {second: "borealis", third: "castor"})
     disk.free("ledger")
     until("the end of the erasure", lambda: lab.request(base, path)[1]["status"] == "complete")
     require(lab.request(base, f"/v1/events/{first}")[0] == 404, "the erased event is there")
@@ -232,6 +240,13 @@ def full_during_a_backup(lab) -> None:
     disk.kill()
     code, said = disk.once("backup", "--data-dir", DATA, *URLS)
     require(code == 0, said)
+    # What is offered after all this is whole.
+    disk.volumes["data"] = lab.volume()
+    code, said = disk.once("restore", "--data-dir", DATA, *URLS)
+    require(code == 0, said)
+    base = disk.serve()
+    require(lab.request(base, f"/v1/events/{first}")[0] == 404, "the erased event is back")
+    require_events(lab, base, {second: "borealis", third: "castor"})
 
 
 def full_during_a_restore(lab) -> None:

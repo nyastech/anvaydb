@@ -24,6 +24,8 @@ Status: accepted. Tested by V11.
 - RocksDB reserves about 70 MiB for its log besides what is stored. So does each restored store.
 
 ## Limits
+- A restore that is killed in its first moment, before it has marked the folder as its own, leaves one that is as
+  good as empty. A server that is started there makes a new store.
 - The tests use small disks in memory that are really full. They do not show how a disk behaves that fails in
   other ways, such as one that hangs.
 - The measured restore copies between folders of one machine. With S3, the time to copy comes on top.

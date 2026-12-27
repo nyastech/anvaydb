@@ -89,7 +89,7 @@ enum Done {
 }
 
 /// A word that only this event has.
-fn name(number: usize) -> String {
+pub fn name(number: usize) -> String {
     format!("event{number}n")
 }
 

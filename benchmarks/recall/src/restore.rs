@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{JoinHandle, sleep};
 use std::time::{Duration, Instant};
 
-use anvay_core::Timestamp;
-use anvay_storage::{Options, Store};
+use anvay_core::{ScopePath, Timestamp};
+use anvay_storage::{Options, Question, Store};
 use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::data::{self, TENANTS};
-use crate::erase::{Event, Events, PER_FACT, fill, look};
+use crate::erase::{Event, Events, PER_FACT, fill, look, name};
 use crate::server::{HANG_TIMEOUT, Server};
 use crate::{Args, Result, copy_to_disk, largest};
 
@@ -56,6 +56,8 @@ pub struct Measurement {
     lost: [usize; 4],
     restored: [usize; 4],
     looked_for: usize,
+    /// Events and facts that are not the same in both stores.
+    different: usize,
     /// Of the events that are left, those that something did not find, or found without need.
     wrong: usize,
     /// How often something erased was found.
@@ -176,8 +178,7 @@ fn interval_h(program: &Path) -> Result<f64> {
 }
 
 /// What all tenants have, as counted in the store itself.
-fn counts(data: &Path) -> Result<[usize; 4]> {
-    let store = Store::open(data, Options::default())?;
+fn counts(store: &Store) -> Result<[usize; 4]> {
     let mut all = [0; 4];
     for tenant in 0..TENANTS {
         let caller = store.authenticate(&data::token(tenant), Timestamp::from_micros(0))?;
@@ -186,6 +187,42 @@ fn counts(data: &Path) -> Result<[usize; 4]> {
         all.iter_mut().zip(found).for_each(|(sum, count)| *sum += count);
     }
     Ok(all)
+}
+
+fn open(data: &Path) -> Result<Store> {
+    Ok(Store::open(data, Options::default())?)
+}
+
+/// Compares every event, and the answer about every fact.
+fn different(lost: &Store, restored: &Store, events: &Events) -> Result<usize> {
+    let now = || Timestamp::from_micros(1);
+    let mut different = 0;
+    for (workspace, of_workspace) in events.iter().enumerate() {
+        let token = data::token(data::tenant(workspace));
+        let scope = ScopePath::parse(&data::scope(workspace))?;
+        let stores = [lost, restored];
+        let callers = [lost.authenticate(&token, now())?, restored.authenticate(&token, now())?];
+        for event in of_workspace {
+            let question = Question {
+                subject: name(event.number),
+                predicate: None,
+                qualifiers: [].into(),
+                valid_at: Some(now()),
+                known_at: None,
+                limit: 10,
+            };
+            let mut found = Vec::new();
+            for (store, caller) in stores.iter().zip(&callers) {
+                let kept = store.event(caller, event.id, now)?;
+                let answer = event.number.is_multiple_of(PER_FACT);
+                let answer =
+                    answer.then(|| store.ask(caller, &scope, &question, now)).transpose()?;
+                found.push(format!("{kept:?} {answer:?}"));
+            }
+            different += usize::from(found.first() != found.last());
+        }
+    }
+    Ok(different)
 }
 
 /// Some events of each workspace, as evenly as there are any.
@@ -292,6 +329,7 @@ async fn measure(
     let (wrong, looked_for) = wrong(&server, events, &chosen).await?;
     let returned = returned(&server, &chosen).await?;
     drop(server);
+    let (lost_store, new_store) = (open(lost.path())?, open(&data)?);
     Ok(Measurement {
         run,
         events: workload.events,
@@ -304,8 +342,9 @@ async fn measure(
         restore_s: recovery.restore_s,
         recovery_s: recovery.all_s,
         disk: recovery.disk,
-        lost: counts(lost.path())?,
-        restored: counts(&data)?,
+        lost: counts(&lost_store)?,
+        restored: counts(&new_store)?,
+        different: different(&lost_store, &new_store, events)?,
         looked_for,
         wrong,
         returned,
@@ -327,7 +366,9 @@ pub fn metrics(results: &[Measurement]) -> Value {
     let ratio = |run: &Measurement| run.disk.written as f64 / run.checkpoint_bytes as f64;
     let differ = |run: &Measurement| {
         let pairs = run.lost.iter().zip(run.restored);
-        pairs.map(|(lost, restored)| lost.abs_diff(restored)).sum::<usize>() + run.wrong
+        pairs.map(|(lost, restored)| lost.abs_diff(restored)).sum::<usize>()
+            + run.different
+            + run.wrong
     };
     // The oldest that the newest one can be: until the next is due, and has been made.
     let age = |run: &Measurement| run.interval_h + run.backup_s / 3_600.0;

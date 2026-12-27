@@ -1,10 +1,12 @@
-seed = 20261228
+seed = 20261227
 runs = 5
 events = 100000
 facts = 20000
 scopes = 100
 # Erased after each checkpoint, and so by the restore.
 erased = 1000
+# In each run, at least this many of the events left are looked for in every way there is.
+looked_for = 150
 
 # Checked against metrics.json by the merge gate. See acceptance.md.
 [[gate]]

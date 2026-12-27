@@ -68,7 +68,7 @@ restored store serves nothing until it has all of them.
   confirmed. Restoring says so.
 
 ## Checkpoints
-- Made at an interval, 23 hours by default so that the newest is never older than a day, or with `anvaydb backup` while the server is
+- Made at an interval, 23 hours by default so that the newest is normally less than a day old, or with `anvaydb backup` while the server is
   stopped. RocksDB links its files into `checkpoint-staging`, so this takes little space and time.
   What is left of one is removed at the next start. The data directory is the server's own, so nothing else
   belongs in it. If this folder has a file with another name, the store does not open.

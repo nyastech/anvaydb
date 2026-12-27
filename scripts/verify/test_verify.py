@@ -364,6 +364,40 @@ class GateTest(unittest.TestCase):
         for unusable in ([1, True, 5, 0], [True, True, 0, 0], [True, True, 5, -1]):
             self.assertIn("unusable", check(runs, changes + [unusable])[0])
 
+    def test_restore_reports_must_support_their_metrics(self):
+        workload = {"runs": 2, "events": 10, "facts": 2, "scopes": 3, "erased": 1, "looked_for": 4}
+        run = {
+            "events": 10, "facts": 2, "scopes": 3, "erased": 1, "looked_for": 4, "different": 0, "wrong": 0, "returned": 0,
+            "interval_h": 23.0, "backup_s": 36.0, "restore_s": 1.0, "recovery_s": 2.0, "checkpoint_bytes": 100,
+            "lost": [9, 0, 9, 12], "restored": [9, 0, 9, 12], "disk": {"all": 2**20 + 250, "written": 250, "reserved": 2**20},
+        }
+        runs = [run | {"run": number} for number in range(2)]
+        metrics = {
+            "restore_runs": 2, "recovery_max_s": 2.0, "checkpoint_age_max_h": 23.01, "peak_disk_ratio_max": 2.5,
+            "reserved_disk_max_mib": 1.0, "record_mismatches": 0, "erased_returned": 0,
+        }
+        check = lambda runs, metrics=metrics: verify.check_restores(workload, runs, metrics)
+        self.assertEqual(check(runs), [])
+        for name in metrics:
+            self.assertTrue(check(runs, metrics | {name: metrics[name] + 1}))
+        self.rejects(check, runs, (
+            ({"events": 9}, "the workload"),
+            ({"facts": 1}, "the workload"),
+            ({"erased": 0}, "the workload"),
+            ({"lost": [10, 0, 9, 12]}, "the workload"),
+            ({"looked_for": 3}, "what was restored"),
+            ({"checkpoint_bytes": 0}, "what was restored"),
+            ({"recovery_s": float("nan")}, "unusable time"),
+            ({"recovery_s": 0.5}, "unusable time"),
+            ({"restored": [9, 0]}, "unusable records"),
+            ({"restored": [8, 0, 9, 12]}, "record_mismatches"),
+            ({"different": 1}, "record_mismatches"),
+            ({"wrong": 1}, "record_mismatches"),
+            ({"returned": 1}, "erased_returned"),
+            ({"disk": {"all": 0, "written": 0, "reserved": 0}}, "the disk"),
+        ))
+        self.assertIn("exactly once", check(runs[:1] * 2)[0])
+
     def test_erasure_reports_must_support_their_metrics(self):
         workload = {
             "runs": 2, "events": 10, "facts": 2, "scopes": 3, "clients": 4, "sizes": [1, 2, 5],
