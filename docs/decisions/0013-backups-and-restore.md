@@ -101,7 +101,8 @@ restored store serves nothing until it has all of them.
 ## Restoring
 `anvaydb restore` makes a store in an empty folder. It never changes another store.
 
-1. It writes the file `ISOLATED`. While that is there, no server opens the store.
+1. It writes the file `ISOLATED`. While that is there, or what is left of writing it, no server opens
+   the store.
 2. It copies the newest checkpoint, or the one that is named, and checks each file.
 3. It reads the mark, then the ledger from where the checkpoint ends. The hashes must lead to the
    mark exactly. If the mark cannot be reached, or the ledger is short, behind, ahead or
