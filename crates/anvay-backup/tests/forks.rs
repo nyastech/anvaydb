@@ -458,3 +458,26 @@ async fn v10b_09_a_part_lost_after_a_lost_answer_is_stored_again() {
     let restored = restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
     assert_eq!(restored.changes, 3);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_09_what_may_not_survive_a_power_loss_is_not_stored() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.publisher.publish().await.unwrap();
+    shop.put(Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
+    let before = files(&disks.at("ledger")).len();
+    shop.put(Action::Promote, true);
+    let folder = disks.at("ledger").join(shop.store.store_id().to_string());
+    let allow = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    // Files can be made in it, but it cannot be synced.
+    allow(0o300);
+    for _ in 0..2 {
+        shop.publisher.publish().await.unwrap_err();
+        assert_eq!(shop.store.pending_control().unwrap().changes, 1);
+    }
+    allow(0o700);
+    assert_eq!(files(&disks.at("ledger")).len(), before + 1);
+    shop.publisher.publish().await.unwrap();
+    assert_eq!(shop.store.pending_control().unwrap().changes, 0);
+}

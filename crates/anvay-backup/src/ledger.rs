@@ -96,6 +96,11 @@ impl Mark {
         })
     }
 
+    /// Makes sure that this mark survives a power loss, if it was made by a try that failed.
+    pub async fn settle(&self, place: &Place) -> Result<(), BackupError> {
+        place.settle(&mark_key(self.store_id, self.number)).await
+    }
+
     /// Makes this the newest mark, unless there is another one with this number, which it
     /// returns then.
     pub async fn create(&self, place: &Place) -> Result<Option<Self>, BackupError> {

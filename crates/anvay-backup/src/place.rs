@@ -282,11 +282,28 @@ impl Place {
         match self.within(put).await? {
             Ok(_) => Ok(None),
             Err(Error::AlreadyExists { .. }) => {
+                self.settle(key).await?;
                 let there = self.read(key).await?;
                 there.map(Some).ok_or_else(|| self.unexpected(format!("{key} is gone again")))
             }
             Err(error) => Err(self.failed(&error)),
         }
+    }
+
+    /// Has the folders with this key written to the disk. An earlier try can have made the file
+    /// and then failed at that, so that a power loss would take it away again.
+    pub async fn settle(&self, key: &str) -> Result<(), BackupError> {
+        let Some(folder) = self.folder().map(FilePath::to_owned) else { return Ok(()) };
+        let file = folder.join(key);
+        let sync = move || {
+            let within = file.ancestors().skip(1).take_while(|path| path.starts_with(&folder));
+            within.into_iter().try_for_each(|path| std::fs::File::open(path)?.sync_all())
+        };
+        let synced = self.within(spawn_blocking(sync)).await?;
+        let synced = synced.map_err(|_| self.unexpected("a folder was not synced"))?;
+        synced.map_err(|error| {
+            self.failed(&Error::Generic { store: "folder", source: Box::new(error) })
+        })
     }
 
     pub async fn read(&self, key: &str) -> Result<Option<Bytes>, BackupError> {

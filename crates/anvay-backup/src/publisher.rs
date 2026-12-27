@@ -64,6 +64,7 @@ impl Publisher {
         expect_own(&self.store, &mark).await?;
         let (store, sequence) = (Arc::clone(&self.store), mark.head.sequence);
         if blocking(move || store.stored_control()).await? != Some(sequence) {
+            mark.settle(&self.places.mark).await?;
             self.note(sequence).await?;
         }
         self.mark = Some(mark);
