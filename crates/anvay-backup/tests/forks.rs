@@ -10,9 +10,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use anvay_backup::{BackupError, Publisher, Wanted, Watch, restore};
+use anvay_backup::{BackupError, Publisher, Watch};
 use anvay_core::Action;
-use support::{ACTOR, Disks, Shop, assert_isolated, copy_folder, files, restore_newest};
+use support::{
+    ACTOR, Disks, Shop, assert_isolated, copy_folder, files, restore_accepting, restore_newest,
+};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn v10b_06_a_fork_inside_a_longer_part_is_noticed() {
@@ -42,9 +44,8 @@ async fn v10b_06_a_fork_inside_a_longer_part_is_noticed() {
     Publisher::new(Arc::clone(&shop.store), disks.places()).publish().await.unwrap();
     drop((shop, clone));
     use_marks("first-marks");
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
     let to = disks.at("new");
-    assert_isolated(&restore(&disks.places(), &to, accepted).await, &to, "in two ways");
+    assert_isolated(&restore_accepting(&disks.places(), &to).await, &to, "in two ways");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -62,11 +63,10 @@ async fn v10b_06_a_damaged_part_after_the_mark_is_not_passed_over() {
     let part = files(&disks.at("ledger")).pop().unwrap();
     let whole = fs::read(&part).unwrap();
     fs::write(&part, &whole[..whole.len() / 2]).unwrap();
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
     let to = disks.at("new");
-    assert_isolated(&restore(&disks.places(), &to, accepted).await, &to, "a damaged part");
+    assert_isolated(&restore_accepting(&disks.places(), &to).await, &to, "a damaged part");
     fs::write(&part, whole).unwrap();
-    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 1);
+    assert_eq!(restore_accepting(&disks.places(), &to).await.unwrap().changes, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -99,13 +99,12 @@ async fn v10b_06_a_damaged_part_matters_unless_others_have_all_of_it() {
     }
     drop((shop, clone));
     use_marks("older-marks");
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
     let to = disks.at("new");
-    assert_isolated(&restore(&disks.places(), &to, accepted).await, &to, "a damaged part");
+    assert_isolated(&restore_accepting(&disks.places(), &to).await, &to, "a damaged part");
     fs::write(&of_clone, whole).unwrap();
-    assert_isolated(&restore(&disks.places(), &to, accepted).await, &to, "in two ways");
+    assert_isolated(&restore_accepting(&disks.places(), &to).await, &to, "in two ways");
     fs::remove_file(&of_clone).unwrap();
-    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 2);
+    assert_eq!(restore_accepting(&disks.places(), &to).await.unwrap().changes, 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -124,16 +123,15 @@ async fn v10b_06_a_missing_part_after_the_mark_is_not_passed_over() {
     copy_folder(&disks.at("older-marks"), &disks.at("mark"));
     let mut parts = files(&disks.at("ledger"));
     parts.retain(|part| !before.contains(part));
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
     let to = disks.at("new");
     // Right after the mark, and further on.
     for missing in &parts[..2] {
         let whole = fs::read(missing).unwrap();
         fs::remove_file(missing).unwrap();
-        assert_isolated(&restore(&disks.places(), &to, accepted).await, &to, "a gap");
+        assert_isolated(&restore_accepting(&disks.places(), &to).await, &to, "a gap");
         fs::write(missing, whole).unwrap();
     }
-    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 3);
+    assert_eq!(restore_accepting(&disks.places(), &to).await.unwrap().changes, 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -178,8 +176,7 @@ async fn v10b_11_a_new_server_is_noticed_also_if_the_marks_were_set_back() {
         // Marks that are only missing are no other server.
         let missing = watch.check().await.unwrap_err();
         assert!(missing.to_string().contains("is missing"), "{missing}");
-        let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
-        restore(&disks.places(), &disks.at("new"), accepted).await.unwrap();
+        restore_accepting(&disks.places(), &disks.at("new")).await.unwrap();
         assert!(matches!(watch.check().await, Err(BackupError::Replaced)));
         assert!(matches!(shop.publisher.check().await, Err(BackupError::Replaced)));
     }
@@ -208,8 +205,7 @@ async fn v10b_06_a_damaged_part_does_not_matter_if_others_have_all_of_it() {
     use_marks("older-marks");
     drop((shop, unaware));
     fs::write(&parts[0], "damaged").unwrap();
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
-    let done = restore(&disks.places(), &disks.at("new"), accepted).await.unwrap();
+    let done = restore_accepting(&disks.places(), &disks.at("new")).await.unwrap();
     assert_eq!(done.changes, 2);
 }
 
@@ -241,8 +237,7 @@ async fn v10b_06_marks_that_were_set_back_hide_no_newer_server() {
     let after = disks.at("fourth");
     let restored = restore_newest(&disks.places(), &after).await;
     assert_isolated(&restored, &after, "of a server that no mark knows");
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
-    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 1);
+    assert_eq!(restore_accepting(&disks.places(), &to).await.unwrap().changes, 1);
 }
 
 /// A server makes three changes. Then the marks are set back, and one on a copy of its disk
@@ -292,8 +287,7 @@ async fn v10b_06_marks_that_were_set_back_hide_no_copy_of_the_same_disk() {
         let is_named = |part: &&PathBuf| why.contains(part.file_name().unwrap().to_str().unwrap());
         assert_eq!((lost.len(), lost.iter().filter(is_named).count()), (3, 3), "{why}");
     }
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
-    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 2);
+    assert_eq!(restore_accepting(&disks.places(), &to).await.unwrap().changes, 2);
     // That is known from then on.
     restore_newest(&disks.places(), &disks.at("later")).await.unwrap();
 }
@@ -308,8 +302,7 @@ async fn v10b_06_after_a_refusal_the_right_marks_can_be_put_back() {
     fs::remove_dir_all(disks.at("mark")).unwrap();
     fs::rename(disks.at("right-marks"), disks.at("mark")).unwrap();
     // This leaves out the changes of the copy.
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
-    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 3);
+    assert_eq!(restore_accepting(&disks.places(), &to).await.unwrap().changes, 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -375,6 +368,44 @@ async fn v10b_05_another_way_through_the_ledger_is_found() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn v10b_05_parts_that_overlap_make_up_for_a_lost_one() {
+    let disks = Disks::new();
+    let use_marks = |name: &str| {
+        fs::remove_dir_all(disks.at("mark")).unwrap();
+        copy_folder(&disks.at(name), &disks.at("mark"));
+    };
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    copy_folder(&disks.at("mark"), &disks.at("marks-at-0"));
+    let publish = async |shop: &Shop| {
+        let before = files(&disks.at("ledger"));
+        let mut unaware = Publisher::new(Arc::clone(&shop.store), disks.places());
+        unaware.publish().await.unwrap();
+        let mut made = files(&disks.at("ledger"));
+        made.retain(|part| !before.contains(part));
+        made.pop().unwrap()
+    };
+    // 1, then 1 to 2, and 2 to 3, as if some marks had not been seen.
+    shop.put(Action::Promote, false);
+    let first = publish(&shop).await;
+    copy_folder(&disks.at("mark"), &disks.at("marks-at-1"));
+    use_marks("marks-at-0");
+    shop.put(Action::Operate, true);
+    let both = publish(&shop).await;
+    use_marks("marks-at-1");
+    shop.put(Action::Promote, true);
+    publish(&shop).await;
+    drop(shop);
+    fs::remove_file(first).unwrap();
+    let done = restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
+    assert_eq!(done.changes, 3);
+    // Without that one too, nothing has the first change.
+    fs::remove_file(both).unwrap();
+    let to = disks.at("newer");
+    assert_isolated(&restore_newest(&disks.places(), &to).await, &to, "no intact entries");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn v10b_06_a_ledger_that_was_cut_in_a_write_is_not_accepted() {
     let disks = Disks::new();
     let mut shop = Shop::new(&disks.at("data"), disks.places());
@@ -404,12 +435,11 @@ async fn v10b_06_a_ledger_that_was_cut_in_a_write_is_not_accepted() {
     fs::write(part.with_file_name(name), text).unwrap();
     let whole = fs::read(&part).unwrap();
     fs::remove_file(&part).unwrap();
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
     let to = disks.at("new");
-    let cut = restore(&disks.places(), &to, accepted).await;
+    let cut = restore_accepting(&disks.places(), &to).await;
     assert_isolated(&cut, &to, "in the middle of a write");
     fs::write(&part, whole).unwrap();
-    let done = restore(&disks.places(), &to, accepted).await.unwrap();
+    let done = restore_accepting(&disks.places(), &to).await.unwrap();
     assert_eq!(done.changes, entries.len() as u64);
 }
 

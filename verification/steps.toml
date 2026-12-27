@@ -92,3 +92,9 @@ id = "V10b"
 parent = "V10"
 phase = 7
 title = "Erasures and access after a restore"
+
+[[step]]
+id = "V11"
+parent = "V11"
+phase = 7
+title = "Faults during backups, restores and upgrades"

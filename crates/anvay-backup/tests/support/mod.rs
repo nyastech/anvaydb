@@ -1,5 +1,6 @@
 //! A store with three places outside it.
 #![allow(dead_code)] // Each test file uses its own part of these helpers.
+#![allow(clippy::panic)]
 
 pub mod bucket;
 
@@ -135,6 +136,16 @@ impl Shop {
 
 pub async fn restore_newest(places: &Places, to: &Path) -> Result<Restored, BackupError> {
     restore(places, to, Wanted::default()).await
+}
+
+/// Restores, and accepts what the first try names if that is all that keeps it from ending.
+pub async fn restore_accepting(places: &Places, to: &Path) -> Result<Restored, BackupError> {
+    let code = match restore_newest(places, to).await {
+        Err(BackupError::Unmarked { code, .. }) => code,
+        Err(other) => return Err(other),
+        Ok(done) => panic!("there was nothing to accept: {done:?}"),
+    };
+    restore(places, to, Wanted { accept_unmarked: Some(code), ..Wanted::default() }).await
 }
 
 /// Requires that the restore did not finish, for this reason, and that no server opens it.

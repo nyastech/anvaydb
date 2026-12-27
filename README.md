@@ -177,7 +177,7 @@ anvaydb serve --data-dir ./data \
   --backup-url s3://backups/shop --ledger-url s3://ledger/shop --mark-url file:///mnt/other/mark
 ```
 
-- A checkpoint is made each day, and the newest 7 are kept. See `--backup-interval` and
+- A checkpoint is made every 23 hours, so that the newest is normally less than a day old, and the newest 7 are kept. See `--backup-interval` and
   `--backup-keep`. **Until a checkpoint is deleted, it still has what was erased since.**
 - The three places must differ. Put them on different machines or accounts, or losing one can mean
   losing all. A folder must exist. For a mounted disk, use a folder on it, so that
@@ -212,6 +212,8 @@ anvaydb restore --data-dir ./restored \
   the restored one.
 - `anvaydb backup` makes a checkpoint while the server is stopped. See
   [decision 0013](docs/decisions/0013-backups-and-restore.md).
+- Before an upgrade, make a checkpoint. What happens then, and when a disk is full, is in
+  [decision 0014](docs/decisions/0014-upgrades-and-full-disks.md).
 
 ## Search by meaning
 

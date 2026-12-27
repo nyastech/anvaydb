@@ -24,7 +24,7 @@ const REQUESTS_PER_SECOND: u32 = 25;
 /// The pause from the start of one erasure to that of the next.
 const PAUSE: Duration = Duration::from_millis(250);
 /// One event in so many has a fact that rests on it alone.
-const PER_FACT: usize = 5;
+pub const PER_FACT: usize = 5;
 /// Of a large erasure, this many events are looked for afterwards.
 const LOOKED_FOR: usize = 20;
 /// Workspace 0 has enough events for the largest erasure, and the next ones for the
@@ -73,13 +73,13 @@ pub struct Measurement {
     peak_rss_kib: u64,
 }
 
-struct Event {
-    number: usize,
-    id: Uuid,
+pub struct Event {
+    pub number: usize,
+    pub id: Uuid,
 }
 
 /// The events of each workspace.
-type Events = Vec<Vec<Event>>;
+pub type Events = Vec<Vec<Event>>;
 /// When each erasure of an event was acknowledged.
 type Gone = Mutex<HashMap<String, Instant>>;
 
@@ -89,7 +89,7 @@ enum Done {
 }
 
 /// A word that only this event has.
-fn name(number: usize) -> String {
+pub fn name(number: usize) -> String {
     format!("event{number}n")
 }
 
@@ -129,7 +129,7 @@ fn fact(event: &Event, workspace: usize) -> Result<FactRequest> {
     })
 }
 
-async fn fill(program: &Path, dir: &Path, count: usize) -> Result<Events> {
+pub async fn fill(program: &Path, dir: &Path, count: usize) -> Result<Events> {
     let (store, callers) = data::store(dir)?;
     grant_all(&store, &callers)?;
     let mut random = Random::new(SEED + 3);
@@ -219,9 +219,9 @@ async fn request(
     Ok(Done::Recall { time, correct: answer.is_some(), visible })
 }
 
-/// Looks for an erased event in every way there is. Returns how often it was found, or
-/// `None` if a request failed.
-async fn look(server: &Server, workspace: usize, event: &Event) -> Result<Option<usize>> {
+/// Looks for an event by its ID, for its fact by a question, and for both by a search.
+/// Returns whether each found it, or `None` if a request failed.
+pub async fn look(server: &Server, workspace: usize, event: &Event) -> Result<Option<[bool; 4]>> {
     let id = event.id.to_string();
     let looked = server.get(workspace, &format!("/v1/events/{id}")).await?.status().as_u16();
     let question = json!({ "scope": data::scope(workspace), "subject": name(event.number) });
@@ -236,13 +236,17 @@ async fn look(server: &Server, workspace: usize, event: &Event) -> Result<Option
     let some = |list: Option<&Value>| list.and_then(Value::as_array).is_none_or(|l| !l.is_empty());
     let subject = format!("\"{}\"", name(event.number));
     let facts = recalled.pointer("/layers/facts").map_or_default(Value::to_string);
-    let found = [
+    Ok(Some([
         looked == 200,
         some(answer.get("claims")),
         ids(&recalled).contains(&id.as_str()),
         facts.contains(&subject),
-    ];
-    Ok(Some(found.into_iter().filter(|found| *found).count()))
+    ]))
+}
+
+/// How many of the ways found it.
+pub fn times(found: [bool; 4]) -> usize {
+    found.into_iter().filter(|found| *found).count()
 }
 
 struct Erasing {
@@ -292,7 +296,7 @@ impl Erasing {
         for event in chosen.iter().step_by(chosen.len().div_ceil(LOOKED_FOR)) {
             self.looked_for += 1;
             match look(server, workspace, event).await? {
-                Some(found) => self.visible += found,
+                Some(found) => self.visible += times(found),
                 None => self.errors += 1,
             }
         }

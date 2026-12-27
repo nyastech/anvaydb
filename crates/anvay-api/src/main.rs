@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anvay_api::{Backups, Config, Limits, Models, check_ledger, try_back_up};
-use anvay_backup::{Places, Publisher, Wanted};
+use anvay_backup::{Code, Places, Publisher, Wanted};
 use anvay_core::{Action, Grant, Principal, ScopePath};
 use anvay_embedding::Embeddings;
 use anvay_index::TextIndex;
@@ -70,8 +70,9 @@ struct ServeOptions {
     places: PlaceOptions,
     #[command(flatten)]
     keep: KeepOptions,
-    /// Seconds between two checkpoints.
-    #[arg(long, env = "ANVAY_BACKUP_INTERVAL", default_value_t = 86_400,
+    /// Seconds between two checkpoints. Making one takes time too, so by default this is an
+    /// hour less than the day that the newest one may be old.
+    #[arg(long, env = "ANVAY_BACKUP_INTERVAL", default_value_t = 82_800,
         value_parser = clap::value_parser!(u64).range(60..=31_536_000))]
     backup_interval: u64,
     /// Gives up the backups that this store had. Without the three URLs, an erasure stays at
@@ -112,11 +113,11 @@ struct RestoreOptions {
     /// Needed only if there are checkpoints of several stores.
     #[arg(long)]
     store_id: Option<Uuid>,
-    /// Also apply the last changes of the ledger if they have no mark. Whoever can write
-    /// to the ledger could have added them, so look at them first. This also gives up the
-    /// other changes that the error names, for good.
-    #[arg(long)]
-    accept_unmarked: bool,
+    /// The code from the error of an earlier try. This applies the last changes of the ledger
+    /// although they have no mark. Whoever can write to the ledger could have added them, so
+    /// look at them first. It also gives up the other changes that the error names, for good.
+    #[arg(long, value_name = "CODE")]
+    accept_unmarked: Option<Code>,
 }
 
 #[derive(Subcommand)]

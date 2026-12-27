@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """V09a-13 and V09a-14: builds the image and runs the documented container
-example on it. Also measures clean starts. Writes JUnit and metrics for the
+example on it. Also measures clean starts, and runs V11 of `disks.py`. Writes JUnit and metrics for the
 evidence record. Every container, volume and image it makes is removed again."""
 
 import argparse
 import json
 import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,12 +18,14 @@ import urllib.request
 from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
+import disks
+
 CHECKOUT = Path(__file__).resolve().parents[2]
 SCOPE = "org:demo/dept:sales/agent:prospector"
 READY_SECONDS = 30
 INDEXED_SECONDS = 15
 IDLE_SECONDS = 5
-SERVE = ["serve", "--data-dir", "/data", "--profile", "demo"]
+SERVE = ("serve", "--data-dir", "/data", "--profile", "demo")
 
 
 def docker_command() -> list[str]:
@@ -53,15 +56,17 @@ class Lab:
     def build(self) -> None:
         self.run("build", "-t", self.image, ".")
 
-    def volume(self) -> str:
+    def volume(self, *options: str) -> str:
         self.made += 1
         name = f"{self.name}-{self.made}"
-        self.run("volume", "create", name)
+        self.run("volume", "create", *options, name)
         self.volumes.append(name)
         return name
 
-    def start(self, volume: str, *, token: bool = True, options: tuple[str, ...] = ()) -> str:
-        """Starts the documented command and returns the container's name."""
+    def start(
+        self, volume: str, *, token: bool = True, options: tuple[str, ...] = (), command: tuple[str, ...] = SERVE
+    ) -> str:
+        """Starts the documented command, or another, and returns the container's name."""
         self.made += 1
         name = f"{self.name}-{self.made}"
         self.containers.append(name)
@@ -72,7 +77,7 @@ class Lab:
                 env.flush()
             self.run(
                 "run", "-d", "--name", name, "-p", "127.0.0.1::3141", "-v", f"{volume}:/data",
-                "--env-file", env.name, *options, self.image, *SERVE,
+                "--env-file", env.name, *options, self.image, *command,
             )
         return name
 
@@ -116,11 +121,15 @@ class Lab:
         except urllib.error.HTTPError as error:
             return error.code, json.load(error)
 
-    def clean(self) -> None:
+    def clear(self) -> None:
         for name in self.containers:
             self.run("rm", "-f", name, check=False)
         for name in self.volumes:
             self.run("volume", "rm", "-f", name, check=False)
+        self.containers, self.volumes = [], []
+
+    def clean(self) -> None:
+        self.clear()
         self.run("image", "rm", "-f", self.image, check=False)
 
 
@@ -239,6 +248,8 @@ def main() -> int:
     parser.add_argument("--starts", type=int, default=5)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
+    # So that a run that is stopped also removes what it made.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     lab = Lab()
     failures, cases, starts = 0, [], []
     try:
@@ -247,6 +258,7 @@ def main() -> int:
         for name, case in (
             ("v09a_13_the_documented_container_example_works", documented_example),
             ("v09a_14_the_container_is_safe_by_default", safe_defaults),
+            *disks.CASES,
         ):
             began, failure = time.monotonic(), ""
             try:
@@ -255,6 +267,9 @@ def main() -> int:
                 failures += 1
                 failure = f"<failure message={quoteattr(traceback.format_exc())}/>"
                 traceback.print_exc()
+            finally:
+                # What is left would slow the next case and the clean starts down.
+                lab.clear()
             seconds = time.monotonic() - began
             cases.append(f'<testcase classname="container" name="{name}" time="{seconds:.3f}">{failure}</testcase>')
         starts = [clean_start(lab) for _ in range(args.starts)]

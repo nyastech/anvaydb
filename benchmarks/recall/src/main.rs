@@ -1,6 +1,6 @@
 //! Measures the text index, how soon events become searchable, and recall under
 //! load. Prints JSON. See `verification/V05a`, `V03b`, `V06a`,
-//! `V07`, `V08a`, `V09a`, `V09b` and `V10a`.
+//! `V07`, `V08a`, `V09a`, `V09b`, `V10a` and `V11`.
 
 mod beliefs;
 mod data;
@@ -14,6 +14,7 @@ mod policies;
 mod provider;
 mod quality;
 mod recall;
+mod restore;
 mod server;
 mod split;
 mod vectors;
@@ -43,6 +44,7 @@ enum Measure {
     Hybrid,
     Facts,
     Erase,
+    Restore,
     Beliefs,
     /// Prints the address of a synthetic embedding provider, and serves it until
     /// stopped.
@@ -170,6 +172,13 @@ async fn measure_erasures(args: &Args) -> Result<()> {
     outcome
 }
 
+async fn measure_restores(args: &Args) -> Result<()> {
+    let mut runs = Vec::new();
+    let outcome = restore::run(args, &mut runs).await;
+    report(args, "restores", &outcome, &runs, &restore::metrics(&runs))?;
+    outcome
+}
+
 async fn measure_beliefs(args: &Args) -> Result<()> {
     let (mut runs, mut decided) = (Vec::new(), Vec::new());
     let outcome = beliefs::run(args, &mut runs, &mut decided).await;
@@ -211,6 +220,7 @@ async fn main() -> Result<()> {
         }
         Measure::Facts => measure_facts(&args).await,
         Measure::Erase => measure_erasures(&args).await,
+        Measure::Restore => measure_restores(&args).await,
         Measure::Beliefs => measure_beliefs(&args).await,
         Measure::Hybrid => measure_hybrid(&args).await,
         Measure::Provider => serve_provider().await,

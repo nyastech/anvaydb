@@ -654,6 +654,44 @@ def check_erasures(workload: dict, runs: list, shares: list, metrics: dict) -> l
     })
 
 
+def check_restores(workload: dict, runs: list, metrics: dict) -> list[str]:
+    counts = ("run", "events", "facts", "scopes", "erased", "checkpoint_bytes", "looked_for", "different", "wrong", "returned")
+    if problem := problem_in_runs(runs, counts, ()):
+        return [problem]
+    if sorted(run["run"] for run in runs) != list(range(workload["runs"])):
+        return ["raw report does not hold each run exactly once"]
+    for run in runs:
+        number, disk = run["run"], run["disk"]
+        if any(run[name] != workload[name] for name in ("events", "facts", "scopes", "erased")):
+            return [f"run {number} did not measure the workload"]
+        if not run["checkpoint_bytes"] or run["looked_for"] < workload["looked_for"]:
+            return [f"run {number} did not look at what was restored"]
+        if not all(is_time(run[name]) for name in ("interval_h", "backup_s", "restore_s", "recovery_s")):
+            return [f"run {number} holds an unusable time"]
+        if not run["restore_s"] < run["recovery_s"]:
+            return [f"run {number} holds an unusable time"]
+        both = run["lost"] + run["restored"]
+        if len(run["lost"]) != 4 or len(run["restored"]) != 4 or not all(is_count(count + 1) for count in both):
+            return [f"run {number} holds unusable records"]
+        if run["lost"][0] != run["events"] - run["erased"]:
+            return [f"run {number} did not measure the workload"]
+        if not is_count(disk["written"]) or not is_count(disk["reserved"] + 1):
+            return [f"run {number} did not look at the disk"]
+        # Each is the most that was seen at any time.
+        if not max(disk["written"], disk["reserved"]) <= disk["all"] <= disk["written"] + disk["reserved"]:
+            return [f"run {number} did not look at the disk"]
+    differ = lambda run: sum(abs(lost - new) for lost, new in zip(run["lost"], run["restored"]))
+    return unlike(metrics, {
+        "restore_runs": len(runs),
+        "recovery_max_s": max(run["recovery_s"] for run in runs),
+        "checkpoint_age_max_h": max(run["interval_h"] + run["backup_s"] / 3600 for run in runs),
+        "peak_disk_ratio_max": max(run["disk"]["written"] / run["checkpoint_bytes"] for run in runs),
+        "reserved_disk_max_mib": max(run["disk"]["reserved"] / 2**20 for run in runs),
+        "record_mismatches": sum(differ(run) + run["different"] + run["wrong"] for run in runs),
+        "erased_returned": sum(run["returned"] for run in runs),
+    })
+
+
 def ratio_change(rows: list) -> float:
     """The upper end of the 95% interval of the change of a ratio of sums. Each row has its
     group, and for both kinds whether it counts and whether it hits. A group counts as one
@@ -753,7 +791,7 @@ def check_raw(
     index, visibility, recalls, starts = [], [], [], []
     batches, vectors, hybrid, quality = [], [], [], None
     facts, changes, erasures, model = [], [], [], []
-    beliefs, decided, answers = [], [], []
+    beliefs, decided, answers, restores = [], [], [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -780,6 +818,7 @@ def check_raw(
         beliefs += report.get("beliefs", [])
         decided += report.get("decided", [])
         answers += report.get("answers", [])
+        restores += report.get("restores", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
@@ -802,6 +841,8 @@ def check_raw(
         return check_suggestions(workload, answers, metrics)
     if "erasures" in workload:
         return check_erasures(workload, erasures, model, metrics)
+    if "erased" in workload:
+        return check_restores(workload, restores, metrics)
     if "backlog" in workload:
         return check_backlogs(workload, backlogs, metrics)
     if "profiles" in workload:

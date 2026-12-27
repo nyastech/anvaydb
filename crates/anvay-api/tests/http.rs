@@ -215,7 +215,7 @@ async fn v01a_07_08_readiness_follows_the_durable_write_path() {
 
     let hook = |point| match point {
         FaultPoint::BeforeCommit => Err(StoreError::Inconsistent("injected")),
-        FaultPoint::AfterCommit => Ok(()),
+        FaultPoint::BeforeFamily | FaultPoint::AfterCommit => Ok(()),
     };
     let options = Options { fault: Some(Box::new(hook)), ..Options::default() };
     let base = serve(Store::open(dir.path(), options).unwrap()).await;

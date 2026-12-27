@@ -8,8 +8,9 @@ use anvay_embedding::{Suggestion, Suggestions};
 use anvay_storage::{Identity, Store, StoreError};
 use anvay_worker::now;
 use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, Request, State};
+use axum::extract::{FromRequestParts, Path, Request, State};
 use axum::http::header::CONTENT_TYPE;
+use axum::http::request::Parts;
 use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout_at};
@@ -98,14 +99,33 @@ fn body(suggestion: &Suggestion) -> SuggestionBody<'_> {
     }
 }
 
+/// The verified caller, and until when the model must be asked. Finding out who calls can take
+/// long too, as when the disk is slow, so the time begins before that.
+pub struct Timed {
+    identity: Identity,
+    until: Instant,
+}
+
+impl FromRequestParts<AppState> for Timed {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(
+        parts: &mut Parts, state: &AppState,
+    ) -> Result<Self, Self::Rejection> {
+        let until = Instant::now() + PATIENCE;
+        let caller = timeout_at(until, Caller::from_request_parts(parts, state)).await;
+        let Caller(identity) = caller.map_err(|_| ApiError::busy())??;
+        Ok(Self { identity, until })
+    }
+}
+
 pub async fn suggest(
-    State(state): State<AppState>, Caller(identity): Caller,
+    State(state): State<AppState>, Timed { identity, until }: Timed,
     path: Result<Path<String>, PathRejection>, request: Request,
 ) -> Result<impl IntoResponse, ApiError> {
     let suggester = state.suggester.as_ref().ok_or_else(ApiError::suggestions_off)?;
     let id = event_id(path)?;
     let most = MAX_REPLY + 6 * suggester.model().len();
-    let until = Instant::now() + PATIENCE;
     timeout_at(until, skip_body(request)).await.map_err(|_| ApiError::body_timeout())??;
     // Before the event is read, so that waiting requests hold no text, and before the model
     // is paid. The place comes first, so that they hold no memory for replies either.

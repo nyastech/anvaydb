@@ -1,0 +1,11 @@
+{
+  "metrics": {
+    "checkpoint_age_max_h": 23.000240773733612,
+    "erased_returned": 0,
+    "peak_disk_ratio_max": 2.0662190321833758,
+    "record_mismatches": 0,
+    "recovery_max_s": 24.357592927,
+    "reserved_disk_max_mib": 78.390625,
+    "restore_runs": 5
+  }
+}

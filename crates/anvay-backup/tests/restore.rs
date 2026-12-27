@@ -16,7 +16,10 @@ use store::NOW;
 use store::erasures::{left_in_files, purge, rewrite};
 use store::facts::scope;
 use support::bucket::{self, Bucket};
-use support::{BUCKETS, Disks, OTHER, Shop, assert_isolated, copy_folder, files, restore_newest};
+use support::{
+    BUCKETS, Disks, OTHER, Shop, assert_isolated, copy_folder, files, restore_accepting,
+    restore_newest,
+};
 use uuid::Uuid;
 
 /// Is in time before the files are copied, but not after.
@@ -115,9 +118,8 @@ async fn v10b_03_04_06_a_ledger_and_mark_that_do_not_agree_isolate_the_store() {
     let ahead = restore_newest(&places("ledger", "older-mark"), &to).await;
     assert_isolated(&ahead, &to, "1 changes after its mark");
     // Told to accept it, and also with the right mark, it goes on and ends.
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
     let other = disks.at("accepted");
-    let done = restore(&places("ledger", "older-mark"), &other, accepted).await.unwrap();
+    let done = restore_accepting(&places("ledger", "older-mark"), &other).await.unwrap();
     assert_eq!(done.changes, 5);
     let done = restore_newest(&places("ledger", "mark"), &to).await.unwrap();
     assert_eq!(done.changes, 5);
@@ -316,8 +318,10 @@ async fn v10b_06_15_accepting_unmarked_changes_can_be_continued() {
     fs::remove_dir_all(disks.at("mark")).unwrap();
     fs::rename(disks.at("older-mark"), disks.at("mark")).unwrap();
     let marks = disks.marks()[0].parent().unwrap().to_owned();
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
     let to = disks.at("new");
+    let refused = restore_newest(&disks.places(), &to).await;
+    let Err(BackupError::Unmarked { code, .. }) = refused else { panic!("{refused:?}") };
+    let accepted = Wanted { accept_unmarked: Some(code), ..Wanted::default() };
     // The new mark cannot be made, once all is applied.
     fs::set_permissions(&marks, fs::Permissions::from_mode(0o500)).unwrap();
     let stopped = restore(&disks.places(), &to, accepted).await;
@@ -367,8 +371,7 @@ async fn v10b_06_11_what_a_refused_copy_left_in_the_ledger_can_be_passed_over() 
         &to,
         "changes that do not follow the mark",
     );
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
-    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 1);
+    assert_eq!(restore_accepting(&disks.places(), &to).await.unwrap().changes, 1);
     let shop = Shop::reopen(&to, disks.places());
     let may = |action| shop.store.check_access(&shop.caller, &scope(store::SCOPE), action, || NOW);
     may(Action::Promote).unwrap();
@@ -434,8 +437,7 @@ async fn v10b_06_a_part_that_begins_before_the_mark_is_not_left_out() {
     drop((shop, unaware));
     let to = disks.at("new");
     assert_isolated(&restore_newest(&disks.places(), &to).await, &to, "1 changes after its mark");
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
-    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 2);
+    assert_eq!(restore_accepting(&disks.places(), &to).await.unwrap().changes, 2);
     promote(&Shop::reopen(&to, disks.places())).unwrap_err();
 }
 
@@ -456,8 +458,7 @@ async fn v10b_06_marks_from_before_another_restore_do_not_undo_what_came_after()
     copy_folder(&disks.at("older-marks"), &disks.at("mark"));
     let to = disks.at("third");
     assert_isolated(&restore_newest(&disks.places(), &to).await, &to, "1 changes after its mark");
-    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
-    restore(&disks.places(), &to, accepted).await.unwrap();
+    restore_accepting(&disks.places(), &to).await.unwrap();
     let third = Shop::reopen(&to, disks.places());
     let may =
         third.store.check_access(&third.caller, &scope(store::SCOPE), Action::Promote, || NOW);
