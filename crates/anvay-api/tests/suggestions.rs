@@ -7,7 +7,7 @@ mod support;
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anvay_api::{Config, Limits, Models};
 use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp};
@@ -17,7 +17,7 @@ use model::{Behaviour, Model, NAME, list, proposal};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
 use support::{ACTOR, Running, SCOPE, TOKEN, assert_error, body, capture, event_id, lookup};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
 
@@ -384,6 +384,32 @@ async fn v08b_09_a_caller_that_sent_a_late_body_frees_its_place_too() {
         .body("x".repeat(2_000));
     assert_error(long.send().await.unwrap(), 413, "PAYLOAD_TOO_LARGE").await;
     assert_eq!(setup.model.calls(), 3);
+    setup.running.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v08b_09_a_late_body_and_the_wait_for_a_place_share_the_time() {
+    let setup = start(tempfile::tempdir().unwrap()).await;
+    let id = setup.add(REVIEW).await;
+    setup.model.set(Behaviour::Wait(list(&[proposal()])));
+    let waiting = [setup.spawn(TOKEN, &id), setup.spawn(TOKEN, &id)];
+    setup.model.wait_for(2).await;
+    let begun = Instant::now();
+    let mut client = TcpStream::connect(setup.base.strip_prefix("http://").unwrap()).await.unwrap();
+    let head = format!(
+        "POST /v1/events/{id}/suggest-reviews HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\
+         Authorization: Bearer {TOKEN}\r\nContent-Length: 2\r\n\r\n"
+    );
+    client.write_all(head.as_bytes()).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    client.write_all(b"{}").await.unwrap();
+    let mut reply = String::new();
+    client.read_to_string(&mut reply).await.unwrap();
+    assert!(reply.starts_with("HTTP/1.1 503") && reply.contains("SERVER_BUSY"), "{reply}");
+    // With 5 seconds for each, it would take 8.
+    assert!(begun.elapsed() < Duration::from_secs(7), "{:?}", begun.elapsed());
+    assert_eq!(setup.model.calls(), 2);
+    waiting.iter().for_each(tokio::task::JoinHandle::abort);
     setup.running.stop().await;
 }
 
