@@ -36,8 +36,8 @@ const CHECKPOINT_AFTER_FAILURE: Duration = Duration::from_secs(300);
 pub struct Made(Arc<AtomicI64>);
 
 impl Made {
-    fn set(&self, at: Timestamp) {
-        self.0.store(at.as_micros(), Ordering::Relaxed);
+    fn set(&self, at: Option<Timestamp>) {
+        self.0.store(at.map_or(0, Timestamp::as_micros), Ordering::Relaxed);
     }
 
     pub fn newest(&self) -> Option<Timestamp> {
@@ -181,8 +181,10 @@ async fn make_checkpoints(
 async fn make_next(
     ledger: &mut Ledger, places: &Places, interval: Duration, keep: usize, made: &Made,
 ) -> Result<Kept, BackupError> {
-    if let Some(newest) = newest_made_at(places, ledger.store.store_id()).await? {
-        made.set(newest);
+    let newest = newest_made_at(places, ledger.store.store_id()).await?;
+    // Also if there is none any more, or its age would be told although it is gone.
+    made.set(newest);
+    if let Some(newest) = newest {
         let age = now().as_micros().saturating_sub(newest.as_micros());
         let age = Duration::from_micros(u64::try_from(age).unwrap_or(0));
         sleep(interval.saturating_sub(age)).await;
@@ -190,7 +192,7 @@ async fn make_next(
     let at = now();
     let store = Arc::clone(&ledger.store);
     let kept = back_up(&store, places, keep, at, ledger).await?;
-    made.set(at);
+    made.set(Some(at));
     Ok(kept)
 }
 
@@ -238,6 +240,8 @@ impl Cover for Ledger {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::path::Path;
+
     use anvay_backup::{Keys, Urls, Wanted, restore};
     use anvay_index::TextIndex;
     use anvay_storage::Options;
@@ -248,22 +252,31 @@ mod tests {
     use super::*;
     use crate::{Config, Limits, Models, serve};
 
+    fn places(disks: &Path) -> Arc<Places> {
+        let url = |name| {
+            let folder = disks.join(name);
+            std::fs::create_dir(&folder).unwrap();
+            Some((format!("file://{}", folder.display()), Keys::default()))
+        };
+        let urls = Urls { backup: url("checkpoints"), ledger: url("ledger"), mark: url("mark") };
+        Arc::new(Places::new(urls, &disks.join("data")).unwrap().unwrap())
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn v10b_11_a_server_also_stops_if_a_checkpoint_finds_it_was_replaced() {
         let disks = tempfile::tempdir().unwrap();
         let at = |name: &str| disks.path().join(name);
-        let url = |name| {
-            std::fs::create_dir(at(name)).unwrap();
-            Some((format!("file://{}", at(name).display()), Keys::default()))
-        };
-        let urls = Urls { backup: url("checkpoints"), ledger: url("ledger"), mark: url("mark") };
-        let places = Arc::new(Places::new(urls, &at("data")).unwrap().unwrap());
+        let places = places(disks.path());
         let store = Arc::new(Store::open(&at("data"), Options::default()).unwrap());
         // It has nothing to store, so it does not look at the mark for that.
         let mut publisher = Publisher::new(Arc::clone(&store), Arc::clone(&places));
         back_up(&store, &places, 7, now(), &mut publisher).await.unwrap();
         restore(&places, &at("new"), Wanted::default()).await.unwrap();
         let backups = Backups::new(publisher, places, Duration::ZERO, 7);
+        // Its only checkpoint is gone by now.
+        let made = backups.made();
+        made.set(Some(now()));
+        std::fs::remove_dir_all(at("checkpoints").join(store.store_id().to_string())).unwrap();
         let index = Arc::new(TextIndex::open(Arc::clone(&store), &at("data")));
         let config = Config {
             processor: Fingerprinter,
@@ -283,6 +296,7 @@ mod tests {
         // Before it looks for this alone.
         let ended = timeout(CHECK / 2, served).await.unwrap();
         assert!(matches!(ended, Err(ServeError::Replaced)));
+        assert_eq!(made.newest(), None);
         // Nothing goes on after that, although this runtime does.
         let mut said = Vec::new();
         let closed = timeout(Duration::from_secs(5), client.read_to_end(&mut said)).await;

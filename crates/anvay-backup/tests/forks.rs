@@ -242,3 +242,42 @@ async fn v10b_06_marks_that_were_set_back_hide_no_newer_server() {
     let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
     assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 1);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_05_another_way_through_the_ledger_is_found() {
+    let disks = Disks::new();
+    let use_marks = |name: &str| {
+        fs::remove_dir_all(disks.at("mark")).unwrap();
+        copy_folder(&disks.at(name), &disks.at("mark"));
+    };
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    let before = files(&disks.at("ledger"));
+    copy_folder(&disks.at("mark"), &disks.at("marks-at-0"));
+    let publish = async |shop: &Shop| {
+        let mut unaware = Publisher::new(Arc::clone(&shop.store), disks.places());
+        unaware.publish().await.unwrap();
+    };
+    for _ in 1..=3 {
+        shop.put(Action::Promote, false);
+    }
+    publish(&shop).await;
+    copy_folder(&disks.at("mark"), &disks.at("marks-at-3"));
+    let mut first = files(&disks.at("ledger"));
+    first.retain(|part| !before.contains(part));
+    // Each time as if the mark of the one before had not been seen: 1 to 4, 4 to 5, and 5.
+    shop.put(Action::Promote, false);
+    use_marks("marks-at-0");
+    publish(&shop).await;
+    copy_folder(&disks.at("mark"), &disks.at("marks-at-4"));
+    shop.put(Action::Promote, true);
+    for marks in ["marks-at-3", "marks-at-4"] {
+        use_marks(marks);
+        publish(&shop).await;
+    }
+    assert_eq!(files(&disks.at("ledger")).len(), before.len() + 4);
+    // Without 1 to 3, the part from 4 to 5 leads nowhere.
+    fs::remove_file(&first[0]).unwrap();
+    let done = restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
+    assert_eq!(done.changes, 5);
+}

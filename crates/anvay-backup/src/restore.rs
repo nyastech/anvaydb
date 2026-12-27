@@ -280,31 +280,42 @@ async fn marked(
         return Err(isolated("the mark is older than the checkpoint"));
     }
     let mut ends: BTreeMap<_, Vec<&Part>> = BTreeMap::new();
-    for part in parts {
+    // They are in order, and the last of a list is tried first. That is to be the longest.
+    for part in parts.iter().rev() {
         ends.entry(part.end()).or_default().push(part);
     }
-    let (mut way, mut at) = (Vec::new(), mark);
-    while at.sequence > own.sequence {
-        let mut before = None;
+    let ending = |at: ControlHead| {
         let hash = at.hash.to_string();
-        for part in ends.get(&(at.sequence, hash.as_str())).into_iter().flatten() {
-            let entries = part.read(ledger).await?;
-            if let Some(first) = entries.as_ref().and_then(|entries| entries.first()) {
-                before = Some((part, first.before()?));
-                break;
-            }
-        }
-        let Some((part, earlier)) = before else {
-            let missing = format!("the ledger has no intact entries up to number {}", at.sequence);
+        ends.get(&(at.sequence, hash.as_str())).cloned().unwrap_or_default()
+    };
+    // Parts can overlap, so one that fits can lead to where another is missing. Then the next
+    // one is tried. Each place is left only once, however it was reached.
+    let mut after = BTreeMap::new();
+    let (mut at, mut lowest) = (mark, mark.sequence);
+    let mut open = ending(mark);
+    while at.sequence > own.sequence {
+        let Some(part) = open.pop() else {
+            let missing = format!("the ledger has no intact entries up to number {lowest}");
             return Err(isolated(missing));
         };
-        way.push(Part::clone(part));
-        at = earlier;
+        if after.contains_key(&part.first.saturating_sub(1)) {
+            continue;
+        }
+        let entries = part.read(ledger).await?;
+        let Some(first) = entries.as_ref().and_then(|entries| entries.first()) else { continue };
+        at = first.before()?;
+        lowest = lowest.min(at.sequence);
+        after.insert(at.sequence, part);
+        open.extend(ending(at));
     }
     if at.sequence == own.sequence && at != own {
         return Err(isolated("the ledger is not the one of this checkpoint"));
     }
-    way.reverse();
+    let (mut way, mut from) = (Vec::new(), at.sequence);
+    while let Some(part) = after.get(&from).filter(|_| from < mark.sequence) {
+        way.push(Part::clone(part));
+        from = part.last;
+    }
     Ok(way)
 }
 
