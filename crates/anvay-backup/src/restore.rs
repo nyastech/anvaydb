@@ -352,7 +352,8 @@ async fn marked(
         after.insert(at.sequence, part);
         open.extend(ending(at));
     }
-    if at.sequence == own.sequence && at != own {
+    // Also inside of a part. If none was read, the store is at the mark already.
+    if *heads.get(&own.sequence).unwrap_or(&at) != own {
         return Err(isolated("the ledger is not the one of this checkpoint"));
     }
     Ok((in_order(&after, at.sequence, mark.sequence), heads))

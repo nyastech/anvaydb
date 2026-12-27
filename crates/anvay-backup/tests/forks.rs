@@ -6,6 +6,7 @@ mod store;
 mod support;
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -312,6 +313,29 @@ async fn v10b_06_after_a_refusal_the_right_marks_can_be_put_back() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn v10b_05_the_checkpoint_of_another_copy_does_not_fit_inside_a_part_either() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    drop(shop);
+    copy_folder(&disks.at("data"), &disks.at("clone"));
+    let mut shop = Shop::reopen(&disks.at("data"), disks.places());
+    shop.put(Action::Promote, false);
+    shop.back_up(7).await.unwrap();
+    drop(shop);
+    fs::remove_file(disks.marks().into_iter().max().unwrap()).unwrap();
+    // The end of the checkpoint is in the middle of this part.
+    let mut clone = Shop::reopen(&disks.at("clone"), disks.places());
+    clone.put(Action::Operate, false);
+    clone.put(Action::Operate, true);
+    clone.publisher.publish().await.unwrap();
+    drop(clone);
+    let to = disks.at("new");
+    let restored = restore_newest(&disks.places(), &to).await;
+    assert_isolated(&restored, &to, "the ledger is not the one of this checkpoint");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn v10b_05_another_way_through_the_ledger_is_found() {
     let disks = Disks::new();
     let use_marks = |name: &str| {
@@ -387,4 +411,29 @@ async fn v10b_06_a_ledger_that_was_cut_in_a_write_is_not_accepted() {
     fs::write(&part, whole).unwrap();
     let done = restore(&disks.places(), &to, accepted).await.unwrap();
     assert_eq!(done.changes, entries.len() as u64);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_09_a_part_lost_while_no_mark_can_be_made_is_stored_again() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    let before = files(&disks.at("ledger"));
+    shop.put(Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
+    let mut parts = files(&disks.at("ledger"));
+    parts.retain(|part| !before.contains(part));
+    let marks = disks.marks()[0].parent().unwrap().to_owned();
+    let allow = |mode| fs::set_permissions(&marks, fs::Permissions::from_mode(mode)).unwrap();
+    allow(0o500);
+    shop.put(Action::Promote, true);
+    shop.publisher.publish().await.unwrap_err();
+    // The new part is there, but not its mark.
+    assert_eq!(files(&disks.at("ledger")).len(), before.len() + 2);
+    fs::remove_file(&parts[0]).unwrap();
+    allow(0o700);
+    shop.publisher.publish().await.unwrap();
+    drop(shop);
+    let restored = restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
+    assert_eq!(restored.changes, 2);
 }

@@ -126,10 +126,11 @@ impl Publisher {
             self.expect_part(&mark).await?;
             let ledger = &self.places.ledger;
             let (part, head) = Part::create(ledger, mark.store_id, mark.writer, &entries).await?;
-            self.part = Some(part);
             let next = mark.next(mark.writer, head);
             let there = next.create(&self.places.mark).await?;
             self.adopt(there.unwrap_or(next)).await?;
+            // Not before. Else the next try would not look for the one that led to the last mark.
+            self.part = Some(part);
         }
         Ok(())
     }
