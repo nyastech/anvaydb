@@ -1,6 +1,7 @@
 //! HTTP routes for `AnvayDB`.
 
 mod auth;
+mod beliefs;
 mod containers;
 mod embedder;
 mod erasures;
@@ -130,6 +131,11 @@ pub fn router(
             post(facts::correct).layer(DefaultBodyLimit::max(MAX_FACT_BYTES)),
         )
         .route("/v1/facts/ask", post(facts::ask).layer(DefaultBodyLimit::max(MAX_FACT_BYTES)))
+        .route(
+            "/v1/beliefs/promote",
+            post(beliefs::promote).layer(DefaultBodyLimit::max(MAX_FACT_BYTES)),
+        )
+        .route("/v1/beliefs/{belief_id}", get(beliefs::lookup))
         .route("/v1/events/erase", post(erasures::erase))
         .route("/v1/erasures/{erasure_id}", get(erasures::status))
         .route("/v1/events/{event_id}", get(events::lookup))

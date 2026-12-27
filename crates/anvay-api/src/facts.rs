@@ -32,14 +32,14 @@ const ANSWER_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Period {
+pub struct Period {
     from: String,
     /// Without it, until further notice.
     #[serde(default, deserialize_with = "not_null")]
     to: Option<String>,
 }
 
-const fn one() -> Cardinality {
+pub const fn one() -> Cardinality {
     Cardinality::One
 }
 
@@ -131,7 +131,7 @@ fn moment(name: &str, raw: &str) -> Result<Timestamp, ApiError> {
     Timestamp::parse_rfc3339(raw).map_err(invalid)
 }
 
-fn span(Object(period): &Object<Period>) -> Result<Span, ApiError> {
+pub fn span(Object(period): &Object<Period>) -> Result<Span, ApiError> {
     let to = period.to.as_deref().map(|to| moment("valid.to", to)).transpose()?;
     Ok(Span { from: moment("valid.from", &period.from)?, to })
 }

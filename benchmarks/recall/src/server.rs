@@ -66,8 +66,12 @@ impl Server {
     }
 
     pub async fn post(&self, workspace: usize, path: &str, body: &Value) -> Result<Response> {
+        self.post_as(&token(tenant(workspace)), path, body).await
+    }
+
+    pub async fn post_as(&self, token: &str, path: &str, body: &Value) -> Result<Response> {
         let request = self.http.post(format!("{}{path}", self.base));
-        Ok(request.bearer_auth(token(tenant(workspace))).json(body).send().await?)
+        Ok(request.bearer_auth(token).json(body).send().await?)
     }
 
     pub async fn get(&self, workspace: usize, path: &str) -> Result<Response> {
@@ -76,6 +80,13 @@ impl Server {
     }
 
     pub async fn capture(&self, workspace: usize, content: &Value) -> Result<Uuid> {
+        let reply = self.send_feedback(workspace, content).await?;
+        let id = reply.get("event_id").and_then(Value::as_str).ok_or("no event_id")?;
+        Ok(Uuid::parse_str(id)?)
+    }
+
+    /// Captures feedback, and returns the whole reply.
+    pub async fn send_feedback(&self, workspace: usize, content: &Value) -> Result<Value> {
         let body = json!({
             "scope": scope(workspace),
             "modality": "feedback",
@@ -87,9 +98,7 @@ impl Server {
         if response.status() != 202 {
             return Err(format!("capture returned {}", response.status()).into());
         }
-        let reply: Value = response.json().await?;
-        let id = reply.get("event_id").and_then(Value::as_str).ok_or("no event_id")?;
-        Ok(Uuid::parse_str(id)?)
+        Ok(response.json().await?)
     }
 
     /// The events found, or `None` for any answer but a complete one.

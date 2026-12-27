@@ -17,6 +17,8 @@ pub enum Action {
     Decide,
     /// Erase events and what rests on them.
     Erase,
+    /// Approve a lesson of another scope as a policy of this one.
+    Promote,
 }
 
 /// Permission for one principal to do one thing in exactly one scope.

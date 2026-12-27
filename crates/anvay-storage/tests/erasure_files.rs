@@ -14,18 +14,10 @@ use anvay_storage::{
     Embedded, FactRequest, Options, Store, StoreError, UnitVector, VectorSpace, VectorUpdate,
 };
 use serde_json::json;
-use support::erasures::{capture, erase, eraser, from, purge, rewrite};
+use support::erasures::{StopOnDrop, capture, erase, eraser, from, purge, rewrite};
 use support::facts::{ALWAYS, correct, guess, record, scope, send, span, values};
 use support::{NOW, SCOPE, open, request};
 use uuid::Uuid;
-
-struct StopOnDrop<'a>(&'a AtomicBool);
-
-impl Drop for StopOnDrop<'_> {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
-    }
-}
 
 /// What the data directory's files hold, as they are.
 fn files_with(dir: &Path, wanted: &[u8]) -> Vec<String> {

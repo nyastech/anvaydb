@@ -1,11 +1,12 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
-use anvay_core::ScopePath;
+use anvay_core::{ScopePath, Topic};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 
 use crate::error::ApiError;
 use crate::object::Object;
+use crate::unique::UniqueMap;
 
 /// Leaves room for 4,000 characters of any script.
 const MAX_QUERY_BYTES: usize = 16 * 1024;
@@ -13,7 +14,7 @@ const MAX_LAYER_LIMIT: usize = 50;
 const MAX_TEXT_BYTES: usize = 256 * 1024;
 /// An agent and six peers.
 const MAX_SCOPES: usize = 7;
-/// Over all scopes of a batch, and the same for facts.
+/// Over all scopes of a batch, for each layer.
 const MAX_BATCH_EVENTS: usize = 100;
 
 const fn default_limit() -> usize {
@@ -44,11 +45,11 @@ pub struct LayerLimits {
     #[serde(default = "default_limit")]
     pub events: usize,
     #[serde(default = "default_limit")]
-    episodes: usize,
+    pub episodes: usize,
     #[serde(default = "default_limit")]
     pub facts: usize,
     #[serde(default = "default_limit")]
-    beliefs: usize,
+    pub beliefs: usize,
     #[serde(default = "default_limit")]
     understanding: usize,
 }
@@ -82,6 +83,8 @@ pub struct Ask {
     pub query: String,
     pub include: Vec<Layer>,
     pub budgets: Budgets,
+    /// With names as a topic writes them.
+    pub campaign: BTreeMap<String, String>,
 }
 
 #[derive(Deserialize)]
@@ -93,6 +96,8 @@ struct RecallBody {
     include: Vec<Layer>,
     #[serde(default = "no_budgets")]
     budgets: Object<Budgets>,
+    #[serde(default)]
+    campaign: UniqueMap,
 }
 
 #[derive(Deserialize)]
@@ -104,6 +109,8 @@ struct BatchBody {
     include: Vec<Layer>,
     #[serde(default = "no_budgets")]
     budgets: Object<Budgets>,
+    #[serde(default)]
+    campaign: UniqueMap,
 }
 
 fn every_layer() -> Vec<Layer> {
@@ -120,6 +127,18 @@ fn decode<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, ApiError> {
 }
 
 impl Ask {
+    fn new(
+        query: String, include: Vec<Layer>, budgets: Object<Budgets>, campaign: &UniqueMap,
+    ) -> Result<Self, ApiError> {
+        // Written like the campaigns of beliefs, so that they can be compared.
+        let campaign = Topic::new("any", &campaign.0)
+            .map_err(|_| {
+                ApiError::invalid("campaign must have at most 8 different names of 1 to 256 bytes")
+            })?
+            .campaign;
+        Self { query, include, budgets: budgets.0, campaign }.check()
+    }
+
     fn check(self) -> Result<Self, ApiError> {
         if self.query.trim().is_empty() || self.query.len() > MAX_QUERY_BYTES {
             return Err(ApiError::invalid(format!("query must have 1 to {MAX_QUERY_BYTES} bytes")));
@@ -146,6 +165,20 @@ impl Ask {
         if wanted { self.budgets.per_layer_limits.0.facts } else { 0 }
     }
 
+    /// How many beliefs each scope may return.
+    pub fn beliefs(&self) -> usize {
+        let wanted = self.include.contains(&Layer::Beliefs);
+        if wanted { self.budgets.per_layer_limits.0.beliefs } else { 0 }
+    }
+
+    /// How many episodes each scope may return. They are found through events, so there are
+    /// none for a caller who allows no events, and whose query must not be sent anywhere.
+    pub fn episodes(&self) -> usize {
+        let events = self.budgets.per_layer_limits.0.events;
+        let wanted = self.include.contains(&Layer::Episodes) && events > 0;
+        if wanted { self.budgets.per_layer_limits.0.episodes } else { 0 }
+    }
+
     /// How many events each scope may return.
     pub fn events(&self) -> usize {
         let wanted = self.include.contains(&Layer::Events);
@@ -154,13 +187,13 @@ impl Ask {
 }
 
 pub fn parse(bytes: &[u8]) -> Result<(ScopePath, Ask), ApiError> {
-    let RecallBody { scope, query, include, budgets } = decode(bytes)?;
-    Ok((scope, Ask { query, include, budgets: budgets.0 }.check()?))
+    let RecallBody { scope, query, include, budgets, campaign } = decode(bytes)?;
+    Ok((scope, Ask::new(query, include, budgets, &campaign)?))
 }
 
 pub fn parse_batch(bytes: &[u8]) -> Result<(Vec<ScopePath>, Ask), ApiError> {
-    let BatchBody { scopes, query, include, budgets } = decode(bytes)?;
-    let ask = Ask { query, include, budgets: budgets.0 }.check()?;
+    let BatchBody { scopes, query, include, budgets, campaign } = decode(bytes)?;
+    let ask = Ask::new(query, include, budgets, &campaign)?;
     if !(1..=MAX_SCOPES).contains(&scopes.len()) {
         return Err(ApiError::invalid(format!("a batch must have 1 to {MAX_SCOPES} scopes")));
     }
@@ -168,9 +201,10 @@ pub fn parse_batch(bytes: &[u8]) -> Result<(Vec<ScopePath>, Ask), ApiError> {
     if different.len() < scopes.len() {
         return Err(ApiError::invalid("a batch may name each scope once"));
     }
-    if scopes.len() * ask.events().max(ask.facts()) > MAX_BATCH_EVENTS {
+    let largest = [ask.events(), ask.facts(), ask.beliefs(), ask.episodes()].into_iter().max();
+    if scopes.len() * largest.unwrap_or(0) > MAX_BATCH_EVENTS {
         return Err(ApiError::invalid(format!(
-            "scopes times the events or facts limit may be at most {MAX_BATCH_EVENTS}"
+            "scopes times the limit of any layer may be at most {MAX_BATCH_EVENTS}"
         )));
     }
     Ok((scopes, ask))

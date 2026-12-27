@@ -68,11 +68,12 @@ pub struct Entry {
     pub digest: u64,
 }
 
-/// Facts are ranked apart from events, so that neither affects the other.
+/// Each is ranked apart from the others, so that none affects another.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Layer {
     Events,
     Facts,
+    Beliefs,
 }
 
 /// The searchable state of one event or claim.
@@ -129,10 +130,11 @@ fn schema() -> (Schema, Fields) {
 
 /// The tenant is part of the term, so equal scope names never meet.
 pub fn scope_term(field: Field, tenant: Uuid, layer: Layer, scope: &ScopePath) -> Term {
-    // No scope starts with a slash, so the two never meet either.
+    // No scope starts with a slash, so the layers never meet either.
     let start = match layer {
         Layer::Events => "",
         Layer::Facts => "/",
+        Layer::Beliefs => "//",
     };
     Term::from_field_text(field, &format!("{}/{start}{}", tenant.simple(), scope.as_str()))
 }
@@ -155,6 +157,7 @@ fn digest(tenant: Uuid, document: &Document<'_>, words: &Words) -> u64 {
     let start = match document.layer {
         Layer::Events => start,
         Layer::Facts => crc32c::crc32c_append(start, b"/"),
+        Layer::Beliefs => crc32c::crc32c_append(start, b"//"),
     };
     let sum = |words: &[String]| {
         words.iter().fold(start, |sum, word| {

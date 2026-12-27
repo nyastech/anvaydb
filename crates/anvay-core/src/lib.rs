@@ -7,6 +7,7 @@ mod fact;
 mod job;
 mod json;
 mod readable;
+mod review;
 mod scope;
 mod timestamp;
 
@@ -18,5 +19,6 @@ pub use fact::{
     check_value, conflicts, correct, normalize,
 };
 pub use job::{JobError, JobPolicy};
+pub use review::{Decision, Review, Topic, score};
 pub use scope::{Principal, ScopePath};
 pub use timestamp::Timestamp;

@@ -27,6 +27,10 @@ use crate::events::{is_json, read_body};
 const EVENT_BYTES: usize = 10 * 1024;
 /// More than one fact takes besides its text, with 16 sources and a reason.
 const FACT_BYTES: usize = 4 * 1024;
+/// The same for a belief, with its names and 32 sources, and for an episode. Neither has
+/// characters that grow sixfold.
+const BELIEF_BYTES: usize = 4 * 1024;
+const EPISODE_BYTES: usize = 1024;
 /// Recalls are short, and callers would rather have a refusal than a late answer.
 const SLOT_TIMEOUT: Duration = Duration::from_secs(5);
 /// After this, a recall goes on without the query's meaning.
@@ -42,7 +46,9 @@ fn reply_bytes(ask: &Ask, scopes: usize) -> usize {
     let text = 2 * ask.budgets.max_text_bytes;
     let events = (ask.events() + 1) * EVENT_BYTES;
     let facts = ask.facts() * FACT_BYTES;
-    let most = 6 * (text + scopes * (events + facts));
+    let beliefs = ask.beliefs() * BELIEF_BYTES;
+    let episodes = ask.episodes() * EPISODE_BYTES;
+    let most = 6 * (text + scopes * (events + facts + beliefs + episodes));
     most.max(LEAST_REPLY)
 }
 
@@ -55,7 +61,7 @@ enum Embedded {
 
 async fn embed(state: &AppState, ask: &Ask) -> Embedded {
     let Some(embeddings) = &state.embeddings else { return Embedded::Off };
-    if ask.events() == 0 {
+    if ask.events() == 0 && ask.episodes() == 0 {
         // Nothing is searched, so the query need not leave this machine.
         return Embedded::Failed;
     }
@@ -116,8 +122,15 @@ async fn answer(
             (Embedded::Failed, _) => Meaning::Unavailable,
             _ => Meaning::Off,
         };
-        let question =
-            Question { text: &ask.query, meaning, limit: ask.events(), facts: ask.facts() };
+        let question = Question {
+            text: &ask.query,
+            meaning,
+            limit: ask.events(),
+            facts: ask.facts(),
+            beliefs: ask.beliefs(),
+            episodes: ask.episodes(),
+            campaign: &ask.campaign,
+        };
         let budget = ask.budgets.max_text_bytes;
         render(state.recall.each(&identity, scopes, &question, budget, now)?, &ask)
     })

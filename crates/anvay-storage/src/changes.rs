@@ -6,7 +6,7 @@ use rocksdb::{Direction, IteratorMode, WriteBatch};
 use uuid::Uuid;
 
 use crate::capture::{event_key, location_key};
-use crate::keys::{ACCESS, CHANGES, EVENTS, KNOWLEDGE, Key, Kind, META};
+use crate::keys::{ACCESS, BELIEFS, CHANGES, EVENTS, KNOWLEDGE, Key, Kind, META};
 use crate::records::{Change, Event, EventLocation, decode};
 use crate::{Store, StoreError};
 
@@ -102,6 +102,16 @@ impl Store {
         &self, tenant: Uuid, after: Option<Uuid>, limit: usize,
     ) -> Result<Vec<Uuid>, StoreError> {
         self.ids_after(KNOWLEDGE, Kind::ClaimPlace, tenant, after, limit)
+    }
+
+    /// Up to `limit` of the tenant's belief IDs after `after`, in order.
+    ///
+    /// # Errors
+    /// Fails if the scan fails.
+    pub fn belief_ids_after(
+        &self, tenant: Uuid, after: Option<Uuid>, limit: usize,
+    ) -> Result<Vec<Uuid>, StoreError> {
+        self.ids_after(BELIEFS, Kind::Belief, tenant, after, limit)
     }
 
     /// For records whose key is the tenant and an ID.

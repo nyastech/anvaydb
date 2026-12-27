@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anvay_api::{Config, Limits};
-use anvay_core::Timestamp;
+use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp};
 use anvay_index::TextIndex;
 use anvay_storage::{Options, Store};
 use anvay_worker::Processor;
@@ -16,8 +16,11 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+use uuid::Uuid;
 
 pub const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+pub const PERSON_TOKEN: &str = "fedcba9876543210fedcba9876543210";
+pub const POLICIES: &str = "org:demo";
 pub const ACTOR: &str = "agent:prospector";
 pub const SCOPE: &str = "org:demo/dept:sales/agent:prospector";
 
@@ -85,6 +88,37 @@ impl Drop for Server {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+/// A server of an agent and of Lena, who may promote what the agent has learned. It is not
+/// the demo, whose only caller is the agent.
+pub fn server_with_person(dir: &Path) -> Server {
+    let store = Store::open(dir, Options::default()).unwrap();
+    let (tenant, lena) = (Uuid::now_v7(), "user:lena");
+    let agent = Principal::parse(ACTOR).unwrap();
+    store.provision(tenant, &agent, TOKEN, &[]).unwrap();
+    store.add_credential(tenant, &Principal::parse(lena).unwrap(), PERSON_TOKEN, None).unwrap();
+    let put = |principal, scope, actions: &[Action]| {
+        for action in actions {
+            let grant = Grant {
+                principal: Principal::parse(principal).unwrap(),
+                scope: ScopePath::parse(scope).unwrap(),
+                action: *action,
+                expires_at: None,
+                revoked: false,
+            };
+            store.put_grant(tenant, &grant).unwrap();
+        }
+    };
+    let (knows, decides) =
+        ([Action::Capture, Action::Lookup, Action::Recall], [Action::Assert, Action::Decide]);
+    put(ACTOR, SCOPE, &knows);
+    put(ACTOR, SCOPE, &decides);
+    put(ACTOR, SCOPE, &[Action::Operate, Action::Erase]);
+    put(lena, SCOPE, &[Action::Recall]);
+    put(lena, POLICIES, &[Action::Promote, Action::Recall, Action::Lookup]);
+    drop(store);
+    Server::spawn(command(dir))
 }
 
 pub fn body(key: &str, text: &str) -> Value {

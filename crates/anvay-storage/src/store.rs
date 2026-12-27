@@ -16,8 +16,8 @@ use uuid::Uuid;
 
 use crate::format::{DataDir, Format, create_private};
 use crate::keys::{
-    CHANGES, CONTROL_SEQUENCE, DEPENDENTS_LISTED, ERASURES, EVENTS, FAMILIES, JOBS, KNOWLEDGE, Key,
-    Kind, META, STORE_ID, VECTORS,
+    BELIEFS, CHANGES, CONTROL_SEQUENCE, DEPENDENTS_LISTED, ERASURES, EVENTS, FAMILIES, JOBS,
+    KNOWLEDGE, Key, Kind, META, STORE_ID, VECTORS, VOTES_LISTED,
 };
 use crate::queue::QueueIndex;
 use crate::records::{decode, encode};
@@ -158,7 +158,8 @@ fn open_database(path: &Path, format: Format, vectors: bool) -> Result<DB, Store
     let has = |family: &str| existing.iter().any(|name| name == family);
     let has_vectors = has(VECTORS);
     // Families that later versions added.
-    let (known, added): (Vec<_>, Vec<_>) = [KNOWLEDGE, ERASURES].into_iter().partition(|f| has(f));
+    let (known, added): (Vec<_>, Vec<_>) =
+        [KNOWLEDGE, ERASURES, BELIEFS].into_iter().partition(|f| has(f));
     families.extend(known.iter().map(|name| ColumnFamilyDescriptor::new(*name, record_options())));
     if has_vectors {
         families.push(ColumnFamilyDescriptor::new(VECTORS, vector_options()));
@@ -182,6 +183,7 @@ fn first_records(db: &DB, store_id: Uuid) -> Result<WriteBatch, StoreError> {
     batch.put_cf(family(db, META)?, STORE_ID, encode(&store_id)?);
     // There is nothing to list yet.
     batch.put_cf(family(db, META)?, DEPENDENTS_LISTED, encode(&true)?);
+    batch.put_cf(family(db, META)?, VOTES_LISTED, encode(&true)?);
     Ok(batch)
 }
 
@@ -229,6 +231,7 @@ impl Store {
         store.load_queue()?;
         store.mark_old_scopes()?;
         store.list_dependents()?;
+        store.list_votes()?;
         Ok(store)
     }
 

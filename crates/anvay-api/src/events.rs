@@ -1,7 +1,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anvay_core::{CaptureRequest, Content, Modality, Principal, ScopePath, Timestamp, not_null};
+use anvay_core::{
+    CaptureRequest, Content, InvalidInput, Modality, Principal, Review, ScopePath, Timestamp,
+    not_null,
+};
 use anvay_storage::EventText;
 use anvay_worker::now;
 use axum::Json;
@@ -121,6 +124,24 @@ pub async fn write_slot(state: &AppState) -> Result<OwnedSemaphorePermit, ApiErr
         .map_err(|_| ApiError::unavailable())
 }
 
+/// What became of the review in an event, if it has one. `counted` says whether a usable
+/// one has a vote that can count.
+fn said_of(
+    read: Result<Option<Review>, InvalidInput>, request: &CaptureRequest, counted: bool,
+) -> Value {
+    match read {
+        Ok(None) => Value::Null,
+        Ok(Some(_)) if !counted => {
+            let reason = "it was stored earlier, and has no vote that can count";
+            json!({ "counts": false, "reason": reason })
+        }
+        Ok(Some(review)) => {
+            json!({ "counts": true, "belief_id": review.topic.id(&request.scope) })
+        }
+        Err(reason) => json!({ "counts": false, "reason": reason.to_string() }),
+    }
+}
+
 pub async fn capture(
     State(state): State<AppState>, Caller(identity): Caller,
     query: Result<Query<CaptureQuery>, QueryRejection>, request: Request,
@@ -136,17 +157,20 @@ pub async fn capture(
     let (slot, request) =
         spawn_blocking(move || (slot, parse(&bytes))).await.map_err(|_| ApiError::unavailable())?;
     let request = request?;
-    let captured = state
+    let (captured, said) = state
         .storage(move |store| {
             // Held with the payload, even if the client disconnects.
             let _slot = slot;
-            store.capture(&identity, &request, now)
+            let review = Review::read(&request, identity.principal());
+            let captured = store.capture(&identity, &request, now)?;
+            Ok((captured, said_of(review, &request, captured.counted)))
         })
         .await?;
     let body = json!({
         "event_id": captured.event_id,
         "status": "captured",
         "replayed": captured.replayed,
+        "review": said,
     });
     Ok((StatusCode::ACCEPTED, Json(body)))
 }

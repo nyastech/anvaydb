@@ -72,6 +72,12 @@ impl Principal {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether this is a person, and not a program.
+    #[must_use]
+    pub fn is_person(&self) -> bool {
+        self.0.starts_with("user:")
+    }
 }
 
 macro_rules! string_conversions {

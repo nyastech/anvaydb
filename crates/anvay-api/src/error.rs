@@ -104,6 +104,9 @@ impl From<StoreError> for ApiError {
                 Self::new(StatusCode::CONFLICT, "PAYLOAD_MISMATCH", error.to_string())
             }
             StoreError::Erased => Self::new(StatusCode::CONFLICT, "ERASED", error.to_string()),
+            StoreError::NoMajority => {
+                Self::new(StatusCode::CONFLICT, "NO_MAJORITY", error.to_string())
+            }
             StoreError::JobNotFailed => {
                 Self::new(StatusCode::CONFLICT, "JOB_NOT_FAILED", error.to_string())
             }

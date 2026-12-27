@@ -1,0 +1,8178 @@
+{
+  "beliefs": [
+    {
+      "beliefs_per_scope": 20,
+      "capture": {
+        "p50": 5.435803,
+        "p95": 8.40066,
+        "p99": 9.132193000000001
+      },
+      "captures": 300,
+      "claims": 2000,
+      "clients": 16,
+      "copies": 9932,
+      "errors": 0,
+      "events": 100000,
+      "peak_rss_kib": 179916,
+      "policies": 40,
+      "recall": {
+        "p50": 6.569667000000001,
+        "p95": 8.508302,
+        "p99": 9.787348
+      },
+      "recalls": 1200,
+      "reviews": 20000,
+      "run": 0,
+      "scopes": 100,
+      "seconds": 59.965440806,
+      "stale": 0,
+      "unsupported_claims": 0,
+      "unsupported_policies": 0
+    },
+    {
+      "beliefs_per_scope": 20,
+      "capture": {
+        "p50": 6.189618,
+        "p95": 9.194296,
+        "p99": 10.227074
+      },
+      "captures": 300,
+      "claims": 2000,
+      "clients": 16,
+      "copies": 9932,
+      "errors": 0,
+      "events": 100000,
+      "peak_rss_kib": 180072,
+      "policies": 40,
+      "recall": {
+        "p50": 7.274444,
+        "p95": 9.274914,
+        "p99": 10.352165999999999
+      },
+      "recalls": 1200,
+      "reviews": 20000,
+      "run": 1,
+      "scopes": 100,
+      "seconds": 59.966768398,
+      "stale": 0,
+      "unsupported_claims": 0,
+      "unsupported_policies": 0
+    },
+    {
+      "beliefs_per_scope": 20,
+      "capture": {
+        "p50": 5.944874,
+        "p95": 9.033879,
+        "p99": 9.782437999999999
+      },
+      "captures": 300,
+      "claims": 2000,
+      "clients": 16,
+      "copies": 9932,
+      "errors": 0,
+      "events": 100000,
+      "peak_rss_kib": 180696,
+      "policies": 40,
+      "recall": {
+        "p50": 7.202914000000001,
+        "p95": 9.227813,
+        "p99": 10.630147
+      },
+      "recalls": 1200,
+      "reviews": 20000,
+      "run": 2,
+      "scopes": 100,
+      "seconds": 59.966472322,
+      "stale": 0,
+      "unsupported_claims": 0,
+      "unsupported_policies": 0
+    },
+    {
+      "beliefs_per_scope": 20,
+      "capture": {
+        "p50": 5.850873,
+        "p95": 9.041347,
+        "p99": 9.992355
+      },
+      "captures": 300,
+      "claims": 2000,
+      "clients": 16,
+      "copies": 9932,
+      "errors": 0,
+      "events": 100000,
+      "peak_rss_kib": 179784,
+      "policies": 40,
+      "recall": {
+        "p50": 6.992141999999999,
+        "p95": 9.086922000000001,
+        "p99": 10.488775
+      },
+      "recalls": 1200,
+      "reviews": 20000,
+      "run": 3,
+      "scopes": 100,
+      "seconds": 59.966507868,
+      "stale": 0,
+      "unsupported_claims": 0,
+      "unsupported_policies": 0
+    },
+    {
+      "beliefs_per_scope": 20,
+      "capture": {
+        "p50": 6.7789,
+        "p95": 13.702247,
+        "p99": 15.638717
+      },
+      "captures": 300,
+      "claims": 2000,
+      "clients": 16,
+      "copies": 9932,
+      "errors": 0,
+      "events": 100000,
+      "peak_rss_kib": 181340,
+      "policies": 40,
+      "recall": {
+        "p50": 7.4072189999999996,
+        "p95": 9.360083,
+        "p99": 10.902244
+      },
+      "recalls": 1200,
+      "reviews": 20000,
+      "run": 4,
+      "scopes": 100,
+      "seconds": 59.970083106,
+      "stale": 0,
+      "unsupported_claims": 0,
+      "unsupported_policies": 0
+    }
+  ],
+  "changes": [
+    {
+      "by_beliefs": 0.03278688524590164,
+      "by_events": 0.15301902398676592,
+      "upper": -0.1027060070181816
+    },
+    {
+      "by_beliefs": 0.022999080036798528,
+      "by_events": 0.05795768169273229,
+      "upper": -0.024216691394013824
+    }
+  ],
+  "decided": [
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    },
+    {
+      "by_beliefs": false,
+      "by_events": false
+    },
+    {
+      "by_beliefs": true,
+      "by_events": true
+    }
+  ],
+  "error": null,
+  "full": true,
+  "metrics": {
+    "belief_errors": 0,
+    "belief_recall_p95_ms": 9.227813,
+    "belief_runs": 5,
+    "capture_p95_ms": 9.041347,
+    "model_calls": 0,
+    "repeated_rejection_change_upper": -0.1027060070181816,
+    "split_queries": 2000,
+    "stale_answers": 0,
+    "unsupported_claims": 0,
+    "unsupported_policies": 0,
+    "wrongly_avoided_change_upper": -0.024216691394013824
+  }
+}

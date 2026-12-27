@@ -286,21 +286,47 @@ impl Store {
             return Ok(recorded);
         }
         self.check_sources(identity, request, now)?;
-        let claim_id = request.claim.id(space.scope);
-        if self.erasing(space.tenant, space.scope)? > 0 {
-            // What is hidden must not contradict the change.
-            self.purge_known(space, claim_id)?;
-        }
+        self.hide_erased_values(space.tenant, request)?;
         let mut batch = WriteBatch::default();
-        let recorded = self.write_claim(&mut batch, space, request, &basis, now)?;
+        let sequence = self.advance(&mut batch, &sequence_key(space.tenant), 1)?;
+        let recorded = self.write_claim(&mut batch, space, request, &basis, (sequence, now))?;
         if let Some(key) = &request.idempotency_key {
             let (actor, sources) = (basis.actor, basis.sources);
             let receipt = Receipt { actor, fingerprint: Some(fingerprint), recorded, sources };
             self.put(&mut batch, KNOWLEDGE, &space.receipt(key), &receipt)?;
         }
         let key = request.idempotency_key.as_deref();
-        self.list_sources(&mut batch, space, &request.sources, claim_id, key)?;
+        self.list_sources(&mut batch, space, &request.sources, recorded.claim_id, key)?;
         self.commit(batch)?;
+        Ok(recorded)
+    }
+
+    /// What is hidden must not contradict a change that is about to be made. The caller
+    /// must hold the coordinator lock.
+    pub(crate) fn hide_erased_values(
+        &self, tenant: Uuid, request: &FactRequest,
+    ) -> Result<(), StoreError> {
+        let space = Space { tenant, scope: &request.scope };
+        if self.erasing(tenant, space.scope)? > 0 {
+            self.purge_known(space, request.claim.id(space.scope))?;
+        }
+        Ok(())
+    }
+
+    /// Adds a fact without a key to a batch that also has its sources. The caller must
+    /// hold the coordinator lock, and have checked access and reserved the change.
+    pub(crate) fn add_fact(
+        &self, batch: &mut WriteBatch, tenant: Uuid, request: &FactRequest, actor: &Principal,
+        change: (u64, Timestamp),
+    ) -> Result<Recorded, StoreError> {
+        request.validate()?;
+        let request = &request.normalized();
+        let (sources, reason) = (request.sources.clone(), request.reason.clone());
+        let basis = Basis { actor: actor.clone(), sources, reason };
+        basis.validate()?;
+        let space = Space { tenant, scope: &request.scope };
+        let recorded = self.write_claim(batch, space, request, &basis, change)?;
+        self.list_sources(batch, space, &request.sources, recorded.claim_id, None)?;
         Ok(recorded)
     }
 
@@ -369,7 +395,7 @@ impl Store {
 
     fn write_claim(
         &self, batch: &mut WriteBatch, space: Space<'_>, request: &FactRequest, basis: &Basis,
-        now: Timestamp,
+        (sequence, now): (u64, Timestamp),
     ) -> Result<Recorded, StoreError> {
         let FactRequest { claim, change, .. } = request;
         let claim_id = claim.id(space.scope);
@@ -383,7 +409,6 @@ impl Store {
         // It could be stored, but never be shown.
         now.to_rfc3339().map_err(|_| StoreError::Inconsistent("no later time can be recorded"))?;
         let Outcome { closed, added } = change.apply(head.as_ref(), &versions, basis, now)?;
-        let sequence = self.advance(batch, &sequence_key(space.tenant), 1)?;
         let mut verified = versions.iter().filter(|version| version.verified).count();
         verified += added.iter().filter(|version| version.verified).count();
         let mut freed = Vec::new();

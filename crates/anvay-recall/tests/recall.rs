@@ -6,7 +6,7 @@ use anvay_core::{
     Action, CaptureRequest, Content, Grant, Modality, Principal, ScopePath, Timestamp,
 };
 use anvay_index::{Progress, TextIndex};
-use anvay_recall::{Meaning, Pack, Question, Recall, RecallError};
+use anvay_recall::{Pack, Question, Recall, RecallError};
 use anvay_storage::{Identity, Options, Store, StoreError};
 use tempfile::{TempDir, tempdir};
 use uuid::Uuid;
@@ -66,7 +66,7 @@ impl Fixture {
     fn recall_between(
         &self, query: &str, limit: usize, budget: usize, change: impl FnOnce(),
     ) -> Result<Pack, RecallError> {
-        let question = Question { text: query, meaning: Meaning::Off, limit, facts: 0 };
+        let question = Question { limit, ..Question::new(query) };
         let found = self.recall.search(&self.caller, &scope(SCOPE), &question, || NOW)?;
         change();
         self.recall.deliver(&self.caller, found, budget, || LATER)
@@ -258,7 +258,7 @@ fn batch_with_ending(f: &Fixture, ended: usize, revoked: bool) -> Vec<Option<usi
         }
         if call > 2 * ended { LATER } else { NOW }
     };
-    let question = Question { text: "alpha", meaning: Meaning::Off, limit: 10, facts: 0 };
+    let question = Question { limit: 10, ..Question::new("alpha") };
     let asked = BATCH.map(|raw| (scope(raw), true)).to_vec();
     let packs = f.recall.each(&f.caller, asked, &question, 1_000, clock).unwrap();
     packs.iter().map(|(_, pack)| pack.as_ref().map(|pack| pack.events.len())).collect()

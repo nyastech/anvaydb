@@ -51,11 +51,29 @@ now = client.ask(scope, "campaign atlas", "budget")
 before = client.ask(scope, "campaign atlas", "budget", known_at=first.recorded_at)
 ```
 
+Pass on reviews, and ask what was learned from them for one campaign:
+
+```python
+review = {"subject": "company directories", "decision": "reject", "reviewer": "user:asha",
+          "campaign": {"country": "US", "product": "payroll"}, "reason": "They only resell."}
+sent = client.capture(scope, data={"review": review}, modality="feedback", labels=["run:7"])
+assert sent.review.counts, sent.review.reason  # It is stored in both cases.
+client.wait_until_indexed(sent.event_id)
+pack = client.recall(scope, "directories", campaign={"country": "US", "product": "payroll"})
+for belief in pack.beliefs:
+    print(belief.subject, belief.decision, belief.approvals, belief.rejections)
+```
+
+`pack.other_campaigns` says that beliefs were left out because they hold elsewhere, and
+`pack.episodes` has the runs and conversations of the events found. With the token of a
+person, `client.promote` makes a belief a policy of another scope.
+
 Erase events, with all that rests only on them. This cannot be undone:
 
 ```python
 erased = client.erase(scope, [captured.event_id])  # Nothing finds them any more.
-client.wait_until_erased(erased)  # No file of the server has their data any more.
+assert not erased.not_found       # These are not in this scope, and may exist in another.
+client.wait_until_erased(erased)  # No file of the server has the data of those it found.
 ```
 
 - `pack.semantic` says whether the search by meaning was `ok`, `partial`,
@@ -71,7 +89,7 @@ client.wait_until_erased(erased)  # No file of the server has their data any mor
 |---|---|
 | `RequestTimeout` | No complete answer in time |
 | `ConnectionFailed` | The server could not be reached, or the connection broke |
-| `Conflict` | 409. `existing_event_id` is set if the key was used for another payload. `code` is `ERASED` if what it was used for is erased. For facts, `code` says why and `revision` is the present one |
+| `Conflict` | 409. `existing_event_id` is set if the key was used for another payload. `code` is `ERASED` if what it was used for is erased. For facts, `code` says why and `revision` is the present one. It is `NO_MAJORITY` if the votes do not allow a promotion |
 | `AccessDenied` | 401 or 403 |
 | `NotFound` | 404. Also for an event that the caller may not see |
 | `Unavailable` | 503. `code` says why, such as `INDEX_REBUILDING` |
