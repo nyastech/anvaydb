@@ -169,6 +169,10 @@ impl Watched {
 /// Runs a command of the server to its end, and returns how long it took. One that hangs is
 /// stopped, long after what the gate allows.
 pub fn timed(program: &Path, name: &str, data: &Path, options: &[String]) -> Result<f64> {
+    tokio::task::block_in_place(|| run_to_end(program, name, data, options))
+}
+
+fn run_to_end(program: &Path, name: &str, data: &Path, options: &[String]) -> Result<f64> {
     let start = Instant::now();
     let mut command = Command::new(program);
     command.args([name, "--data-dir"]).arg(data).args(options).stdout(std::process::Stdio::null());

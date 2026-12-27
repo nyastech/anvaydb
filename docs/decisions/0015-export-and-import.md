@@ -37,6 +37,8 @@ not know, and names both.
 - **Credentials**, not even as hashes. After an import nobody has access until someone gets a new one.
 - What erasures have removed. What one has only hidden so far is first removed for good.
 - The text index and vectors, which are built again. With an embedding provider, that sends it all texts again.
+- The number of the last change of a scope if all that it changed is gone. It tells whether an index can still have
+  something that is deleted, and a new index never had it.
 - Background jobs. The import starts those that each event needs.
 - The ledger of backups. An imported store has a new ID, and needs places of its own.
 
