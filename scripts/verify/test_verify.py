@@ -395,6 +395,7 @@ class GateTest(unittest.TestCase):
             ({"wrong": 1}, "record_mismatches"),
             ({"returned": 1}, "erased_returned"),
             ({"disk": {"all": 0, "written": 0, "reserved": 0}}, "the disk"),
+            ({"disk": {"all": 999, "written": 250, "reserved": 0}}, "the disk"),
         ))
         self.assertIn("exactly once", check(runs[:1] * 2)[0])
 

@@ -677,6 +677,9 @@ def check_restores(workload: dict, runs: list, metrics: dict) -> list[str]:
             return [f"run {number} did not measure the workload"]
         if not is_count(disk["written"]) or not is_count(disk["reserved"] + 1):
             return [f"run {number} did not look at the disk"]
+        # Each is the most that was seen at any time.
+        if not max(disk["written"], disk["reserved"]) <= disk["all"] <= disk["written"] + disk["reserved"]:
+            return [f"run {number} did not look at the disk"]
     differ = lambda run: sum(abs(lost - new) for lost, new in zip(run["lost"], run["restored"]))
     return unlike(metrics, {
         "restore_runs": len(runs),
