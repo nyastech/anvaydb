@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::StoreError;
-use crate::isolation::is_isolated;
+use crate::isolation::{is_being_restored, is_isolated};
 use crate::wal::LiveLog;
 
 pub const FORMAT_VERSION: u32 = 2;
@@ -49,10 +49,14 @@ impl DataDir {
     /// restored is opened only with `isolated`.
     pub fn open(path: &Path, isolated: bool) -> Result<Self, StoreError> {
         let path = &std::path::absolute(path)?;
-        let check = || match (is_isolated(path)?, isolated) {
-            (true, false) => Err(StoreError::Isolated),
-            (false, true) => Err(StoreError::Inconsistent("it is not being restored")),
-            _ => Ok(()),
+        let check = || {
+            if !isolated && is_being_restored(path)? {
+                return Err(StoreError::Isolated);
+            }
+            if isolated && !is_isolated(path)? {
+                return Err(StoreError::Inconsistent("it is not being restored"));
+            }
+            Ok(())
         };
         check()?;
         let file = path.join("FORMAT");

@@ -24,6 +24,10 @@ metric = "peak_disk_ratio_max"
 max = 3
 
 [[gate]]
+metric = "reserved_disk_max_mib"
+max = 100
+
+[[gate]]
 metric = "record_mismatches"
 max = 0
 

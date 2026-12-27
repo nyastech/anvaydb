@@ -11,9 +11,17 @@ use crate::format::{create_private, lock, replace, sync, sync_ancestors};
 use crate::{Store, StoreError};
 
 const ISOLATED: &str = "ISOLATED";
+/// What [`replace`] leaves if it is stopped, such as by a full disk.
+const UNFINISHED: &str = "ISOLATED.tmp";
 
 pub fn is_isolated(data_dir: &Path) -> Result<bool, StoreError> {
     Ok(data_dir.join(ISOLATED).try_exists()?)
+}
+
+/// Also if it only began to isolate the folder. A server would make a new, empty store there,
+/// and nothing would tell that the restore never ended.
+pub fn is_being_restored(data_dir: &Path) -> Result<bool, StoreError> {
+    Ok(is_isolated(data_dir)? || data_dir.join(UNFINISHED).try_exists()?)
 }
 
 #[derive(Serialize, Deserialize)]
@@ -35,7 +43,6 @@ pub struct Isolation {
 /// Whether nothing is in the folder but what an interrupted restore can leave before
 /// it is isolated.
 fn is_unused(path: &Path) -> Result<bool, StoreError> {
-    let unfinished = format!("{ISOLATED}.tmp");
     for entry in fs::read_dir(path)? {
         let entry = entry?;
         let (name, kind) = (entry.file_name(), entry.metadata()?);
@@ -43,7 +50,7 @@ fn is_unused(path: &Path) -> Result<bool, StoreError> {
             kind.is_file() && kind.len() == 0
         } else {
             // The lock comes first, so this is never alone.
-            name == unfinished.as_str()
+            name == UNFINISHED
                 && kind.is_file()
                 && path.join("LOCK").try_exists()?
                 && is_state(&entry.path())?

@@ -19,6 +19,7 @@ use crate::erase::{Event, Events, PER_FACT, fill, look};
 use crate::server::{HANG_TIMEOUT, Server};
 use crate::{Args, Result, copy_to_disk, largest};
 
+const BLOCK: u64 = 4_096;
 /// How often the size of the new store is looked at.
 const LOOK: Duration = Duration::from_millis(100);
 /// Of those that are left, one in so many is looked for in every way there is.
@@ -50,7 +51,7 @@ pub struct Measurement {
     /// From the start of that until the new server finds everything.
     recovery_s: f64,
     /// The most that the folder of the new store took until then.
-    peak_disk_bytes: u64,
+    disk: Space,
     /// Events, receipts, jobs and changes of all tenants, in the lost store and the new one.
     lost: [usize; 4],
     restored: [usize; 4],
@@ -87,21 +88,48 @@ impl Places {
     }
 }
 
-/// The bytes that a folder takes on the disk. Files can go while this looks.
-fn taken(folder: &Path) -> u64 {
-    let Ok(entries) = fs::read_dir(folder) else { return 0 };
-    let size = |entry: fs::DirEntry| match entry.metadata() {
-        Ok(found) if found.is_dir() => taken(&entry.path()),
-        Ok(found) => found.blocks() * 512,
-        Err(_) => 0,
-    };
-    entries.flatten().map(size).sum()
+/// What a folder takes on the disk, in bytes.
+#[derive(Clone, Copy, Default, Serialize)]
+struct Space {
+    all: u64,
+    /// What is in the files.
+    written: u64,
+    /// What `RocksDB` keeps free for its log, whatever the size of the store.
+    reserved: u64,
+}
+
+impl Space {
+    /// Files can go while this looks.
+    fn of(folder: &Path) -> Self {
+        let mut sum = Self::default();
+        let Ok(entries) = fs::read_dir(folder) else { return sum };
+        for entry in entries.flatten() {
+            let Ok(found) = entry.metadata() else { continue };
+            let space = if found.is_dir() {
+                Self::of(&entry.path())
+            } else {
+                let all = found.blocks() * 512;
+                let written = all.min(found.len().next_multiple_of(BLOCK));
+                Self { all, written, reserved: all - written }
+            };
+            sum = sum.with(space, |sum, more| sum + more);
+        }
+        sum
+    }
+
+    fn with(self, other: Self, merge: impl Fn(u64, u64) -> u64) -> Self {
+        Self {
+            all: merge(self.all, other.all),
+            written: merge(self.written, other.written),
+            reserved: merge(self.reserved, other.reserved),
+        }
+    }
 }
 
 /// Looks at the size of a folder until it is told to stop.
 struct Watched {
     stop: Arc<AtomicBool>,
-    most: JoinHandle<u64>,
+    most: JoinHandle<Space>,
 }
 
 impl Watched {
@@ -109,17 +137,17 @@ impl Watched {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = Arc::clone(&stop);
         let most = std::thread::spawn(move || {
-            let mut most = 0;
+            let mut most = Space::default();
             while !stopped.load(Ordering::Relaxed) {
-                most = most.max(taken(&folder));
+                most = most.with(Space::of(&folder), u64::max);
                 sleep(LOOK);
             }
-            most.max(taken(&folder))
+            most.with(Space::of(&folder), u64::max)
         });
         Self { stop, most }
     }
 
-    fn end(self) -> Result<u64> {
+    fn end(self) -> Result<Space> {
         self.stop.store(true, Ordering::Relaxed);
         self.most.join().map_err(|_| "the size could not be watched".into())
     }
@@ -230,7 +258,7 @@ async fn returned(server: &Server, erased: &[(usize, &[Event])]) -> Result<usize
 struct Recovery {
     restore_s: f64,
     all_s: f64,
-    peak_disk_bytes: u64,
+    disk: Space,
 }
 
 /// Restores to a new folder, and starts a server on it that finds everything.
@@ -241,7 +269,7 @@ async fn recover(args: &Args, data: &Path, options: &[String]) -> Result<(Server
     let server = Server::start_with_options(&args.server, data, options)?;
     server.wait_searchable().await?;
     let all_s = start.elapsed().as_secs_f64();
-    Ok((server, Recovery { restore_s, all_s, peak_disk_bytes: watched.end()? }))
+    Ok((server, Recovery { restore_s, all_s, disk: watched.end()? }))
 }
 
 async fn measure(
@@ -251,7 +279,7 @@ async fn measure(
     let places = Places::new(&args.work_dir)?;
     let options = places.options()?;
     let backup_s = timed(&args.server, "backup", lost.path(), &options)?;
-    let checkpoint_bytes = taken(&places.at("checkpoints"));
+    let checkpoint_bytes = Space::of(&places.at("checkpoints")).all;
     let chosen = choose(events, workload.erased);
     let server = Server::start_with_options(&args.server, lost.path(), &options)?;
     server.wait_searchable().await?;
@@ -275,7 +303,7 @@ async fn measure(
         checkpoint_bytes,
         restore_s: recovery.restore_s,
         recovery_s: recovery.all_s,
-        peak_disk_bytes: recovery.peak_disk_bytes,
+        disk: recovery.disk,
         lost: counts(lost.path())?,
         restored: counts(&data)?,
         looked_for,
@@ -296,18 +324,20 @@ pub async fn run(args: &Args, results: &mut Vec<Measurement>) -> Result<()> {
 
 #[allow(clippy::cast_precision_loss)]
 pub fn metrics(results: &[Measurement]) -> Value {
-    let ratio = |run: &Measurement| run.peak_disk_bytes as f64 / run.checkpoint_bytes as f64;
+    let ratio = |run: &Measurement| run.disk.written as f64 / run.checkpoint_bytes as f64;
     let differ = |run: &Measurement| {
         let pairs = run.lost.iter().zip(run.restored);
         pairs.map(|(lost, restored)| lost.abs_diff(restored)).sum::<usize>() + run.wrong
     };
     // The oldest that the newest one can be: until the next is due, and has been made.
     let age = |run: &Measurement| run.interval_h + run.backup_s / 3_600.0;
+    let reserved = |run: &Measurement| run.disk.reserved as f64 / 1_048_576.0;
     json!({
         "restore_runs": results.len(),
         "recovery_max_s": largest(results.iter().map(|run| run.recovery_s)),
         "checkpoint_age_max_h": largest(results.iter().map(age)),
         "peak_disk_ratio_max": largest(results.iter().map(ratio)),
+        "reserved_disk_max_mib": largest(results.iter().map(reserved)),
         "record_mismatches": results.iter().map(differ).sum::<usize>(),
         "erased_returned": results.iter().map(|run| run.returned).sum::<usize>(),
     })

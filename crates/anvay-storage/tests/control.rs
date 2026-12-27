@@ -162,6 +162,18 @@ fn v10b_14_only_an_empty_folder_is_isolated() {
 }
 
 #[test]
+fn v11_09_a_restore_that_only_began_leaves_no_folder_for_a_server() {
+    let to = tempfile::tempdir().unwrap();
+    // With a full disk, the file of the isolation is made, but nothing is in it.
+    fs::write(to.path().join("LOCK"), "").unwrap();
+    fs::write(to.path().join("ISOLATED.tmp"), "").unwrap();
+    let refused = Store::open(to.path(), Options::default()).err();
+    assert!(matches!(refused, Some(StoreError::Isolated)));
+    assert!(!to.path().join("FORMAT").exists());
+    Isolation::begin(to.path(), Uuid::nil(), String::new()).unwrap();
+}
+
+#[test]
 fn v10b_16_the_ledger_reports_what_is_not_stored_elsewhere() {
     let dir = tempfile::tempdir().unwrap();
     let shop = Shop::new(dir.path());
