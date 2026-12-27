@@ -32,6 +32,9 @@ impl Outlet<'_> {
         let Some(Placed { belief_id, .. }) = placed else {
             return if is_review { Err(missing) } else { Ok(None) };
         };
+        if !is_review {
+            return Err(StoreError::Inconsistent("a vote and the review of its event differ"));
+        }
         let space = Space { tenant, scope: &event.request.scope };
         let cast = store.get_at(view, BELIEFS, &space.vote(belief_id, event.event_id))?;
         let Cast { reviewer, replaced, .. } = cast.ok_or(missing)?;

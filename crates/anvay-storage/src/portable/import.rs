@@ -11,6 +11,7 @@ use crate::access::grant_key;
 use crate::capture::{event_key, location_key, receipt_key};
 use crate::changes::{change_key, sequence_key};
 use crate::control::AccessChanges;
+use crate::erasure::portable::check_range;
 use crate::keys::{CHANGES, EVENTS, Key, Kind, META};
 use crate::records::{Change, Event, EventLocation, Job, Receipt};
 use crate::{Store, StoreError};
@@ -108,10 +109,7 @@ impl<'a> Importer<'a> {
             Record::Change(change) => self.put_change(&change),
             Record::Erasure(erasure) => {
                 let ErasureRecord { first_change, last_change, .. } = erasure;
-                // Without any event, it ends before it begins.
-                if first_change == 0 || last_change > self.last || first_change - 1 > last_change {
-                    return Err(StoreError::Inconsistent("an erasure names no changes"));
-                }
+                check_range(first_change, last_change, self.last)?;
                 note(&mut self.events, &erasure.scope, erasure.last_change);
                 store.import_erasure(&mut self.batch, tenant, &erasure)
             }

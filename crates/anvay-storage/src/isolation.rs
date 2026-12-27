@@ -10,6 +10,8 @@ use uuid::Uuid;
 use crate::format::{create_private, lock, replace, sync, sync_ancestors};
 use crate::{Store, StoreError};
 
+/// The details of an import, which a restore never has.
+const IMPORT: &str = "import";
 const ISOLATED: &str = "ISOLATED";
 /// What [`replace`] leaves if it is stopped, such as by a full disk.
 const UNFINISHED: &str = "ISOLATED.tmp";
@@ -90,7 +92,18 @@ impl Isolation {
         let lock = Some(lock(&path)?);
         // Again, since another restore may have ended before the lock.
         check()?;
-        if let Some(state) = Self::read(&path)?.filter(|state| state.copied) {
+        let earlier = Self::read(&path)?;
+        // Each would remove what the other has left, and no try of that one could go on.
+        match earlier.as_ref().map(|state| state.details == IMPORT) {
+            Some(true) if details != IMPORT => {
+                return Err(StoreError::Inconsistent("an import to this folder has not ended"));
+            }
+            Some(false) if details == IMPORT => {
+                return Err(StoreError::Inconsistent("a restore to this folder has not ended"));
+            }
+            _ => {}
+        }
+        if let Some(state) = earlier.filter(|state| state.copied) {
             if state.checkpoint != checkpoint {
                 return Err(StoreError::Inconsistent("it has another checkpoint already"));
             }
@@ -146,17 +159,19 @@ impl Isolation {
         Ok(true)
     }
 
-    /// Lets this process make a new store in the folder, without one of an earlier try. Until
+    /// Isolates a folder for a new store, without what an earlier import has left. Until
     /// [`Self::end`], a further try starts anew too.
     ///
     /// # Errors
-    /// Fails if what is there cannot be removed.
-    pub fn begin_empty(&mut self) -> Result<(), StoreError> {
-        if self.needs_files()? {
-            fs::remove_dir(self.path.join("db"))?;
-            sync(&self.path)?;
-            self.lock = None;
-            return Ok(());
+    /// Fails like [`Self::begin`], also for the folder of an unfinished restore, or if what is
+    /// there cannot be removed.
+    pub fn begin_import(path: &Path) -> Result<Self, StoreError> {
+        let mut isolation = Self::begin(path, Uuid::now_v7(), IMPORT.to_owned())?;
+        if isolation.needs_files()? {
+            fs::remove_dir(isolation.path.join("db"))?;
+            sync(&isolation.path)?;
+            isolation.lock = None;
+            return Ok(isolation);
         }
         Err(StoreError::Inconsistent("a restore to this folder has not ended"))
     }

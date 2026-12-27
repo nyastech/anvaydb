@@ -6,8 +6,8 @@ facts = 20000
 scopes = 100
 # Each is exported and imported on its own, one after another. The times are of all together.
 tenants = 4
-# Erased before each export.
-erased = 1000
+# Erased before each export. No other step has this name, by which the gate knows how to check it.
+erased_first = 1000
 # In each run, at least this many of the events left are looked for in every way there is.
 looked_for = 150
 

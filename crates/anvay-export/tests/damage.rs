@@ -5,17 +5,18 @@
 mod store;
 mod support;
 
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{fs, io};
 
 use anvay_core::CaptureRequest;
-use anvay_export::{ExportError, Manifest, Wanted, export, import};
-use anvay_storage::{FaultPoint, Importer, Options, Store, StoreError};
+use anvay_export::{ExportError, Exported, Manifest, Wanted, export, import};
+use anvay_storage::{FaultPoint, Importer, Isolation, Options, Store, StoreError};
 use serde_json::{Value, json};
 use store::erasures::{erase, purge};
-use store::reviews::agent;
+use store::reviews::{agent, rejection, send_review};
 use store::{NOW, database, open, request};
 use support::{
     CALLERS, Folders, SUBJECTS, answers, assert_isolated, contents, exported, give_tokens, hex,
@@ -379,20 +380,72 @@ fn v12a_11_records_in_a_wrong_place_are_not_exported() {
     export(&open(&folders.at("data")), None, &folders.at("good"), NOW).unwrap();
 }
 
+/// Changes the first record of a kind.
+fn edit(entries: &mut Entries, kind: u8, change: impl FnOnce(&mut Value)) {
+    let (_, value) = entries.iter_mut().find(|(key, _)| key[0] == kind).unwrap();
+    let mut record: Value = serde_json::from_slice(&value[1..]).unwrap();
+    change(&mut record);
+    *value = [b"\x01", record.to_string().as_bytes()].concat();
+}
+
+#[test]
+fn v12a_11_what_an_import_would_refuse_is_not_exported() {
+    let (folders, source, _) = exported();
+    purge(&source);
+    drop(source);
+    // What an import would refuse, so that the files could not be used.
+    let said = refusal(&folders, "knowledge", |entries| {
+        edit(entries, 19, |version| version["recorded"]["to"] = i64::MAX.into());
+    });
+    assert!(said.contains("has ended"), "{said}");
+    for to in [json!(i64::MIN), Value::Null] {
+        refusal(&folders, "knowledge", |entries| {
+            edit(entries, 20, |version| version["recorded"]["to"] = to.clone());
+        });
+    }
+    let said = refusal(&folders, "erasures", |entries| {
+        edit(entries, 25, |erasure| erasure["last_change"] = 9_999.into());
+    });
+    assert!(said.contains("names no changes"), "{said}");
+    export(&open(&folders.at("data")), None, &folders.at("good"), NOW).unwrap();
+}
+
 #[test]
 fn v12a_07_a_failed_export_removes_only_its_own_files() {
     let (folders, source, _) = exported();
-    let to = folders.at("shared");
-    let done = std::thread::scope(|scope| {
-        let export = scope.spawn(|| export(&source, None, &to, NOW));
-        while !to.join("grants.jsonl").exists() {
-            assert!(!export.is_finished());
-        }
-        fs::write(to.join("manifest.json"), "mine").unwrap();
-        export.join().unwrap()
-    });
+    // On a busy machine, an export can end before the other file is there.
+    let (to, done) =
+        (0..100).map(|round| foreign_file(&folders, &source, round)).find_map(|one| one).unwrap();
     assert!(matches!(done, Err(ExportError::Io(_))), "{done:?}");
     assert_eq!(contents(&to), [("manifest.json".to_owned(), b"mine".to_vec())].into());
+}
+
+/// Exports while somebody else puts a manifest there, unless that comes too late.
+fn foreign_file(
+    folders: &Folders, source: &Store, round: usize,
+) -> Option<(PathBuf, Result<Exported, ExportError>)> {
+    let to = folders.at(&format!("shared{round}"));
+    std::thread::scope(|scope| {
+        let export = scope.spawn(|| export(source, None, &to, NOW));
+        while !to.join("grants.jsonl").exists() && !export.is_finished() {}
+        let mine = fs::File::create_new(to.join("manifest.json"));
+        let mine = mine.and_then(|mut file| io::Write::write_all(&mut file, b"mine"));
+        let done = export.join().unwrap();
+        mine.is_ok().then_some(done)
+    })
+    .map(|done| (to, done))
+}
+
+#[test]
+fn v12a_06_an_import_does_not_replace_an_unfinished_restore() {
+    let (folders, _, _) = exported();
+    let id = Uuid::now_v7();
+    drop(Isolation::begin(&folders.at("new"), id, "a restore".to_owned()).unwrap());
+    fs::create_dir(folders.at("new/db")).unwrap();
+    fs::write(folders.at("new/db/copied"), "a part").unwrap();
+    assert!(folders.import("new").unwrap_err().to_string().contains("has not ended"));
+    assert_eq!(fs::read(folders.at("new/db/copied")).unwrap(), b"a part");
+    Isolation::begin(&folders.at("new"), id, "a restore".to_owned()).unwrap();
 }
 
 #[test]
@@ -421,4 +474,20 @@ fn v12a_07_two_exports_to_one_folder_do_not_remove_each_other() {
         assert_eq!(records(&to), records(&folders.at("export")));
         Manifest::read(&to).unwrap();
     }
+}
+
+#[test]
+fn v12a_11_a_vote_without_its_review_is_not_exported() {
+    let folders = Folders::new();
+    let source = open(&folders.at("data"));
+    let caller = agent(&source);
+    // Without a key, there is no hash that tells of the change.
+    send_review(&source, &caller, &rejection());
+    drop(source);
+    let said = refusal(&folders, "events", |entries| {
+        edit(entries, 5, |event| {
+            event["request"]["content"] = json!({ "kind": "json", "data": { "note": "x" } });
+        });
+    });
+    assert!(said.contains("the review of its event differ"), "{said}");
 }

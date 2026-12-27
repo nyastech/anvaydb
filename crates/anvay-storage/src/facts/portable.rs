@@ -36,7 +36,11 @@ fn check_claim(record: &ClaimRecord) -> Result<(), StoreError> {
     Err(StoreError::Inconsistent("a claim has the ID of another"))
 }
 
-fn check_version(version: &Version) -> Result<(), StoreError> {
+fn check_version(place: VersionPlace, version: &Version) -> Result<(), StoreError> {
+    let is_known = matches!(place, VersionPlace::Known(_));
+    if is_known != version.recorded.to.is_none() {
+        return Err(StoreError::Inconsistent("a version is known, but has ended, or the reverse"));
+    }
     check_value(&version.value)?;
     version.valid.validate()?;
     version.recorded.validate()?;
@@ -124,6 +128,8 @@ impl Outlet<'_> {
             let number = rest.last_chunk::<16>().and_then(|number| numbers(number));
             let (claim_id, number) =
                 (Uuid::from_bytes(*claim_id), number.ok_or(StoreError::Corrupt)?);
+            // Before its times are used to find it.
+            check_version(VersionPlace::Closed { change: number.0, ordinal: number.1 }, &version)?;
             let space = Space { tenant: out.tenant, scope: &scope };
             let both = space.closed(claim_id, number, &version)?;
             if !both.iter().any(|expected| require_key(key, expected).is_ok()) {
@@ -176,7 +182,7 @@ impl Outlet<'_> {
     fn version(
         &mut self, scope: &ScopePath, claim_id: Uuid, place: VersionPlace, version: Version,
     ) -> Result<(), StoreError> {
-        check_version(&version)?;
+        check_version(place, &version)?;
         let of = place_key(self.tenant, claim_id);
         let of: Option<Place> = self.store.get_at(self.view, KNOWLEDGE, &of)?;
         if of.is_none_or(|of| of.scope != *scope) {
@@ -276,7 +282,7 @@ impl Store {
         let of: Option<Place> = self.get(KNOWLEDGE, &place_key(tenant, *claim_id))?;
         let of = of.ok_or(StoreError::Inconsistent("a version names no claim"))?;
         let space = Space { tenant, scope: &of.scope };
-        check_version(version)?;
+        check_version(*place, version)?;
         for basis in std::iter::once(&version.basis).chain(&version.closed_by) {
             self.require_sources(space, &basis.sources)?;
             // The key of the request comes with its own record.
@@ -284,9 +290,6 @@ impl Store {
         }
         match place {
             VersionPlace::Known(place) => {
-                if version.recorded.to.is_some() {
-                    return Err(StoreError::Inconsistent("a version is known, but has ended"));
-                }
                 let key = space.versions(Kind::Known, *claim_id).number(*place);
                 self.put(batch, KNOWLEDGE, &key.into_bytes(), version)
             }

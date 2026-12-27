@@ -68,8 +68,7 @@ pub fn import(
     for entry in &manifest.files {
         files::read(from, entry, |_, _| Ok(()))?;
     }
-    let mut isolation = Isolation::begin(data_dir, Uuid::now_v7(), "import".to_owned())?;
-    isolation.begin_empty()?;
+    let isolation = Isolation::begin_import(data_dir)?;
     let store = Store::open(data_dir, Options { isolated: true, ..options })?;
     let tenant = tenant.unwrap_or(manifest.tenant);
     let put = fill(&store, tenant, from, &manifest, &identities, now)?;

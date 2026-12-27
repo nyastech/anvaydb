@@ -401,7 +401,7 @@ class GateTest(unittest.TestCase):
 
     def test_transfer_reports_must_support_their_metrics(self):
         workload = {
-            "runs": 2, "events": 10, "facts": 2, "scopes": 3, "tenants": 4, "erased": 1, "looked_for": 4, "histories": 2,
+            "runs": 2, "events": 10, "facts": 2, "scopes": 3, "tenants": 4, "erased_first": 1, "looked_for": 4, "histories": 2,
         }
         run = {
             "events": 10, "facts": 2, "scopes": 3, "tenants": 4, "erased": 1, "looked_for": 4, "different": 0, "wrong": 0,

@@ -229,7 +229,8 @@ anvaydb import --from ./export --data-dir ./new-data
   delete them when they are not needed.
 - IDs, times and the history of facts stay the same. Credentials are not exported. So far, only
   `--profile demo` with `ANVAY_DEMO_TOKEN` gives access, as in the first example, and only to the demo tenant.
-- `--tenant` chooses one if the store has several, and gives an imported one another ID.
+- `--tenant` chooses one if the store has several, and gives an imported one another ID. **`anvaydb serve` gives
+  nobody access to another tenant than the demo one yet,** so this is only for programs that use the storage library.
   `--identities names.json` gives other names to users and agents, such as `{"user:asha": "user:asha.rao"}`.
 - The import only makes new stores. If it is stopped, no server opens the folder. Run the same command again.
   Start the server only after the import has succeeded: if the export itself is refused, there is no folder, and a

@@ -701,7 +701,8 @@ def check_transfers(workload: dict, runs: list, histories: list, metrics: dict) 
         return ["raw report does not hold each run exactly once"]
     for run in runs:
         number = run["run"]
-        if any(run[name] != workload[name] for name in ("events", "facts", "scopes", "tenants", "erased")):
+        names = ("events", "facts", "scopes", "tenants")
+        if any(run[name] != workload[name] for name in names) or run["erased"] != workload["erased_first"]:
             return [f"run {number} did not measure the workload"]
         if not run["source_bytes"] or not run["export_bytes"] or run["looked_for"] < workload["looked_for"]:
             return [f"run {number} did not look at what was imported"]
@@ -888,7 +889,7 @@ def check_raw(
         return check_suggestions(workload, answers, metrics)
     if "erasures" in workload:
         return check_erasures(workload, erasures, model, metrics)
-    if workload.keys() >= {"tenants", "erased"}:
+    if "erased_first" in workload:
         return check_transfers(workload, transfers, histories, metrics)
     if "erased" in workload:
         return check_restores(workload, restores, metrics)
