@@ -379,7 +379,21 @@ impl Store {
         self.expects_stored.store(true, Ordering::Relaxed);
     }
 
-    /// Whether the ledger is to be stored elsewhere.
+    /// For a store whose copies elsewhere are all deleted: nothing waits to be stored there any
+    /// more, until it is to be stored again.
+    ///
+    /// # Errors
+    /// Fails if the write is not durable.
+    pub fn forget_stored(&self) -> Result<(), StoreError> {
+        let _guard = self.begin()?;
+        let mut batch = WriteBatch::default();
+        batch.delete_cf(self.family(META)?, CONTROL_STORED);
+        self.commit(batch)?;
+        self.expects_stored.store(false, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Whether the ledger is to be stored elsewhere, or ever was.
     #[must_use]
     pub fn expects_stored(&self) -> bool {
         self.expects_stored.load(Ordering::Relaxed)

@@ -248,6 +248,11 @@ impl Store {
             fault: options.fault,
         };
         store.start_ledger()?;
+        // Whatever the settings are now, there can be a checkpoint that would bring back what
+        // is erased from here on.
+        if store.stored_control()?.is_some() {
+            store.expect_stored();
+        }
         store.load_queue()?;
         store.mark_old_scopes()?;
         store.list_dependents()?;

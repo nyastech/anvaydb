@@ -1,5 +1,6 @@
 //! Stores the ledger outside the store all the time, and makes a checkpoint now and then.
 
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
@@ -23,7 +24,7 @@ const AFTER_FAILURE: Duration = Duration::from_secs(1);
 const LONGEST: Duration = Duration::from_secs(30);
 /// How often to look whether another copy of the store has taken over.
 const CHECK: Duration = Duration::from_secs(30);
-/// How long that may take.
+/// How long that may take before the log says so.
 const ANSWER: Duration = Duration::from_secs(30);
 /// How long a start waits for the place of the mark.
 const START: Duration = Duration::from_secs(10);
@@ -125,14 +126,26 @@ pub async fn run(
 async fn watch(mut watch: Watch) {
     loop {
         sleep(CHECK).await;
-        let why = "it took too long".to_owned();
-        let late = BackupError::Place { place: "place for the mark", why };
-        match timeout(ANSWER, watch.check()).await.unwrap_or(Err(late)) {
+        match patiently(watch.check(), ANSWER).await {
             Ok(()) => {}
             Err(BackupError::Replaced) => return,
             // With nothing to store, nothing else would tell it.
             Err(error) => tracing::error!(%error, "it is not known if this server is replaced"),
         }
+    }
+}
+
+/// Waits for a look at the marks, and says so now and then. It is not begun anew, since it could
+/// then never end if each of its many steps is slow. Each step has a limit of its own.
+async fn patiently<T>(look: impl Future<Output = T>, each: Duration) -> T {
+    let mut look = pin!(look);
+    loop {
+        if let Ok(found) = timeout(each, &mut look).await {
+            return found;
+        }
+        tracing::error!(
+            "the place for the mark is slow; it is not known if this server is replaced"
+        );
     }
 }
 
@@ -251,6 +264,19 @@ mod tests {
 
     use super::*;
     use crate::{Config, Limits, Models, serve};
+
+    #[tokio::test]
+    async fn v10b_11_a_slow_look_at_the_marks_is_not_begun_again() {
+        let begun = AtomicI64::new(0);
+        let look = async {
+            begun.fetch_add(1, Ordering::Relaxed);
+            for _ in 0..5 {
+                sleep(Duration::from_millis(20)).await;
+            }
+        };
+        timeout(CHECK, patiently(look, Duration::from_millis(30))).await.unwrap();
+        assert_eq!(begun.into_inner(), 1);
+    }
 
     fn places(disks: &Path) -> Arc<Places> {
         let url = |name| {

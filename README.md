@@ -190,6 +190,8 @@ anvaydb serve --data-dir ./data \
 - If the ledger or the mark cannot be reached, changes are in effect all the same, but
   an erasure stays at `recording`. Watch `anvay_ledger_pending_changes`,
   `anvay_ledger_oldest_pending_age_seconds` and `anvay_checkpoint_age_seconds`.
+- To give up backups, delete all checkpoints, and start the server once without the URLs and with
+  `--forget-backups`. Without that, no erasure completes any more.
 
 After the loss of a server, make sure that it is stopped, and restore to an empty folder:
 

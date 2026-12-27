@@ -74,6 +74,10 @@ struct ServeOptions {
     #[arg(long, env = "ANVAY_BACKUP_INTERVAL", default_value_t = 86_400,
         value_parser = clap::value_parser!(u64).range(60..=31_536_000))]
     backup_interval: u64,
+    /// Gives up the backups that this store had. Without the three URLs, an erasure stays at
+    /// `recording` otherwise, since a checkpoint could bring it back. Delete all of them first.
+    #[arg(long, conflicts_with_all = ["backup", "ledger", "mark"])]
+    forget_backups: bool,
 }
 
 #[derive(Args)]
@@ -254,12 +258,16 @@ fn demo_token(profile: Option<Profile>) -> Result<Option<String>, &'static str> 
 
 async fn backups(
     store: &Arc<Store>, places: Option<Arc<Places>>, interval: u64, keep: &KeepOptions,
+    forget: bool,
 ) -> Result<Option<Backups>, Box<dyn Error>> {
     let Some(places) = places else {
-        if store.stored_control()?.is_some() {
+        if forget {
+            store.forget_stored()?;
+        } else if store.expects_stored() {
             tracing::warn!(
-                "changes are no longer stored outside, so a restore may undo them; \
-                 set --ledger-url and --mark-url again"
+                "changes are no longer stored outside, so a restore may undo them, and no \
+                 erasure completes; set --ledger-url and --mark-url again, or delete all \
+                 checkpoints and use --forget-backups"
             );
         }
         return Ok(None);
@@ -272,7 +280,8 @@ async fn backups(
 
 async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
     let ServeOptions { data_dir, listen, metrics_listen, profile, .. } = options;
-    let ServeOptions { embedding, suggestion, places, keep, backup_interval, .. } = options;
+    let ServeOptions { embedding, suggestion, places, keep, .. } = options;
+    let ServeOptions { backup_interval, forget_backups, .. } = options;
     let places = places.places(&data_dir).await?;
     // Checked before the store opens, so a refused start changes no files.
     let (provider, suggester) = (embedding.provider()?, suggestion.suggester()?);
@@ -287,7 +296,7 @@ async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
         Store::open(&data_dir, Options { vectors: provider.is_some(), ..Options::default() })?;
     let store = Arc::new(store);
     // Before anything is changed here, since another copy of the store may be the one to use.
-    let backups = backups(&store, places, backup_interval, &keep).await?;
+    let backups = backups(&store, places, backup_interval, &keep, forget_backups).await?;
     set_demo_access(&store, demo_token.as_deref())?;
     let index = Arc::new(TextIndex::open(Arc::clone(&store), &data_dir));
     let embeddings = match provider {

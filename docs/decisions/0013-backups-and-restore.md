@@ -57,6 +57,9 @@ restored store serves nothing until it has all of them.
   other scopes, their entries come before its own, so they are stored by then. Until then its status is
   `recording`. Changes that are not
   yet stored are counted in the metrics, with the age of the oldest.
+- That stays so if the server is started without the three places later: a checkpoint can still be there.
+  `--forget-backups` ends it. Use it only once all checkpoints are deleted, which the server cannot
+  check.
 - **If the volume is lost while changes are pending, they are lost with it.** A restore
   can neither apply nor notice them. Whoever restores must repeat changes that were never
   confirmed. Restoring says so.
@@ -127,8 +130,8 @@ Running it again continues where it stopped.
 After a restore, the old server may still run. The mark names its writer. When a server
 finds a mark of another writer, or one that its own ledger does not lead to, it stops. The same
 happens to a server that was started on an old copy of its disk, since the mark is
-ahead of it. A running server looks for this every 30 seconds and with each change, or within about a
-minute if a place does not answer. This goes on while the ledger is slow or cannot be reached. While the mark cannot be reached, it cannot know, and logs that. **If the mark cannot be reached at a start, the server starts all the same,** since
+ahead of it. A running server looks for this every 30 seconds and with each change, or later if
+the place of the mark is slow. It logs that then. This goes on while the ledger is slow or cannot be reached. While the mark cannot be reached, it cannot know, and logs that. **If the mark cannot be reached at a start, the server starts all the same,** since
 otherwise an outage there would stop it. It checks as soon as it can.
 
 If the place of the mark was set back, as from a backup, a mark that is missing is an outage too. But if

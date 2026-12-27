@@ -236,6 +236,40 @@ async fn v10b_09_an_erasure_completes_only_once_it_is_stored_outside() {
 }
 
 #[tokio::test]
+async fn v10b_09_without_the_settings_an_erasure_waits_until_the_backups_are_given_up() {
+    let disks = Disks::new();
+    let server = disks.start("data", TOKEN);
+    let event = event_id(capture(&server.base, TOKEN, &body("1", PRIVATE)).await).await;
+    until_backed_up(&disks, 1).await;
+    drop(server);
+    let without = |forget: bool| {
+        let mut command = command(&disks.at("data"));
+        command.args(["--profile", "demo"]).env("ANVAY_DEMO_TOKEN", TOKEN);
+        if forget {
+            command.arg("--forget-backups");
+        }
+        command
+    };
+    // The checkpoint still has it, and no ledger would tell a restore.
+    let server = Server::spawn(without(false));
+    let id = erase(&server.base, TOKEN, &event).await;
+    until(&server.base, TOKEN, &id, "recording").await;
+    drop(server);
+    let refused = disks.server("data", TOKEN).arg("--forget-backups").output().unwrap();
+    assert!(!refused.status.success());
+    let server = Server::spawn(without(true));
+    until(&server.base, TOKEN, &id, "complete").await;
+    drop(server);
+    // With them again, all of it is stored.
+    let server = disks.start("data", TOKEN);
+    until(&server.base, TOKEN, &id, "complete").await;
+    drop(server);
+    succeeded(&disks.run("restore", "new"));
+    let server = disks.start("new", TOKEN);
+    assert_error(lookup(&server.base, TOKEN, &event).await, 404, "NOT_FOUND").await;
+}
+
+#[tokio::test]
 async fn v10b_11_the_old_server_stops_and_does_not_start_again() {
     let disks = Disks::new();
     let old = disks.start("data", TOKEN);
