@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anvay_backup::{BackupError, Cover, Wanted, back_up, newest_made_at, restore};
+use anvay_backup::{BackupError, Cover, Publisher, Wanted, back_up, newest_made_at, restore};
 use anvay_core::Action;
 use store::NOW;
 use support::bucket::{Bucket, places};
@@ -99,6 +99,23 @@ async fn v10b_18_an_older_mark_covers_no_newer_checkpoint() {
     assert!(!shop.store.is_pending(before + 1).unwrap());
     assert!(!covers(before + 1).await.unwrap());
     assert!(covers(before).await.unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_09_a_mark_that_the_store_has_not_noted_covers_no_checkpoint() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.publisher.publish().await.unwrap();
+    let head = shop.store.control_head().unwrap().sequence;
+    let covers = async || anvay_backup::covers(&shop.store, &shop.places, head).await.unwrap();
+    assert!(covers().await);
+    // As if it was stopped right after the first mark was made. Started without the places, it
+    // would not know that an erasure has to wait.
+    shop.store.forget_stored().unwrap();
+    assert!(!covers().await);
+    let mut publisher = Publisher::new(Arc::clone(&shop.store), disks.places());
+    publisher.check().await.unwrap();
+    assert!(covers().await);
 }
 
 /// Is replaced by another server once the checkpoint is complete.

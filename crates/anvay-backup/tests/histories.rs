@@ -71,15 +71,16 @@ struct Wrong {
     access: usize,
     /// Erasures and withdrawals after the checkpoint.
     after: usize,
-    /// Histories without any, which prove nothing.
+    /// Histories whose restore applied less than that, or nothing, which prove nothing.
     without: usize,
 }
 
 impl Wrong {
-    /// Counts what came after the checkpoint of one history.
-    fn count(&mut self, after: usize) {
+    /// Counts what came after the checkpoint of one history, and whether the restore had to
+    /// apply at least that.
+    fn count(&mut self, after: usize, applied: u64) {
         self.after += after;
-        self.without += usize::from(after == 0);
+        self.without += usize::from(after == 0 || applied < after as u64);
     }
 }
 
@@ -238,9 +239,9 @@ async fn history(seed: u64, wrong: &mut Wrong) {
     drop(shop);
     let chosen = random.below(made.len());
     let (id, kept) = made[chosen];
-    wrong.count(taken[chosen]);
     let wanted = Wanted { checkpoint: Some(id), ..Wanted::default() };
-    restore(&disks.places(), &disks.at("new"), wanted).await.unwrap();
+    let done = restore(&disks.places(), &disks.at("new"), wanted).await.unwrap();
+    wrong.count(taken[chosen], done.changes);
     let restored = Shop::reopen(&disks.at("new"), disks.places());
     model.check(&restored, kept, wrong);
     purge(&restored.store);

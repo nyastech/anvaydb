@@ -132,7 +132,6 @@ async fn answer(
     if objects.down {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
-    // Also for a bucket that is not there. S3 says so to who may not know which there are.
     let refused = |_| StatusCode::FORBIDDEN.into_response();
     objects.answer(&method, &path, &query, &headers, body).unwrap_or_else(refused)
 }
@@ -143,6 +142,9 @@ impl Objects {
         headers: &HeaderMap, body: Bytes,
     ) -> std::io::Result<Response> {
         let bucket = self.root.join(&path[0]);
+        if !bucket.try_exists()? {
+            return Ok((StatusCode::NOT_FOUND, "NoSuchBucket").into_response());
+        }
         fs::read_dir(&bucket)?;
         let Some(key) = path.get(1) else { return self.list(&bucket, query) };
         let file = bucket.join(key);

@@ -59,7 +59,8 @@ restored store serves nothing until it has all of them.
   yet stored are counted in the metrics, with the age of the oldest.
 - That stays so if the server is started without the three places later: a checkpoint can still be there.
   It begins with the first change or mark that was stored there. Before that, there is no checkpoint that
-  could bring anything back, since none is made before all changes are stored.
+  could bring anything back, since none is made before all changes are stored and the server has noted
+  that they are.
   `--forget-backups` ends it. Use it only once all checkpoints are deleted, which the server cannot
   check.
 - **If the volume is lost while changes are pending, they are lost with it.** A restore
@@ -127,7 +128,8 @@ same disk, each later restore stops at the same part, until it is moved away fro
 
 The message names what is missing or damaged. The way out is to put that object, or the right marks,
 back from a copy. If there is none, and what is missing comes after the mark, move all parts from there on
-away from the ledger, and withdraw and erase again what they had. If it comes before the mark, that does not
+away from the ledger, and withdraw and erase again what they had. If changes after the mark are
+left before the damaged part, the restore also needs `--accept-unmarked`. If it comes before the mark, that does not
 help: only a checkpoint that already has those changes can be restored. Nothing does that by itself, since it gives up changes for good.
 
 Running it again continues where it stopped. Nothing of the ledger is applied before all is known that
@@ -159,6 +161,8 @@ there.
 - The newest checkpoint is the one with the latest time, by the clock of the server.
 - If two places are one folder behind a link, and its disk does not answer during a start, the server
   starts with them. The next start that gets an answer refuses.
+- A link to a folder that does not exist yet is not followed when the places are compared. The next start
+  after it was made refuses.
 - Changes made while a server stops may be stored outside only at its next start.
 - After a restore, the status of such an erasure says that it covers 0 events.
 - Two servers from one copy of the disk are told apart only once one of them has a change of access or an

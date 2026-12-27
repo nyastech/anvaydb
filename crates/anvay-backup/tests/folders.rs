@@ -1,4 +1,4 @@
-//! What only a place that is a folder has to do. See `verification/V10b/cases.md`.
+//! What only a place that is a folder has to do, and the settings. See `verification/V10b/cases.md`.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 // One of them is a list of settings.
 #![allow(clippy::too_many_lines)]

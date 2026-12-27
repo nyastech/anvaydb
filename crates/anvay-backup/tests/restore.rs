@@ -384,7 +384,9 @@ async fn v10b_13_a_backup_that_fails_leaves_no_copy_and_nobody_else_can_read_one
     let folder = disks.at("checkpoints").join(shop.store.store_id().to_string());
     // A bucket has its own settings for that.
     if !BUCKETS {
-        assert_eq!(fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+        for folder in [&folder, &disks.at("ledger").join(folder.file_name().unwrap())] {
+            assert_eq!(fs::metadata(folder).unwrap().permissions().mode() & 0o777, 0o700);
+        }
     }
     let before = files(&folder);
     fs::rename(disks.at("ledger"), disks.at("away")).unwrap();

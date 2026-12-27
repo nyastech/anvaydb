@@ -203,7 +203,9 @@ anvaydb restore --data-dir ./restored \
 
 - Events and facts from after the checkpoint are lost. **So are erasures and changes of access that
   were still pending.** Start the restored server where only you can reach it, such as at the
-  default `--listen 127.0.0.1:3141`, repeat them, and only then let others use it.
+  default `--listen 127.0.0.1:3141`, repeat them, and only then let others use it. So far, only
+  `--profile demo` with `ANVAY_DEMO_TOKEN` gives access, as in the first example. Without it, a start
+  withdraws the access that this profile gave.
 - If the ledger does not match the mark, no server opens the folder, and the message says why.
   Run the same command again once the reason is gone.
 - An old server that still runs stops within about a minute, if it can reach the mark. What it stored meanwhile is not in

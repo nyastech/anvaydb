@@ -2,6 +2,9 @@
 //! See V10b-20 in `verification/V10b/cases.md`, and `support::BUCKETS`.
 #![allow(clippy::duplicate_mod)]
 
+// `support::BUCKETS` goes by this name. With another, all would run on folders again.
+const _: () = assert!(matches!(env!("CARGO_CRATE_NAME").as_bytes(), b"buckets"));
+
 #[path = "forks.rs"]
 mod forks;
 #[path = "histories.rs"]

@@ -273,7 +273,9 @@ async fn expect_own(store: &Arc<Store>, mark: &Mark) -> Result<(), BackupError> 
 /// ledger up to this number.
 ///
 /// There may be none yet, or an older one after an accident. A checkpoint could not be
-/// restored with that.
+/// restored with that. The store must also have noted that there is one: before that, it would
+/// complete erasures by itself if it was started without the places, and a checkpoint would
+/// bring back what they erased.
 ///
 /// # Errors
 /// Fails with [`BackupError::Replaced`] if another copy has, and otherwise if that is not known.
@@ -284,7 +286,9 @@ pub async fn covers(
         return Ok(false);
     };
     expect_own(store, &mark).await?;
-    Ok(mark.head.sequence >= sequence)
+    let store = Arc::clone(store);
+    let noted = blocking(move || store.stored_control()).await?;
+    Ok(mark.head.sequence >= sequence && noted.is_some_and(|noted| noted >= sequence))
 }
 
 impl Cover for Publisher {
