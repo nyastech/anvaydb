@@ -44,11 +44,17 @@ impl<'a> Ends<'a> {
         found.map(|part| (*part, at)).collect()
     }
 
-    /// Those that have this number, but go on after it. This looks at all parts, so it is only
-    /// for when none that ends there leads on.
-    fn going_on(&self, at: ControlHead) -> Vec<Try<'a>> {
-        let has = |part: &&Part| part.first <= at.sequence && at.sequence < part.last;
-        self.parts.iter().rev().filter(has).map(|part| (part, at)).collect()
+    /// Those that have one of these places, but go on after it. This looks at all parts, so it is
+    /// only for when none that ends at one of them leads on.
+    ///
+    /// All places are on one way, so a part that has the lowest in it as it should be has the
+    /// others too, or is of another history after it. So only that one is tried.
+    fn going_on(&self, reached: &BTreeMap<u64, ControlHead>) -> Vec<Try<'a>> {
+        let has = |part: &'a Part| {
+            let (_, at) = reached.range(part.first..part.last).next()?;
+            Some((part, *at))
+        };
+        self.parts.iter().rev().filter_map(has).collect()
     }
 }
 
@@ -65,14 +71,15 @@ pub async fn marked(
     // one is tried. Each place is left only once, however it was reached.
     let (mut after, mut heads) = (BTreeMap::new(), BTreeMap::new());
     let (mut at, mut lowest) = (mark, mark.sequence);
-    let (mut open, mut reached) = (ends.ending(mark), vec![mark]);
+    let (mut open, mut reached) = (ends.ending(mark), BTreeMap::from([(mark.sequence, mark)]));
     while at.sequence > own.sequence {
         let Some((part, to)) = open.pop() else {
-            let Some(at) = reached.pop() else {
+            if reached.is_empty() {
                 let missing = format!("the ledger has no intact entries up to number {lowest}");
                 return Err(isolated(missing));
-            };
-            open = ends.going_on(at);
+            }
+            // Each place once, so that a lost part is found out in one pass.
+            open = ends.going_on(&std::mem::take(&mut reached));
             continue;
         };
         if after.contains_key(&part.first.saturating_sub(1)) {
@@ -91,7 +98,7 @@ pub async fn marked(
         lowest = lowest.min(at.sequence);
         after.insert(at.sequence, (part, to.sequence));
         open.extend(ends.ending(at));
-        reached.push(at);
+        reached.insert(at.sequence, at);
     }
     // Also inside of a part. If none was read, the store is at the mark already.
     if *heads.get(&own.sequence).unwrap_or(&at) != own {
