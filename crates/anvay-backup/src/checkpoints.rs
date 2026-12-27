@@ -96,8 +96,9 @@ impl Manifest {
             let changed = "the place for the mark does not have the hash of this checkpoint";
             return Err(place.unexpected(format!("{key} cannot be trusted: {changed}")));
         }
-        Self::parse(&bytes, store_id, id)
-            .ok_or_else(|| place.unexpected(format!("{key} cannot be used by this version")))
+        Self::parse(&bytes, store_id, id).ok_or_else(|| {
+            place.unexpected(format!("{key} cannot be used by this version{}", made_by(&bytes)))
+        })
     }
 
     fn parse(bytes: &[u8], store_id: Uuid, id: Uuid) -> Option<Self> {
@@ -110,6 +111,20 @@ impl Manifest {
                 && manifest.files.iter().all(File::is_known)
         })
     }
+}
+
+/// Says which version made a manifest, if it was another one. Other fields can differ then.
+fn made_by(manifest: &[u8]) -> String {
+    #[derive(Deserialize)]
+    struct Made {
+        version: u32,
+        server: String,
+    }
+    let made: Option<Made> = serde_json::from_slice(manifest).ok();
+    made.filter(|made| made.version != VERSION).map_or_else(String::new, |made| {
+        let Made { version, server } = made;
+        format!(": it has format {version} and is of server {server}, and this one knows {VERSION}")
+    })
 }
 
 /// The store and checkpoint that a key belongs to, and whether it is the manifest.

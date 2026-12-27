@@ -1,0 +1,131 @@
+{
+ "events": [
+  {
+   "id": "01a2b743-66b8-74a2-a92e-644fd0993783",
+   "key": "key-0",
+   "text": "Review 0: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66bd-75b9-9e31-156914226b0a",
+   "key": "key-1",
+   "text": "Review 1: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66c2-7741-b4b6-981684d4dd6f",
+   "key": "key-2",
+   "text": "Review 2: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66c6-7105-bb62-763037692c60",
+   "key": "key-3",
+   "text": "Review 3: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66cb-7336-9cca-311ac6312c65",
+   "key": "key-4",
+   "text": "Review 4: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66cf-762c-9fe7-abe2ba3f8e07",
+   "key": "key-5",
+   "text": "Review 5: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66d3-7017-9a8f-528049530223",
+   "key": "key-6",
+   "text": "Review 6: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66d8-7302-af92-917d4c164fc1",
+   "key": "key-7",
+   "text": "Review 7: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66dc-744c-8ee5-a9a714aeabaf",
+   "key": "key-8",
+   "text": "Review 8: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66e0-72d4-9926-484eda6d759a",
+   "key": "key-9",
+   "text": "Review 9: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66e4-747e-b142-aaebfdc27a31",
+   "key": "key-10",
+   "text": "Review 10: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66e8-7319-82b5-46af52eed856",
+   "key": "key-11",
+   "text": "Review 11: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66ec-73ad-9f01-775e52ff4cdf",
+   "key": "key-12",
+   "text": "Review 12: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66f1-7781-943f-7f1d3d6d4f71",
+   "key": "key-13",
+   "text": "Review 13: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66f5-7321-a8a8-438f546f8b42",
+   "key": "key-14",
+   "text": "Review 14: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66f9-7598-9656-9d6c9b0d206e",
+   "key": "key-15",
+   "text": "Review 15: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-66fd-7046-86e3-38c0cae9effc",
+   "key": "key-16",
+   "text": "Review 16: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-6701-7582-ab3d-a36bf9d5fad6",
+   "key": "key-17",
+   "text": "Review 17: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-6706-7646-8716-42f93d34faf3",
+   "key": "key-18",
+   "text": "Review 18: directory listings are no leads."
+  },
+  {
+   "id": "01a2b743-670a-70c9-8d00-681375aa2c24",
+   "key": "key-19",
+   "text": "Review 19: directory listings are no leads."
+  }
+ ],
+ "facts": [
+  {
+   "subject": "campaign 0",
+   "value": 0
+  },
+  {
+   "subject": "campaign 1",
+   "value": 1
+  },
+  {
+   "subject": "campaign 2",
+   "value": 2
+  },
+  {
+   "subject": "campaign 3",
+   "value": 3
+  },
+  {
+   "subject": "campaign 4",
+   "value": 4
+  }
+ ],
+ "erased": [
+  "01a2b743-6706-7646-8716-42f93d34faf3",
+  "01a2b743-670a-70c9-8d00-681375aa2c24"
+ ],
+ "review_counts": true
+}
