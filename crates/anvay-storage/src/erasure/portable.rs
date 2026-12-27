@@ -35,6 +35,10 @@ impl Outlet<'_> {
         self.read(ERASURES, Kind::ErasedEvent, |out, key, erased: ErasedEvent| {
             let event_id = Uuid::from_slice(key).map_err(|_| StoreError::Corrupt)?;
             let ErasedEvent { erasure, scope, sequence } = erased;
+            let known = out.store.get_at(out.view, ERASURES, &erasure_key(out.tenant, erasure))?;
+            if known.is_none_or(|known: Erasure| known.scope != scope) {
+                return Err(StoreError::Inconsistent("an erasure is missing"));
+            }
             out.put(Record::Erased(ErasedRecord { event_id, erasure, scope, sequence }))
         })
     }

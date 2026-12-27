@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
 
 use anvay_core::{Principal, Timestamp};
@@ -12,12 +12,14 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::ExportError;
-use crate::error::damaged;
-use crate::files::{Entry, create, path_of, to_hex};
+use crate::error::{damaged, refused};
+use crate::files::{Entry, create, open, path_of, to_hex};
 
 /// Rises with every change of the files that an earlier build would misread.
 pub const VERSION: u32 = 1;
 const FORMAT: &str = "anvaydb-export";
+/// Enough for a million identities. A forged one must not fill the memory.
+const MOST_BYTES: u64 = 256 * 1024 * 1024;
 const NAME: &str = "manifest.json";
 /// As `sha256sum` writes it.
 const SUM: &str = "manifest.sha256";
@@ -47,6 +49,16 @@ struct Start {
     version: u32,
 }
 
+/// Reads a small file, and fails if it is larger.
+fn read_up_to(path: &Path, most: u64) -> Result<Vec<u8>, ExportError> {
+    let mut bytes = Vec::new();
+    open(path)?.take(most + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > most {
+        return Err(damaged(format!("{} is too large", path.display())));
+    }
+    Ok(bytes)
+}
+
 fn sum_of(bytes: &[u8]) -> String {
     format!("{}  {NAME}\n", to_hex(&Sha256::digest(bytes)))
 }
@@ -71,6 +83,9 @@ impl Manifest {
     pub(crate) fn write(&self, folder: &Path) -> Result<(), ExportError> {
         let mut bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::from)?;
         bytes.push(b'\n');
+        if bytes.len() as u64 > MOST_BYTES {
+            return Err(refused("the store has too many identities for a manifest"));
+        }
         for (name, bytes) in [(SUM, sum_of(&bytes).as_bytes()), (NAME, &bytes)] {
             let mut file = create(&folder.join(name))?;
             file.write_all(bytes)?;
@@ -85,8 +100,8 @@ impl Manifest {
     /// # Errors
     /// Fails if it is damaged, or of a version that this build does not read.
     pub fn read(folder: &Path) -> Result<Self, ExportError> {
-        let bytes = match fs::read(folder.join(NAME)) {
-            Err(error) if error.kind() == ErrorKind::NotFound => {
+        let bytes = match read_up_to(&folder.join(NAME), MOST_BYTES) {
+            Err(ExportError::Io(error)) if error.kind() == ErrorKind::NotFound => {
                 return Err(damaged("it has no manifest, so it never ended"));
             }
             bytes => bytes?,
@@ -100,7 +115,9 @@ impl Manifest {
         if version != VERSION {
             return Err(ExportError::Version { found: version, supported: VERSION });
         }
-        if fs::read(folder.join(SUM)).ok().as_deref() != Some(sum_of(&bytes).as_bytes()) {
+        let sum = sum_of(&bytes);
+        let found = read_up_to(&folder.join(SUM), sum.len() as u64);
+        if found.ok().as_deref() != Some(sum.as_bytes()) {
             return Err(damaged("the manifest is not as it was"));
         }
         let manifest: Self = serde_json::from_slice(&bytes).map_err(unreadable)?;

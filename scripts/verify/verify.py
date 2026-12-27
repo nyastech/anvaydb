@@ -710,7 +710,10 @@ def check_transfers(workload: dict, runs: list, histories: list, metrics: dict) 
         both = run["source"] + run["imported"]
         if len(run["source"]) != 4 or len(run["imported"]) != 4 or not all(is_count(count + 1) for count in both):
             return [f"run {number} holds unusable records"]
-        if run["source"][0] != run["events"] - run["erased"]:
+        events, _, jobs, changes = run["source"]
+        # Each event, fact and erased event has at least one change.
+        least = run["events"] + run["facts"] + run["erased"]
+        if events != run["events"] - run["erased"] or jobs < events or changes < least:
             return [f"run {number} did not measure the workload"]
     if len(histories) != workload["histories"]:
         return ["raw report does not hold every history"]

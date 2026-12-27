@@ -7,8 +7,8 @@ use anvay_storage::{Importer, Isolation, Options, Record, Section, Store};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::error::damaged;
-use crate::files::{self, path_of};
+use crate::error::{damaged, refused};
+use crate::files::{self, is_within, path_of};
 use crate::{ExportError, Identities, Manifest};
 
 /// What to change on the way.
@@ -57,6 +57,9 @@ pub fn import(
 ) -> Result<Imported, ExportError> {
     let Wanted { tenant, identities, options } = wanted;
     let manifest = Manifest::read(from)?;
+    if is_within(data_dir, from)? {
+        return Err(refused("the new store would be in the folder of the export"));
+    }
     identities.check(&manifest.identities)?;
     for entry in &manifest.files {
         files::read(from, entry, |_, _| Ok(()))?;

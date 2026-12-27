@@ -8,12 +8,13 @@ mod support;
 use anvay_core::{Action, CaptureRequest, Decision, Principal, Timestamp};
 use anvay_export::{ExportError, Manifest, Wanted, export};
 use anvay_storage::{Identity, Options, Store, StoreError, VectorSpace};
+use rocksdb::{Direction, IteratorMode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use store::erasures::{capture, erase, purge, rewrite};
 use store::facts::{ALWAYS, at, claims, correct, record, scope, send, span};
-use store::reviews::{belief, rejection, send_review, tally, with};
-use store::{NOW, SCOPE, open, request};
+use store::reviews::{agent, belief, rejection, send_review, tally, with};
+use store::{NOW, SCOPE, database, open, request};
 use support::{
     CALLERS, Folders, SECRETS, SUBJECTS, about, answers, contents, exported, fill, give_tokens,
     hex, records, renamed,
@@ -290,4 +291,35 @@ fn v12a_13_an_imported_store_goes_on() {
     let expected = answers(&store, &callers, &SUBJECTS);
     drop(store);
     assert_eq!(answers(&open(&folders.at("new")), &callers, &SUBJECTS), expected);
+}
+
+#[test]
+fn v12a_08_an_erased_decision_stays_replaced_after_a_rename() {
+    let folders = Folders::new();
+    let source = open(&folders.at("data"));
+    let caller = agent(&source);
+    let review = |changes| with(with(rejection(), json!({ "reviewer": "user:omar" })), changes);
+    send_review(&source, &caller, &review(json!({ "id": "r2" })));
+    let changed = json!({
+        "id": "r2", "decision": "approve", "decided_at": "2026-02-01T00:00:00Z",
+    });
+    let changed = send_review(&source, &caller, &review(changed));
+    folders.export(&source);
+    let identities = renamed(&[("user:omar", "user:omar.k")]);
+    let wanted = Wanted { identities, ..Wanted::default() };
+    let tenant = folders.import_as("new", wanted).unwrap().tenant;
+    // Only the event and the place of its vote tell whom the damaged one was for.
+    let db = database(&folders.at("new"));
+    let beliefs = db.cf_handle("beliefs").unwrap();
+    let mode = IteratorMode::From(&[33], Direction::Forward);
+    let mut votes = db.iterator_cf(beliefs, mode).map(|entry| entry.unwrap().0);
+    let vote = votes.find(|key| key[0] == 33 && key.ends_with(changed.as_bytes())).unwrap();
+    drop(votes);
+    db.put_cf(beliefs, vote, b"\x01{").unwrap();
+    drop(db);
+    let store = open(&folders.at("new"));
+    let [caller, _] = give_tokens(&store, tenant, CALLERS);
+    erase(&store, &caller, &[changed]);
+    purge(&store);
+    assert_eq!(tally(&store, &caller, &rejection()), (0, 0));
 }

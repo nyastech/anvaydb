@@ -43,6 +43,26 @@ pub fn create(path: &Path) -> io::Result<File> {
     OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
 }
 
+/// Opens a file of an export. A pipe or a device could keep an import waiting, and a link could
+/// lead out of the export.
+pub fn open(path: &Path) -> Result<File, ExportError> {
+    if !std::fs::symlink_metadata(path)?.is_file() {
+        return Err(damaged(format!("{} is not a plain file", path.display())));
+    }
+    Ok(File::open(path)?)
+}
+
+/// Whether a path is in a folder or is that folder, also if it does not exist yet.
+///
+/// # Errors
+/// Fails if the folder does not exist.
+pub fn is_within(path: &Path, folder: &Path) -> io::Result<bool> {
+    let path = std::path::absolute(path)?;
+    let folder = folder.canonicalize()?;
+    let existing = path.ancestors().find_map(|parent| parent.canonicalize().ok());
+    Ok(existing.is_some_and(|existing| existing.starts_with(folder)))
+}
+
 /// Writes lines, and knows their hash.
 pub struct Lines {
     file: BufWriter<File>,
@@ -60,6 +80,9 @@ impl Lines {
 
     pub fn write(&mut self, mut line: Vec<u8>) -> io::Result<()> {
         line.push(b'\n');
+        if line.len() as u64 > LONGEST_LINE {
+            return Err(io::Error::other("a record is too long to be imported again"));
+        }
         self.hash.update(&line);
         self.entry.records += 1;
         self.entry.bytes += line.len() as u64;
@@ -81,7 +104,7 @@ pub fn read(
     folder: &Path, entry: &Entry, mut each: impl FnMut(u64, &[u8]) -> Result<(), ExportError>,
 ) -> Result<(), ExportError> {
     let changed = || damaged(format!("{} is not as it was", entry.path));
-    let mut file = BufReader::with_capacity(1024 * 1024, File::open(folder.join(&entry.path))?);
+    let mut file = BufReader::with_capacity(1024 * 1024, open(&folder.join(&entry.path))?);
     let (mut hash, mut line) = (Sha256::new(), Vec::new());
     let (mut records, mut bytes) = (0, 0);
     loop {

@@ -6,11 +6,13 @@ use uuid::Uuid;
 
 use super::purge::last_revision_key;
 use super::{Head, Place, Receipt, Recorded, Space, place_key};
-use crate::keys::{KNOWLEDGE, Kind};
+use crate::capture::location_key;
+use crate::keys::{EVENTS, KNOWLEDGE, Kind};
 use crate::portable::{
     ClaimRecord, FactKeyRecord, ForgottenRecord, Outlet, Record, VersionPlace, VersionRecord,
     first_scope, last_text,
 };
+use crate::records::EventLocation;
 use crate::{Store, StoreError};
 
 /// Two numbers of a key, or none if it does not have exactly them.
@@ -29,7 +31,11 @@ impl Outlet<'_> {
         self.claims()?;
         self.versions()?;
         self.fact_keys()?;
+        let newest = self.store.newest_change(self.tenant)?;
         self.read(KNOWLEDGE, Kind::LastRevision, |out, key, revision| {
+            if revision > newest {
+                return Err(StoreError::Inconsistent("a claim changed more often than the log"));
+            }
             out.put(Record::Forgotten(ForgottenRecord { claim_id: last_id(key)?, revision }))
         })
     }
@@ -39,8 +45,14 @@ impl Outlet<'_> {
             let (scope, rest) = first_scope(key)?;
             let Head { claim, cardinality, revision, sequence, .. } = head;
             let Head { verified_sequence, created_at, recorded_at, .. } = head;
+            // Each revision has an entry in the log.
+            if revision.max(verified_sequence) > sequence || created_at > recorded_at {
+                return Err(StoreError::Inconsistent("the numbers of a claim do not fit"));
+            }
+            let claim_id = last_id(rest)?;
+            out.require_versions(&scope, claim_id)?;
             out.put(Record::Claim(ClaimRecord {
-                claim_id: last_id(rest)?,
+                claim_id,
                 scope,
                 claim,
                 cardinality,
@@ -61,18 +73,45 @@ impl Outlet<'_> {
             let place = VersionPlace::Known(u64::from_be_bytes(place));
             out.version(Uuid::from_bytes(*claim_id), place, version)
         })?;
-        // Each closed version is stored twice, and once is enough.
-        self.read(KNOWLEDGE, Kind::ClosedByStart, |out, key, version: Version| {
-            let (_, rest) = first_scope(key)?;
+        // Each closed version is stored twice, and once is enough. But both have to be there,
+        // or answers about the past would differ from those of the export.
+        self.closed(Kind::ClosedByEnd, |_, _, _, _| Ok(()))?;
+        self.closed(Kind::ClosedByStart, |out, claim_id, (change, ordinal), version| {
+            out.version(claim_id, VersionPlace::Closed { change, ordinal }, version)
+        })
+    }
+
+    /// Passes the closed versions of one order, once each is known to be in the other too.
+    fn closed(
+        &mut self, kind: Kind,
+        mut each: impl FnMut(&mut Self, Uuid, (u64, u64), Version) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        self.read(KNOWLEDGE, kind, |out, key, version: Version| {
+            let (scope, rest) = first_scope(key)?;
             let (claim_id, rest) = rest.split_first_chunk().ok_or(StoreError::Corrupt)?;
             let number = rest.last_chunk::<16>().and_then(|number| numbers(number));
-            let (change, ordinal) = number.ok_or(StoreError::Corrupt)?;
-            let place = VersionPlace::Closed { change, ordinal };
-            out.version(Uuid::from_bytes(*claim_id), place, version)
+            let (claim_id, number) =
+                (Uuid::from_bytes(*claim_id), number.ok_or(StoreError::Corrupt)?);
+            let space = Space { tenant: out.tenant, scope: &scope };
+            for key in space.closed(claim_id, number, &version)? {
+                let same: Option<Version> = out.store.get_at(out.view, KNOWLEDGE, &key)?;
+                if same.as_ref() != Some(&version) {
+                    return Err(StoreError::Inconsistent("a version is missing"));
+                }
+            }
+            each(out, claim_id, number, version)
         })
     }
 
     fn fact_keys(&mut self) -> Result<(), StoreError> {
+        self.read(KNOWLEDGE, Kind::DependentKey, |out, listed, key: String| {
+            let source = Uuid::from_bytes(*listed.first_chunk().ok_or(StoreError::Corrupt)?);
+            let source = location_key(out.tenant, source);
+            let source: Option<EventLocation> = out.store.get_at(out.view, EVENTS, &source)?;
+            let scope = source.ok_or(StoreError::Inconsistent("a source is missing"))?.scope;
+            let receipt = Space { tenant: out.tenant, scope: &scope }.receipt(&key);
+            out.require(KNOWLEDGE, &receipt, "the key of a fact is missing")
+        })?;
         self.read(KNOWLEDGE, Kind::FactReceipt, |out, key, receipt: Receipt| {
             let (scope, rest) = first_scope(key)?;
             let Receipt { actor, fingerprint: request, recorded, sources } = receipt;
@@ -101,9 +140,28 @@ impl Outlet<'_> {
         self.read(KNOWLEDGE, Kind::ClaimPlace, |out, key, place: Place| {
             let space = Space { tenant: out.tenant, scope: &place.scope };
             let head = space.head(&place.subject, &place.predicate, last_id(key)?);
-            let head = out.view.get_pinned_cf(out.store.family(KNOWLEDGE)?, head)?;
-            head.map(|_| ()).ok_or(StoreError::Inconsistent("a claim is missing"))
+            out.require(KNOWLEDGE, &head, "a claim is missing")
         })
+    }
+
+    /// Fails if a claim of the log is neither there nor known to be gone.
+    pub(crate) fn require_claim(&self, claim_id: Uuid) -> Result<(), StoreError> {
+        if self.has(KNOWLEDGE, &place_key(self.tenant, claim_id))? {
+            return Ok(());
+        }
+        let gone = last_revision_key(self.tenant, claim_id);
+        self.require(KNOWLEDGE, &gone, "a claim or its last revision is missing")
+    }
+
+    /// Fails for a claim without any version, since the last one takes the claim with it.
+    fn require_versions(&self, scope: &ScopePath, claim_id: Uuid) -> Result<(), StoreError> {
+        let space = Space { tenant: self.tenant, scope };
+        for kind in [Kind::Known, Kind::ClosedByStart] {
+            if self.has_under(KNOWLEDGE, &space.versions(kind, claim_id).into_bytes())? {
+                return Ok(());
+            }
+        }
+        Err(StoreError::Inconsistent("a claim has no version"))
     }
 }
 

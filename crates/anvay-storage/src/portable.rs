@@ -15,7 +15,7 @@ pub use self::record::{
     EventRecord, FactKeyRecord, ForgottenRecord, PolicyRecord, Record, Section, VersionPlace,
     VersionRecord, VoteRecord,
 };
-use crate::capture::{event_key, location_key};
+use crate::capture::{event_key, location_key, receipt_key};
 use crate::keys::{ACCESS, CHANGES, EVENTS, Key, Kind, first_text};
 use crate::records::{Change, Event, EventLocation, Receipt, decode};
 use crate::{ErasureState, Store, StoreError};
@@ -55,9 +55,38 @@ impl Outlet<'_> {
         Ok(())
     }
 
+    /// Fails if a record is not there that another one names. An import ends with an export
+    /// of what it made, so this also keeps out files that do not fit to each other.
+    pub fn require(&self, family: &str, key: &[u8], what: &'static str) -> Result<(), StoreError> {
+        if self.has(family, key)? { Ok(()) } else { Err(StoreError::Inconsistent(what)) }
+    }
+
+    pub fn has(&self, family: &str, key: &[u8]) -> Result<bool, StoreError> {
+        Ok(self.view.get_pinned_cf(self.store.family(family)?, key)?.is_some())
+    }
+
+    /// Whether there is any key that starts so.
+    pub fn has_under(&self, family: &str, prefix: &[u8]) -> Result<bool, StoreError> {
+        let start = IteratorMode::From(prefix, Direction::Forward);
+        let first = self.view.iterator_cf(self.store.family(family)?, start).next().transpose()?;
+        Ok(first.is_some_and(|(key, _)| key.starts_with(prefix)))
+    }
+
     fn change(&mut self, sequence: u64, change: Change) -> Result<(), StoreError> {
-        if let Change::Insert { event_id } = change {
-            self.require_event(event_id)?;
+        let Self { store, view, tenant, .. } = *self;
+        match change {
+            Change::Insert { event_id } | Change::Replace { event_id } => {
+                self.require_event(event_id)?;
+            }
+            Change::Remove { event_id } => {
+                let is_there = self.has(EVENTS, &location_key(tenant, event_id))?;
+                if is_there || !store.is_erased_at(view, tenant, event_id)? {
+                    return Err(StoreError::Inconsistent("a removed event is not erased"));
+                }
+            }
+            Change::Claim { claim_id } => self.require_claim(claim_id)?,
+            // Nothing is left of a belief that is gone.
+            Change::Belief { .. } => {}
         }
         self.put(Record::Change(ChangeRecord { sequence, change }))
     }
@@ -75,8 +104,20 @@ impl Outlet<'_> {
         if is_there { Ok(()) } else { Err(StoreError::Inconsistent("an event is missing")) }
     }
 
+    /// Fails if the key of an event is lost, since a repeated request would be stored again.
+    fn require_event_key(&self, event: &Event) -> Result<(), StoreError> {
+        let Some(key) = &event.request.idempotency_key else { return Ok(()) };
+        let key = receipt_key(self.tenant, &event.request.scope, key);
+        let receipt: Option<Receipt> = self.store.get_at(self.view, EVENTS, &key)?;
+        if receipt.is_some_and(|receipt| receipt.event_id == event.event_id) {
+            return Ok(());
+        }
+        Err(StoreError::Inconsistent("the key of an event is missing"))
+    }
+
     fn events(&mut self) -> Result<(), StoreError> {
         self.read(EVENTS, Kind::Event, |out, _, event: Event| {
+            out.require_event_key(&event)?;
             let vote = out.vote_of(&event)?;
             let Event { event_id, sequence, recorded_at, actor, request } = event;
             let record = EventRecord { event_id, sequence, recorded_at, actor, request, vote };

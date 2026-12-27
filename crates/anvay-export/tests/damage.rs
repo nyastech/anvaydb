@@ -6,6 +6,7 @@ mod store;
 mod support;
 
 use std::fmt::Write;
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{fs, io};
@@ -71,6 +72,41 @@ fn v12a_04_a_changed_export_is_refused() {
     folders.import("new").unwrap();
 }
 
+#[test]
+fn v12a_04_files_that_never_end_are_refused() {
+    let (folders, _, _) = exported();
+    for name in ["manifest.json", "manifest.sha256", "events.jsonl"] {
+        let path = folders.at("export").join(name);
+        let whole = fs::read(&path).unwrap();
+        // It would take all memory, or as long as nobody writes to a pipe.
+        let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(1 << 40).unwrap();
+        drop(file);
+        assert!(folders.import("new").is_err());
+        fs::remove_file(&path).unwrap();
+        assert!(Command::new("mkfifo").arg(&path).status().unwrap().success());
+        assert!(folders.import("new").is_err());
+        fs::remove_file(&path).unwrap();
+        fs::write(folders.at("elsewhere"), &whole).unwrap();
+        std::os::unix::fs::symlink(folders.at("elsewhere"), &path).unwrap();
+        assert!(folders.import("new").is_err());
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, whole).unwrap();
+        assert!(!folders.at("new").exists());
+    }
+    assert_refused_inside(&folders);
+    folders.import("new").unwrap();
+}
+
+/// A store in the export would keep it from being imported again.
+fn assert_refused_inside(folders: &Folders) {
+    let before = contents(&folders.at("export"));
+    for name in ["export/new", "export/a/b"] {
+        assert!(matches!(folders.import(name), Err(ExportError::Refused(_))));
+    }
+    assert_eq!(contents(&folders.at("export")), before);
+}
+
 /// Changes one file, with its checksums made to fit, as only a program would.
 fn forge(folders: &Folders, name: &str, change: impl FnOnce(&mut Vec<Value>)) {
     let at = |name: &str| folders.at("export").join(name);
@@ -105,7 +141,7 @@ fn seal(folders: &Folders, manifest: &Value) {
 /// A name, a file, and what somebody does to its lines.
 type Forgery = (&'static str, &'static str, fn(&mut Vec<Value>));
 
-const FORGERIES: [Forgery; 14] = [
+const FORGERIES: [Forgery; 19] = [
     ("a gap in the log", "changes.jsonl", |lines| drop(lines.remove(1))),
     ("an event twice", "events.jsonl", |lines| lines.push(lines[0].clone())),
     ("another number", "events.jsonl", |lines| lines[0]["sequence"] = 2.into()),
@@ -126,6 +162,15 @@ const FORGERIES: [Forgery; 14] = [
     ("another subject", "beliefs.jsonl", |lines| lines[0]["subject"] = "x".into()),
     ("an unknown review", "policies.jsonl", |lines| {
         lines[0]["reviews"][0] = json!("01a2b7f7-92c8-700f-9c7e-7787c82a0843");
+    }),
+    ("too many revisions", "claims.jsonl", |lines| lines[0]["revision"] = u64::MAX.into()),
+    ("too many revisions", "forgotten.jsonl", |lines| lines[0]["revision"] = u64::MAX.into()),
+    ("claims without a version", "versions.jsonl", Vec::clear),
+    ("votes without a belief", "beliefs.jsonl", Vec::clear),
+    ("a removed event that is there", "changes.jsonl", |lines| {
+        let event = lines[0]["change"]["insert"]["event_id"].clone();
+        let claim = lines.iter_mut().rev().find(|line| !line["change"]["remove"].is_null());
+        claim.unwrap()["change"] = json!({ "remove": { "event_id": event } });
     }),
     ("no first change", "erasures.jsonl", |lines| lines[0]["first_change"] = 0.into()),
 ];
@@ -246,43 +291,50 @@ fn v12a_09_folders_in_use_are_refused() {
     assert_eq!(records(&folders.at("next")), records(&folders.at("export")));
 }
 
-/// Kinds of records of which none may be lost without notice, by family and first byte.
-const RECORDS: [(&str, u8); 17] = [
-    ("access", 4),
-    ("events", 5),
-    ("events", 6),
-    ("events", 7),
-    ("changes", 9),
-    ("knowledge", 17),
-    ("knowledge", 18),
-    ("knowledge", 19),
-    ("knowledge", 21),
-    ("knowledge", 23),
-    ("knowledge", 31),
-    ("erasures", 25),
-    ("erasures", 26),
-    ("beliefs", 33),
-    ("beliefs", 34),
-    ("beliefs", 36),
-    ("beliefs", 38),
+/// Kinds of records of which none may be damaged without notice, by family and first byte. The
+/// one that is changed has the text in its key.
+const RECORDS: [(&str, u8, &str); 20] = [
+    ("access", 4, ""),
+    ("events", 5, ""),
+    ("events", 6, ""),
+    ("events", 7, "the first"),
+    ("changes", 9, ""),
+    ("knowledge", 17, ""),
+    ("knowledge", 18, ""),
+    ("knowledge", 19, ""),
+    ("knowledge", 20, ""),
+    ("knowledge", 21, "shared"),
+    ("knowledge", 23, ""),
+    ("knowledge", 30, ""),
+    ("knowledge", 31, ""),
+    ("erasures", 25, ""),
+    ("erasures", 26, ""),
+    ("beliefs", 33, ""),
+    ("beliefs", 34, ""),
+    ("beliefs", 36, ""),
+    ("beliefs", 38, ""),
+    ("beliefs", 39, ""),
 ];
-/// Of these, a lost one is noticed too, since another record names it.
-const NAMED: [u8; 6] = [5, 6, 9, 17, 33, 36];
+/// Of these, nothing names a lost one, or an import makes it again from the others.
+const UNNAMED: [u8; 4] = [4, 19, 30, 39];
 
 #[test]
 fn v12a_11_a_damaged_store_is_not_exported() {
     let (folders, source, _) = exported();
     purge(&source);
     drop(source);
-    for (family, kind) in RECORDS {
+    for (family, kind, text) in RECORDS {
         for lost in [false, true] {
-            if lost && !NAMED.contains(&kind) {
+            if lost && UNNAMED.contains(&kind) {
                 continue;
             }
             let db = database(&folders.at("data"));
             let handle = db.cf_handle(family).unwrap();
             let mode = rocksdb::IteratorMode::From(&[kind], rocksdb::Direction::Forward);
-            let (key, value) = db.iterator_cf(handle, mode).next().unwrap().unwrap();
+            let has_text = |key: &[u8]| String::from_utf8_lossy(key).contains(text);
+            let mut entries = db.iterator_cf(handle, mode).map(Result::unwrap);
+            let (key, value) = entries.find(|(key, _)| has_text(key)).unwrap();
+            drop(entries);
             assert_eq!(key[0], kind, "{family}");
             if lost {
                 db.delete_cf(handle, &key).unwrap();

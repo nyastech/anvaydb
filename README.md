@@ -231,8 +231,9 @@ anvaydb import --from ./export --data-dir ./new-data
   `--profile demo` with `ANVAY_DEMO_TOKEN` gives access, as in the first example, and only to the demo tenant.
 - `--tenant` chooses one if the store has several, and gives an imported one another ID.
   `--identities names.json` gives other names to users and agents, such as `{"user:asha": "user:asha.rao"}`.
-- The import only makes new stores. If it fails or is stopped, no server opens the folder. Run the same command
-  again.
+- The import only makes new stores. If it is stopped, no server opens the folder. Run the same command again.
+  Start the server only after the import has succeeded: if the export itself is refused, there is no folder, and a
+  server would make an empty store there.
 - Do not start the old server again. Nothing merges what both would store.
 
 See [decision 0015](docs/decisions/0015-export-and-import.md) for the format.

@@ -3,7 +3,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use anvay_export::{Exported, Identities, Imported, Wanted, export, import};
+use anvay_export::{Exported, Identities, Imported, Wanted, export, import, is_within};
 use anvay_worker::now;
 use clap::Args;
 use uuid::Uuid;
@@ -43,6 +43,9 @@ pub struct ImportOptions {
 impl ExportOptions {
     pub fn run(self) -> Result<(), Failure> {
         let store = open_existing(&self.data_dir)?;
+        if is_within(&self.to, &self.data_dir)? {
+            return Err("the export would be in the data directory".into());
+        }
         let Exported { tenant, events, bytes } = export(&store, self.tenant, &self.to, now())?;
         writeln!(
             std::io::stdout(),

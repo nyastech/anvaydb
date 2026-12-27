@@ -132,6 +132,9 @@ async fn v12a_12_another_server_finds_the_same() {
     refused(folders.export(), "another process owns the data directory");
     assert!(!folders.at("export").exists());
     drop(server);
+    let mut inside = tool("export", &folders.at("data"));
+    inside.arg("--to").arg(folders.at("data/export"));
+    refused(inside, "in the data directory");
     run(folders.export());
     let said = String::from_utf8(run(folders.import("new")).stdout).unwrap();
     assert!(said.contains("2 events"), "{said}");
@@ -271,4 +274,20 @@ async fn v12a_13_an_imported_store_is_backed_up_and_restored() {
     let server = with_token(&folders.at("restored"), NEW_TOKEN);
     assert_eq!(seen(&server, NEW_TOKEN, &events[0]).await.0, 404);
     assert_eq!(seen(&server, NEW_TOKEN, &events[1]).await.0, 200);
+}
+
+#[test]
+fn stores_of_earlier_versions_are_exported_whole() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../anvay-storage/tests/fixtures");
+    for (phase, events) in [("2", 21), ("5", 21), ("6a", 19), ("6c", 19)] {
+        let folders = Folders::new();
+        fs::create_dir(folders.at("data")).unwrap();
+        let mut unpack = Command::new("tar");
+        unpack.arg("-xzf").arg(fixtures.join(format!("phase-{phase}.tar.gz")));
+        unpack.arg("-C").arg(folders.at("data"));
+        run(unpack);
+        run(folders.export());
+        let said = String::from_utf8(run(folders.import("new")).stdout).unwrap();
+        assert!(said.contains(&format!("{events} events")), "{phase}: {said}");
+    }
 }

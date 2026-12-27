@@ -406,7 +406,7 @@ class GateTest(unittest.TestCase):
         run = {
             "events": 10, "facts": 2, "scopes": 3, "tenants": 4, "erased": 1, "looked_for": 4, "different": 0, "wrong": 0,
             "returned": 0, "export_s": 1.0, "import_s": 2.0, "index_s": 0.5, "source_bytes": 100, "export_bytes": 250,
-            "source": [9, 0, 9, 12], "imported": [9, 0, 9, 12],
+            "source": [9, 0, 9, 13], "imported": [9, 0, 9, 13],
         }
         runs = [run | {"run": number} for number in range(2)]
         histories = [[1, 2, 3, 0, 0], [4, 5, 6, 0, 0]]
@@ -423,12 +423,14 @@ class GateTest(unittest.TestCase):
             ({"events": 9}, "the workload"),
             ({"tenants": 1}, "the workload"),
             ({"erased": 0}, "the workload"),
-            ({"source": [10, 0, 9, 12]}, "the workload"),
+            ({"source": [10, 0, 9, 13]}, "the workload"),
+            ({"source": [9, 0, 0, 13]}, "the workload"),
+            ({"source": [9, 0, 9, 12]}, "the workload"),
             ({"looked_for": 3}, "what was imported"),
             ({"export_bytes": 0}, "what was imported"),
             ({"import_s": float("nan")}, "unusable time"),
             ({"imported": [9, 0]}, "unusable records"),
-            ({"imported": [8, 0, 9, 12]}, "record_mismatches"),
+            ({"imported": [8, 0, 9, 13]}, "record_mismatches"),
             ({"different": 1}, "record_mismatches"),
             ({"wrong": 1}, "record_mismatches"),
             ({"returned": 1}, "erased_returned"),

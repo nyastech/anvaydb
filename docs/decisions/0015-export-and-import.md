@@ -44,14 +44,16 @@ not know, and names both.
 - Only to a new store. Nothing is merged into one that has data, because IDs, change numbers and
   idempotency keys of both could conflict.
 - All or nothing. The checksums of all files are checked before the folder is made. Until the end it is marked, as
-  during a restore, so no server opens it. The same command starts it anew.
+  during a restore, so no server opens it. The same command starts it anew. If the export itself is refused, no folder
+  is made, and a server that is started there makes an empty store.
 - The records have to fit each other: a source has to exist, a number may not be missing. At the end the
-  new store is exported again, in memory, and has to give the same records.
+  new store is exported again, in memory, and has to give the same records. The checks of an export
+  apply to it too.
 - IDs, times, revisions and change numbers stay as they were, so that answers about the past and
   references from other systems stay right.
 - `--identities` gives other names to users, agents and others. Two may not become one, since two reviewers
   would then count as one, and nobody may become another kind. Texts are evidence, and stay as they are, also
-  where they have an earlier name.
+  where they have an earlier name. The store keeps the new name of a reviewer beside the vote.
 
 ## Why with a stopped server
 An export has to be of one moment, and has to end the erasures first. With the server stopped, both are
@@ -63,7 +65,11 @@ away meanwhile. To keep a copy without that, use backups.
   it safe, and delete it when it is not needed.
 - It is always a whole tenant. One scope alone would lack the grants and sources from others.
 - The checksums find damage, not forgery. Whoever can change the files can also change the checksums. Import
-  only what you trust.
-- An export refuses a store with a damaged record. One that is missing is noticed only if another names it.
+  only what you trust. Files that fit to each other are taken as they are, also with times far in the future.
+- An export refuses a store with a damaged record. One that is missing is noticed only if another names it. Nothing
+  names a grant, one of several versions of a fact, the key of an erased event, or the key of a change
+  without sources.
+- An erasure whose data is gone from the store, but not yet from all of its files, has the time of its request as
+  `completed_at`. The export itself has nothing of it.
 - After a move, two servers can have the same tenant. Nothing stops the old one, so stop it for good.
 - The import of an export by a later version is tested once there is a later version.

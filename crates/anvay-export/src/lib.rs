@@ -10,6 +10,7 @@ mod manifest;
 
 pub use error::ExportError;
 pub use export::{Exported, export};
+pub use files::is_within;
 pub use identities::Identities;
 pub use import::{Imported, Wanted, import};
 pub use manifest::{Manifest, VERSION};

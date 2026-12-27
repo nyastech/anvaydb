@@ -25,6 +25,7 @@ impl Outlet<'_> {
         let space = Space { tenant, scope: &event.request.scope };
         let cast = store.get_at(view, BELIEFS, &space.vote(belief_id, event.event_id))?;
         let Cast { reviewer, replaced, .. } = cast.ok_or(missing)?;
+        self.require(BELIEFS, &head_key(tenant, belief_id), "a belief is missing")?;
         Ok(Some(VoteRecord { reviewer, replaced }))
     }
 
@@ -32,8 +33,20 @@ impl Outlet<'_> {
         self.read(BELIEFS, Kind::Belief, |out, key, head: Head| {
             let belief_id = Uuid::from_slice(key).map_err(|_| StoreError::Corrupt)?;
             let Head { scope, topic: Topic { subject, campaign }, sequence } = head;
+            let votes = Space { tenant: out.tenant, scope: &scope }.votes(belief_id).into_bytes();
+            if !out.has_under(BELIEFS, &votes)? {
+                return Err(StoreError::Inconsistent("a belief has no vote"));
+            }
             let record = BeliefRecord { belief_id, scope, subject, campaign, sequence };
             out.put(Record::Belief(record))
+        })?;
+        self.read(BELIEFS, Kind::PromotedBy, |out, key, _: bool| {
+            let policy = Uuid::from_bytes(*key.last_chunk().ok_or(StoreError::Corrupt)?);
+            out.require(
+                BELIEFS,
+                &support_key(out.tenant, policy),
+                "what a policy rests on is missing",
+            )
         })?;
         self.read(BELIEFS, Kind::Promotion, |out, key, support: Support| {
             let event_id = Uuid::from_slice(key).map_err(|_| StoreError::Corrupt)?;
@@ -56,8 +69,16 @@ impl Store {
         let review = Review::read(&event.request, &event.actor).unwrap_or_default();
         match (review, vote) {
             (Some(review), Some(VoteRecord { reviewer, replaced })) => {
+                let is_renamed = review.reviewer != *reviewer;
                 let review = Review { reviewer: reviewer.clone(), ..review };
-                self.add_vote(batch, tenant, event, &review, *replaced, None)
+                self.add_vote(batch, tenant, event, &review, *replaced, None)?;
+                if is_renamed {
+                    // The event still has the earlier name.
+                    let mut placed = Placed::of(event, &review);
+                    placed.reviewer = Some(reviewer.clone());
+                    self.put(batch, BELIEFS, &placed_key(tenant, event.event_id), &placed)?;
+                }
+                Ok(())
             }
             (None, None) => Ok(()),
             _ => Err(StoreError::Inconsistent("a vote and the review of its event differ")),
