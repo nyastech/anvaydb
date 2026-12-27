@@ -236,8 +236,11 @@ pub async fn back_up(
     // Again, since the last steps can take long too. One of a server that was replaced meanwhile
     // must neither push out those of the new one nor be taken for the newest.
     if let Err(error) = ledger.cover(head.sequence).await {
-        if matches!(error, BackupError::Replaced) {
-            delete(place, store.store_id(), id).await?;
+        // That it was replaced is what counts, also if the keys may not delete.
+        if matches!(error, BackupError::Replaced)
+            && let Err(error) = delete(place, store.store_id(), id).await
+        {
+            tracing::warn!(%error, "the checkpoint of a replaced server could not be deleted");
         }
         return Err(error);
     }

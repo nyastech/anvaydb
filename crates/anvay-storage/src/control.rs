@@ -101,6 +101,9 @@ struct Entry {
     /// The hash of the entry before.
     previous: ControlHash,
     made_at: Timestamp,
+    /// Whether the next entry is of the same write, so that it must not be stored without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    more: bool,
     change: ControlChange,
 }
 
@@ -220,7 +223,9 @@ impl Store {
         value.map(|value| to_entry(sequence, &value)).transpose()
     }
 
-    /// The entries after this number, up to about so many bytes, and at least one if there is any.
+    /// The entries after this number, up to about so many bytes, and at least those of one
+    /// write if there is any. All of a write are always together, since a part of it was never
+    /// the state of this store: a new token without its grants, for example.
     ///
     /// # Errors
     /// Fails if one is missing or cannot be read.
@@ -237,7 +242,10 @@ impl Store {
                 return Err(BROKEN);
             }
             bytes += value.len();
-            if !found.is_empty() && bytes > most_bytes {
+            if bytes > most_bytes
+                && let Some(last) = found.last()
+                && !ControlEntry::read(last)?.more
+            {
                 break;
             }
             found.push(to_entry(next, &value)?);
@@ -252,9 +260,11 @@ impl Store {
     ) -> Result<u64, StoreError> {
         let mut head = self.control_head()?;
         let first = head.sequence + 1;
+        let end = head.sequence + changes.len() as u64;
         for change in changes {
             let sequence = head.sequence + 1;
-            let entry = Entry { sequence, previous: head.hash, made_at, change };
+            let more = sequence < end;
+            let entry = Entry { sequence, previous: head.hash, made_at, more, change };
             let json = serde_json::to_string(&entry).map_err(|_| StoreError::Corrupt)?;
             head = self.put_entry(batch, &ControlEntry { sequence, json })?;
         }
@@ -405,8 +415,13 @@ impl Store {
     /// # Errors
     /// Fails if it cannot be read, or a new one is not durable.
     pub fn control_writer(&self) -> Result<Uuid, StoreError> {
+        if let Some(writer) = self.get(META, CONTROL_WRITER)? {
+            return Ok(writer);
+        }
+        let _guard = self.begin()?;
+        // Another call can have been faster, and may have made a mark with its writer already.
         let writer = self.get(META, CONTROL_WRITER)?;
-        writer.map_or_else(|| self.replace_control_writer(), Ok)
+        writer.map_or_else(|| self.put_control_writer(), Ok)
     }
 
     /// Makes this copy a new one, so that it and the one it came from can be told apart.
@@ -414,8 +429,13 @@ impl Store {
     /// # Errors
     /// Fails if the write is not durable.
     pub fn replace_control_writer(&self) -> Result<Uuid, StoreError> {
-        let writer = Uuid::now_v7();
         let _guard = self.begin()?;
+        self.put_control_writer()
+    }
+
+    /// The caller must hold the coordinator lock.
+    fn put_control_writer(&self) -> Result<Uuid, StoreError> {
+        let writer = Uuid::now_v7();
         let mut batch = WriteBatch::default();
         self.put(&mut batch, META, CONTROL_WRITER, &writer)?;
         self.commit(batch)?;

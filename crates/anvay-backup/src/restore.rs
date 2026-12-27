@@ -172,6 +172,7 @@ async fn apply(
     if blocking(move || reader.control_head()).await? != end {
         return Err(isolated("the ledger does not lead to the mark"));
     }
+    expect_known(places, store, &mark, &parts, checkpoint, accept_unmarked).await?;
     take_over(places, store, &mark, end).await
 }
 
@@ -195,7 +196,16 @@ async fn after_mark<'a>(
     places: &Places, mark: &Mark, parts: &'a [Part],
 ) -> Result<Vec<&'a Part>, BackupError> {
     let after = parts.iter().filter(|part| part.last > mark.head.sequence);
-    let mut unknown: BTreeSet<_> = after.clone().map(|part| part.writer).collect();
+    let writers = after.clone().map(|part| part.writer).collect();
+    let unknown = without_mark(places, mark, writers).await?;
+    let counts = |part: &&Part| part.writer == mark.writer || unknown.contains(&part.writer);
+    Ok(after.filter(counts).collect())
+}
+
+/// Those of these copies of the store that have made no mark up to this.
+async fn without_mark(
+    places: &Places, mark: &Mark, mut unknown: BTreeSet<Uuid>,
+) -> Result<BTreeSet<Uuid>, BackupError> {
     unknown.remove(&mark.writer);
     // From the newest, since it is most likely there. Several at once, since a server that no
     // mark knows makes this read all that there ever were.
@@ -209,8 +219,43 @@ async fn after_mark<'a>(
             unknown.remove(&earlier.writer);
         }
     }
-    let counts = |part: &&Part| part.writer == mark.writer || unknown.contains(&part.writer);
-    Ok(after.filter(counts).collect())
+    Ok(unknown)
+}
+
+/// Fails if a server that no mark knows has stored something else than what led to the mark.
+/// It can have been the right one: the marks were set back, and then the server from before
+/// it went on. What it withdrew or erased would be back without a word.
+async fn expect_known(
+    places: &Places, store: &Arc<Store>, mark: &Mark, parts: &[Part], checkpoint: ControlHead,
+    accept_unmarked: bool,
+) -> Result<(), BackupError> {
+    let up_to_mark = checkpoint.sequence + 1..=mark.head.sequence;
+    let mut others: Vec<_> =
+        parts.iter().filter(|part| up_to_mark.contains(&part.last)).cloned().collect();
+    let store = Arc::clone(store);
+    let others = blocking(move || {
+        let mut at = BTreeMap::new();
+        for part in &others {
+            at.insert(part.last, store.control_head_at(part.last)?);
+        }
+        let is_own = |part: &Part| at.get(&part.last).copied().flatten();
+        others.retain(|part| is_own(part).is_none_or(|head| !part.ends_at(head)));
+        Ok(others)
+    })
+    .await?;
+    let writers = others.iter().map(|part| part.writer).collect();
+    let unknown = without_mark(places, mark, writers).await?;
+    let Some(part) = others.iter().find(|part| unknown.contains(&part.writer)) else {
+        return Ok(());
+    };
+    let (from, to) = (part.first, part.last);
+    if accept_unmarked {
+        tracing::warn!(from, to, "left out changes of a server that no mark knows");
+        return Ok(());
+    }
+    Err(isolated(format!(
+        "the ledger has other changes {from} to {to}, of a server that no mark knows"
+    )))
 }
 
 /// Applies the entries that the store does not have yet.
@@ -264,17 +309,15 @@ async fn marked(
     Ok(way)
 }
 
-/// The entries after the mark that follow it. Others can be left from a server that ran on
-/// a copy of the same disk, whose own mark was refused. A part can begin before the mark,
-/// if the server that made it did not know of this mark.
-async fn unmarked(
-    ledger: &Place, parts: &[&Part], mark: ControlHead,
-) -> Result<(Vec<ControlEntry>, ControlHead), BackupError> {
+/// All different entries after the mark by number, and the parts that cannot be read.
+async fn read_after<'a>(
+    ledger: &Place, parts: &[&'a Part], mark: ControlHead,
+) -> Result<(BTreeMap<u64, Vec<ControlEntry>>, Vec<&'a Part>), BackupError> {
     let mut known: BTreeMap<u64, Vec<ControlEntry>> = BTreeMap::new();
     let mut damaged = Vec::new();
     for part in parts {
         let Some(entries) = part.read(ledger).await? else {
-            damaged.push(part);
+            damaged.push(*part);
             continue;
         };
         for entry in entries {
@@ -284,6 +327,16 @@ async fn unmarked(
             }
         }
     }
+    Ok((known, damaged))
+}
+
+/// The entries after the mark that follow it. Others can be left from a server that ran on
+/// a copy of the same disk, whose own mark was refused. A part can begin before the mark,
+/// if the server that made it did not know of this mark.
+async fn unmarked(
+    ledger: &Place, parts: &[&Part], mark: ControlHead,
+) -> Result<(Vec<ControlEntry>, ControlHead), BackupError> {
+    let (mut known, damaged) = read_after(ledger, parts, mark).await?;
     // Whether each can be followed back to the number of the mark, and so either follows it or
     // is seen to be of another history.
     let is_linked = |entry: &ControlEntry| {
@@ -291,13 +344,15 @@ async fn unmarked(
         let before = known.get(&number).into_iter().flatten();
         number == mark.sequence || before.into_iter().any(|before| entry.follows(before.head()))
     };
-    let linked = known.values().flatten().all(is_linked);
+    let gap = known.values().flatten().find(|entry| !is_linked(entry)).map(|entry| entry.sequence);
     let (mut way, mut at) = (Vec::new(), mark);
     while let Some(next) = known.remove(&(at.sequence + 1)) {
         let mut next = next.into_iter().filter(|entry| entry.follows(at));
         let Some(entry) = next.next() else { break };
         if next.next().is_some() {
-            return Err(isolated("the ledger goes on in two ways after its mark"));
+            let number = entry.sequence;
+            let why = format!("the ledger goes on in two ways after its mark, at number {number}");
+            return Err(isolated(why));
         }
         at = entry.head();
         way.push(entry);
@@ -305,11 +360,13 @@ async fn unmarked(
     // The hash in its name can tell that all in it is known from others. If not, it can have
     // anything, such as a withdrawal of access.
     let is_known = |part: &Part| way.iter().any(|entry| part.ends_at(entry.head()));
-    if !damaged.iter().all(|part| is_known(part)) {
-        return Err(isolated("the ledger has a damaged part after its mark"));
+    if let Some(part) = damaged.iter().find(|part| !is_known(part)) {
+        let why = format!("the ledger has a damaged part after its mark: {}", part.key());
+        return Err(isolated(why));
     }
-    if !linked {
-        return Err(isolated("the ledger has a gap after its mark"));
+    if let Some(number) = gap {
+        let why = format!("the ledger has a gap after its mark, before number {number}");
+        return Err(isolated(why));
     }
     Ok((way, at))
 }

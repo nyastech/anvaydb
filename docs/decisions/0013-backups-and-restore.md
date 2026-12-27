@@ -34,6 +34,8 @@ restored store serves nothing until it has all of them.
   never contents.
 - A store of an earlier version starts its ledger at its present number. There is no
   checkpoint from before, since that version could not make one.
+- All entries of one write are stored outside as one object, however large. A restore never ends in the
+  middle of a write, with a new token but not its grants, for example.
 
 ## Publishing
 - Order: local commit, ledger, mark, then *stored*. A change takes effect with the
@@ -109,6 +111,14 @@ A damaged part after the mark keeps the store isolated, unless the hash in its n
 parts have all of it. So does a gap: each part after the mark must be seen to follow it, or to be of
 another history.
 
+If the marks were set back and an older server then went on, the mark confirms its way, and the changes
+of the newer one lie beside it. A restore stays isolated then too, until it is told to accept that.
+What it names is lost then, so read it first: each line of a part is one change.
+
+The message names what is missing or damaged. The way out is to put that object, or the right marks,
+back from a copy. If there is none, move all parts from there on away from the ledger, and withdraw and
+erase again what they had. Nothing does that by itself, since it gives up changes for good.
+
 Running it again continues where it stopped.
 
 ## Two servers from one store
@@ -121,7 +131,10 @@ otherwise an outage there would stop it. It checks as soon as it can.
 
 If the place of the mark was set back, as from a backup, a mark that is missing is an outage too. But if
 the newest one left is of another server, it stops. That can also be the one from before its own
-restore. Nothing there tells the two apart, and a start fails in both cases too.
+restore. Nothing there tells the two apart, and a start fails in both cases too. Put the missing marks
+back then; a restore works as well, but loses all events since its checkpoint. If the newest one left is
+of the server itself, it stores nothing more outside until it is started again, and goes on from
+there.
 
 ## Limits
 - An erasure hides events that the checkpoint has. For one that was captured after the

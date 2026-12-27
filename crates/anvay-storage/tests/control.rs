@@ -233,3 +233,40 @@ fn v10b_19_a_checkpoint_keeps_its_folder_from_the_next_store() {
     drop(checkpoint);
     Store::open(from.path(), Options::default()).unwrap();
 }
+
+#[test]
+fn v10b_16_all_changes_of_one_write_stay_together_in_the_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let shop = Shop::new(dir.path());
+    let before = shop.store.control_sequence().unwrap();
+    let grants = [Action::Recall, Action::Promote, Action::Operate]
+        .map(|action| grant(ACTOR, "org:demo/ws:b", action));
+    let actor = Principal::parse(ACTOR).unwrap();
+    // It takes away both tokens, and adds the grants and one token.
+    shop.store.provision(shop.caller.tenant(), &actor, "token-three", &grants).unwrap();
+    shop.put(&grants[0]);
+    let end = shop.store.control_sequence().unwrap();
+    // As with a limit that is reached in the middle.
+    let of_one_write = shop.store.control_after(before, 1).unwrap();
+    assert_eq!(of_one_write.len() as u64, end - 1 - before);
+    assert!(of_one_write.len() > 4);
+    assert_eq!(shop.store.control_after(end - 1, 1).unwrap().len(), 1);
+}
+
+#[test]
+fn v10b_11_a_store_has_one_writer_however_many_ask_first() {
+    for _ in 0..20 {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open(dir.path());
+        let start = std::sync::Barrier::new(4);
+        let ask = || {
+            start.wait();
+            store.control_writer().unwrap()
+        };
+        // An array, since all have to be started before one is waited for.
+        let writers = std::thread::scope(|scope| {
+            [(); 4].map(|()| scope.spawn(ask)).map(|asked| asked.join().unwrap())
+        });
+        assert!(writers.iter().all(|writer| *writer == writers[0]), "{writers:?}");
+    }
+}

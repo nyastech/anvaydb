@@ -212,3 +212,32 @@ async fn v10b_18_a_checkpoint_that_is_completed_during_a_look_stays() {
     let restored = restore(&places, &disks.at("new"), wanted).await.unwrap();
     assert_eq!(restored.checkpoint, first.id);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_11_a_server_is_told_that_it_was_replaced_also_if_it_cannot_delete() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(1).await.unwrap();
+    let mut replaced = ReplacedAndRefused(disks.at("checkpoints"));
+    let done = back_up(&shop.store, &shop.places, 1, NOW, &mut replaced).await;
+    let folders = files(&disks.at("checkpoints"));
+    for file in &folders {
+        fs::set_permissions(file.parent().unwrap(), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert!(matches!(done, Err(BackupError::Replaced)));
+    assert_eq!(folders.iter().filter(|file| file.ends_with("manifest.json")).count(), 2);
+}
+
+/// Is replaced once the checkpoint is complete, and may not delete it.
+struct ReplacedAndRefused(PathBuf);
+
+impl Cover for ReplacedAndRefused {
+    async fn cover(&mut self, sequence: u64) -> Result<(), BackupError> {
+        let manifests = files(&self.0).into_iter().filter(|file| file.ends_with("manifest.json"));
+        for manifest in manifests.skip(1) {
+            let folder = manifest.parent().unwrap();
+            fs::set_permissions(folder, fs::Permissions::from_mode(0o500)).unwrap();
+        }
+        Replaced(self.0.clone()).cover(sequence).await
+    }
+}

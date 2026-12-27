@@ -182,3 +182,58 @@ async fn v10b_11_a_new_server_is_noticed_also_if_the_marks_were_set_back() {
         assert!(matches!(shop.publisher.check().await, Err(BackupError::Replaced)));
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_06_a_damaged_part_does_not_matter_if_others_have_all_of_it() {
+    let disks = Disks::new();
+    let use_marks = |name: &str| {
+        fs::remove_dir_all(disks.at("mark")).unwrap();
+        copy_folder(&disks.at(name), &disks.at("mark"));
+    };
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    copy_folder(&disks.at("mark"), &disks.at("older-marks"));
+    let before = files(&disks.at("ledger"));
+    shop.put(Action::Promote, false);
+    shop.publisher.publish().await.unwrap();
+    let mut parts = files(&disks.at("ledger"));
+    parts.retain(|part| !before.contains(part));
+    // One that did not know of this stores it again, with the next change.
+    use_marks("older-marks");
+    shop.put(Action::Promote, true);
+    let mut unaware = Publisher::new(Arc::clone(&shop.store), disks.places());
+    unaware.publish().await.unwrap();
+    use_marks("older-marks");
+    drop((shop, unaware));
+    fs::write(&parts[0], "damaged").unwrap();
+    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
+    let done = restore(&disks.places(), &disks.at("new"), accepted).await.unwrap();
+    assert_eq!(done.changes, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_06_marks_that_were_set_back_hide_no_newer_server() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.put(Action::Promote, false);
+    shop.back_up(7).await.unwrap();
+    copy_folder(&disks.at("mark"), &disks.at("older-marks"));
+    restore_newest(&disks.places(), &disks.at("second")).await.unwrap();
+    let mut second = Shop::reopen(&disks.at("second"), disks.places());
+    second.put(Action::Promote, true);
+    second.publisher.publish().await.unwrap();
+    drop(second);
+    // The old server goes on from its own mark, with as many changes.
+    fs::remove_dir_all(disks.at("mark")).unwrap();
+    copy_folder(&disks.at("older-marks"), &disks.at("mark"));
+    shop.put(Action::Operate, false);
+    shop.publisher.publish().await.unwrap();
+    drop(shop);
+    let to = disks.at("third");
+    for _ in 0..2 {
+        let restored = restore_newest(&disks.places(), &to).await;
+        assert_isolated(&restored, &to, "of a server that no mark knows");
+    }
+    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
+    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 1);
+}

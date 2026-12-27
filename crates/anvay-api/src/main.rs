@@ -23,6 +23,7 @@ use clap::{Args, Parser, Subcommand, ValueEnum};
 use tokio::net::TcpListener;
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
 use crate::backup_options::PlaceOptions;
@@ -210,11 +211,13 @@ async fn run() -> Result<(), Box<dyn Error>> {
 async fn back_up(options: BackupOptions) -> Result<(), Box<dyn Error>> {
     let BackupOptions { data_dir, places, keep } = options;
     let places = places.all(&data_dir).await?;
-    if !data_dir.join("FORMAT").try_exists()? {
+    let open = move || {
         // Opening it would make a new store.
-        return Err("there is no store in this folder".into());
-    }
-    let store = Arc::new(Store::open(&data_dir, Options::default())?);
+        let is_there = data_dir.join("FORMAT").try_exists()?;
+        is_there.then(|| Store::open(&data_dir, Options::default())).transpose()
+    };
+    let store = spawn_blocking(open).await??.ok_or("there is no store in this folder")?;
+    let store = Arc::new(store);
     let kept = try_back_up(&store, &places, keep.backup_keep.into()).await?;
     writeln!(std::io::stdout(), "made checkpoint {} with {} bytes", kept.id, kept.bytes)?;
     Ok(())

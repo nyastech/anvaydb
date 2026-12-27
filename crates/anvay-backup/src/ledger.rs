@@ -119,7 +119,7 @@ pub struct Part {
 }
 
 impl Part {
-    fn key(&self) -> String {
+    pub fn key(&self) -> String {
         let Self { store_id, first, last, hash, writer } = self;
         format!("{store_id}/{first:020}-{last:020}-{hash}-{}.jsonl", writer.simple())
     }
