@@ -5,6 +5,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -35,10 +36,15 @@ pub struct Format {
 pub struct DataDir {
     path: PathBuf,
     format: Format,
-    _lock: File,
+    /// Shared with a checkpoint, whose files are in the directory too.
+    lock: Arc<File>,
 }
 
 impl DataDir {
+    pub fn lock(&self) -> Arc<File> {
+        Arc::clone(&self.lock)
+    }
+
     /// Locks the directory, then reads its format or creates a new one. One that is being
     /// restored is opened only with `isolated`.
     pub fn open(path: &Path, isolated: bool) -> Result<Self, StoreError> {
@@ -80,7 +86,7 @@ impl DataDir {
         if !format.initialized {
             sync_ancestors(path)?;
         }
-        Ok(Self { path: path.to_owned(), format, _lock: lock })
+        Ok(Self { path: path.to_owned(), format, lock: Arc::new(lock) })
     }
 
     pub const fn format(&self) -> Format {

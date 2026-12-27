@@ -191,6 +191,19 @@ async fn make_next(
 }
 
 impl Ledger {
+    /// An outage of the mark means that it is not known yet. It can end soon, and giving up
+    /// at once would throw away a copy that took hours.
+    async fn is_current(&self) -> Result<bool, BackupError> {
+        match is_current(&self.store, &self.places).await {
+            Err(BackupError::Replaced) => Err(BackupError::Replaced),
+            Err(error) => {
+                tracing::warn!(%error, "a checkpoint waits for the mark");
+                Ok(false)
+            }
+            known => known,
+        }
+    }
+
     async fn is_pending(&self, sequence: u64) -> Result<bool, BackupError> {
         let store = Arc::clone(&self.store);
         let pending = spawn_blocking(move || store.is_pending(sequence)).await;
@@ -204,12 +217,15 @@ impl Cover for Ledger {
     /// of the store is the one that goes on: another one would push out good checkpoints.
     async fn cover(&mut self, sequence: u64) -> Result<(), BackupError> {
         let end = Instant::now() + COVER;
-        while self.is_pending(sequence).await? || !is_current(&self.store, &self.places).await? {
+        let mut wait = IDLE;
+        while self.is_pending(sequence).await? || !self.is_current().await? {
             if Instant::now() > end {
-                let late = "the ledger was not stored outside in time for the checkpoint";
+                let late = "the ledger or the mark could not be reached in time for the checkpoint";
                 return Err(BackupError::NoCheckpoint(late.to_owned()));
             }
-            sleep(IDLE).await;
+            sleep(wait).await;
+            // Hardly any wait is long, except in an outage.
+            wait = (2 * wait).min(LONGEST);
         }
         Ok(())
     }

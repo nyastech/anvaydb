@@ -134,6 +134,13 @@ impl There {
         self.0.keys().filter_map(complete).map(|(_, id, _)| id).collect()
     }
 
+    /// Whether all files of a checkpoint are there, as long as they were.
+    fn has(&self, manifest: &Manifest) -> bool {
+        let folder = folder(manifest.store_id, manifest.checkpoint_id);
+        let size = |file: &File| self.0.get(&format!("{folder}/{}", file.path));
+        manifest.files.iter().all(|file| size(file) == Some(&file.size))
+    }
+
     /// The manifest, if the checkpoint can be restored as far as that can be told without
     /// reading all of its files.
     async fn usable(
@@ -147,10 +154,7 @@ impl There {
             }
             Err(error) => return Err(error),
         };
-        let folder = folder(store_id, id);
-        let is_there =
-            |file: &File| self.0.get(&format!("{folder}/{}", file.path)) == Some(&file.size);
-        if manifest.files.iter().all(is_there) {
+        if self.has(&manifest) {
             return Ok(Some(manifest));
         }
         tracing::error!(%id, "a checkpoint cannot be used: a file is missing or cut short");
@@ -204,7 +208,9 @@ pub async fn back_up(
     let place = backup(places)?;
     let id = Uuid::now_v7();
     // First, so that no copy is made in vain, and not without room that others can give up.
-    ledger.cover(store.control_head()?.sequence).await?;
+    let source = Arc::clone(store);
+    let head = blocking(move || source.control_head()).await?;
+    ledger.cover(head.sequence).await?;
     // The keys may not allow it, which must not end all checkpoints.
     if let Err(error) = prune(places, store.store_id(), keep, id).await {
         tracing::warn!(%error, "older checkpoints could not be deleted");
@@ -254,6 +260,10 @@ async fn complete_with(
         head,
         files,
     };
+    // A server on a copy of the same disk may have taken this for a leftover, and deleted it.
+    if !There::list(place, store_id).await?.has(&manifest) {
+        return Err(place.unexpected("the files of this checkpoint are gone again"));
+    }
     let manifest = serde_json::to_vec(&manifest);
     let manifest = manifest.map_err(|error| place.unexpected(error.to_string()))?;
     // First, since a checkpoint counts once its manifest is there. These are never deleted,

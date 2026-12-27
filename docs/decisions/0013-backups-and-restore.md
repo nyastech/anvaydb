@@ -72,7 +72,7 @@ restored store serves nothing until it has all of them.
 - None is begun before the server knows that it is the one to go on and all changes are stored outside.
   Both are checked again before it counts and before older ones are deleted. One that fails is deleted.
 - S3 keeps the parts of an unfinished upload, which no list shows. The server gives such an upload up
-  when a copy fails, but cannot if it is killed. **A bucket needs a lifecycle rule that aborts
+  when a copy fails, but may not get to it if it is stopped during one, and cannot if it is killed. **A bucket needs a lifecycle rule that aborts
   incomplete multipart uploads,** or what was erased can stay there.
 - One that cannot be used, because its manifest was changed or a file is missing or cut short, does not count among those that are kept. It is deleted
   once it is older than all of them. Files are not read again after they were copied, so other damage shows

@@ -448,7 +448,7 @@ impl Place {
 struct Unfinished(Option<Box<dyn MultipartUpload>>);
 
 impl Drop for Unfinished {
-    /// For one that is cut off, as when the server stops.
+    /// For one that is cut off. If the server stops, there may be no time left for it.
     fn drop(&mut self) {
         if let (Some(mut upload), Ok(runtime)) = (self.0.take(), Handle::try_current()) {
             runtime.spawn(async move { abort(&mut *upload).await });

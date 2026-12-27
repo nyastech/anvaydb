@@ -1,7 +1,7 @@
 //! A copy of the database to back up. It shares its files with the database, so making it
 //! takes little time and space.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -30,6 +30,8 @@ pub fn clear_staging(data_dir: &Path) -> Result<(), StoreError> {
 pub struct Checkpoint {
     data_dir: PathBuf,
     _place: Place,
+    /// So that no other store uses the folder before the files are removed.
+    _lock: Arc<File>,
     /// The end of the ledger in it.
     pub head: ControlHead,
 }
@@ -99,6 +101,7 @@ impl Store {
             let mut checkpoint = Checkpoint {
                 data_dir: data_dir.to_owned(),
                 _place: place,
+                _lock: self.lock(),
                 head: self.control_head()?,
             };
             let _guard = self.begin()?;
@@ -114,6 +117,10 @@ impl Store {
 
     pub(crate) fn has_staging(&self) -> Result<bool, StoreError> {
         Ok(self.data_dir().join(STAGING).try_exists()?)
+    }
+
+    fn lock(&self) -> Arc<File> {
+        self.files.lock().unwrap_or_else(PoisonError::into_inner).directory.lock()
     }
 
     fn format(&self) -> crate::format::Format {

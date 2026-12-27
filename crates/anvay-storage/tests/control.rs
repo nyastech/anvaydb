@@ -210,3 +210,14 @@ fn v10b_19_a_second_checkpoint_waits_for_the_first() {
     drop(first);
     drop(shop.store.checkpoint().unwrap());
 }
+
+#[test]
+fn v10b_19_a_checkpoint_keeps_its_folder_from_the_next_store() {
+    let from = tempfile::tempdir().unwrap();
+    let shop = Shop::new(from.path());
+    let checkpoint = shop.store.checkpoint().unwrap();
+    drop(shop);
+    assert!(matches!(Store::open(from.path(), Options::default()), Err(StoreError::Locked)));
+    drop(checkpoint);
+    Store::open(from.path(), Options::default()).unwrap();
+}

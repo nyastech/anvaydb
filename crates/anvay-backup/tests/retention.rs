@@ -7,9 +7,35 @@ mod support;
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use support::{Disks, Shop};
+use anvay_backup::{BackupError, Cover, back_up};
+use store::NOW;
+use support::{Disks, Shop, files};
+
+/// Deletes a file of the copy once all are there, as another server could.
+struct Deletes(PathBuf);
+
+impl Cover for Deletes {
+    fn cover(&mut self, _: u64) -> impl Future<Output = Result<(), BackupError>> + Send {
+        let copied = files(&self.0);
+        if let Some(file) = copied.iter().find(|file| file.ends_with("CURRENT")) {
+            fs::remove_file(file).unwrap();
+        }
+        std::future::ready(Ok(()))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_18_a_copy_that_was_deleted_meanwhile_does_not_count() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.publisher.publish().await.unwrap();
+    let mut deletes = Deletes(disks.at("checkpoints"));
+    let done = back_up(&shop.store, &shop.places, 7, NOW, &mut deletes).await;
+    assert!(done.unwrap_err().to_string().contains("gone again"));
+    assert_eq!(files(&disks.at("checkpoints")).len(), 0);
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn v10b_18_checkpoints_go_on_if_old_ones_cannot_be_deleted() {
