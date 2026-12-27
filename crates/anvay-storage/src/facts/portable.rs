@@ -122,6 +122,7 @@ impl Outlet<'_> {
             // As after an erasure that could read all that it had to.
             let request = fingerprint.filter(|_| !is_erased);
             let Recorded { claim_id, revision, recorded_at, .. } = recorded;
+            out.require_revision(claim_id, revision, &scope)?;
             out.put(Record::FactKey(FactKeyRecord {
                 scope,
                 key: last_text(rest)?,
@@ -157,6 +158,26 @@ impl Outlet<'_> {
         }
         let gone = last_revision_key(self.tenant, claim_id);
         self.require(KNOWLEDGE, &gone, "a claim or its last revision is missing")
+    }
+
+    /// Fails unless a claim of this scope had this revision once, since that is what a repeated
+    /// request is told.
+    pub(crate) fn require_revision(
+        &self, claim_id: Uuid, revision: Option<u64>, scope: &ScopePath,
+    ) -> Result<(), StoreError> {
+        let Self { store, view, tenant, .. } = *self;
+        let place: Option<Place> = store.get_at(view, KNOWLEDGE, &place_key(tenant, claim_id))?;
+        let last = if let Some(place) = place.filter(|place| place.scope == *scope) {
+            let space = Space { tenant, scope };
+            let head = space.head(&place.subject, &place.predicate, claim_id);
+            store.get_at(view, KNOWLEDGE, &head)?.map(|head: Head| head.revision)
+        } else {
+            store.get_at(view, KNOWLEDGE, &last_revision_key(tenant, claim_id))?
+        };
+        if last.is_some_and(|last| revision.is_none_or(|revision| (1..=last).contains(&revision))) {
+            return Ok(());
+        }
+        Err(StoreError::Inconsistent("a request made no such revision"))
     }
 
     /// Fails for a claim without any version, since the last one takes the claim with it.

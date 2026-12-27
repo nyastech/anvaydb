@@ -28,6 +28,8 @@ pub struct Outlet<'a> {
     pub store: &'a Store,
     pub view: &'a Snapshot<'a>,
     pub tenant: Uuid,
+    /// How many events the log says were erased.
+    pub removed: u64,
     each: Each<'a>,
 }
 
@@ -74,16 +76,17 @@ impl Outlet<'_> {
     }
 
     fn change(&mut self, sequence: u64, change: Change) -> Result<(), StoreError> {
-        let Self { store, view, tenant, .. } = *self;
+        let tenant = self.tenant;
         match change {
             Change::Insert { event_id } | Change::Replace { event_id } => {
                 self.require_event(event_id)?;
             }
             Change::Remove { event_id } => {
-                let is_there = self.has(EVENTS, &location_key(tenant, event_id))?;
-                if is_there || !store.is_erased_at(view, tenant, event_id)? {
-                    return Err(StoreError::Inconsistent("a removed event is not erased"));
+                if self.has(EVENTS, &location_key(tenant, event_id))? {
+                    return Err(StoreError::Inconsistent("a removed event is still there"));
                 }
+                self.require_erased(event_id, sequence)?;
+                self.removed += 1;
             }
             Change::Claim { claim_id } => self.require_claim(claim_id)?,
             // Nothing is left of a belief that is gone.
@@ -200,7 +203,7 @@ impl Store {
         self.purge_hidden(tenant)?;
         self.require_all_listed(tenant)?;
         let view = self.snapshot();
-        Outlet { store: self, view: &view, tenant, each: &mut each }.all()
+        Outlet { store: self, view: &view, tenant, removed: 0, each: &mut each }.all()
     }
 
     fn purge_hidden(&self, tenant: Uuid) -> Result<(), StoreError> {

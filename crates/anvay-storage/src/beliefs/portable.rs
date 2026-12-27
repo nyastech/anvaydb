@@ -6,9 +6,10 @@ use uuid::Uuid;
 
 use super::promote::{Support, policies_of, support_key};
 use super::{Cast, Head, Placed, Space, head_key, placed_key};
-use crate::keys::{BELIEFS, Kind};
+use crate::capture::location_key;
+use crate::keys::{BELIEFS, EVENTS, Kind};
 use crate::portable::{BeliefRecord, Outlet, PolicyRecord, Record, VoteRecord};
-use crate::records::Event;
+use crate::records::{Event, EventLocation};
 use crate::{Store, StoreError};
 
 impl Outlet<'_> {
@@ -78,6 +79,10 @@ impl Outlet<'_> {
             let event_id = Uuid::from_slice(key).map_err(|_| StoreError::Corrupt)?;
             let Support { belief_id, reviews, promoted } = support;
             out.require_support(belief_id, &reviews)?;
+            let at = location_key(out.tenant, event_id);
+            let at: Option<EventLocation> = out.store.get_at(out.view, EVENTS, &at)?;
+            let at = at.ok_or(StoreError::Inconsistent("the approval of a policy is missing"))?;
+            out.require_revision(promoted.claim_id, promoted.revision, &at.scope)?;
             out.put(Record::Policy(PolicyRecord { event_id, belief_id, reviews, promoted }))
         })
     }

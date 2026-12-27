@@ -145,7 +145,7 @@ fn seal(folders: &Folders, manifest: &Value) {
 /// A name, a file, and what somebody does to its lines.
 type Forgery = (&'static str, &'static str, fn(&mut Vec<Value>));
 
-const FORGERIES: [Forgery; 24] = [
+const FORGERIES: [Forgery; 28] = [
     ("a gap in the log", "changes.jsonl", |lines| drop(lines.remove(1))),
     ("an event twice", "events.jsonl", |lines| lines.push(lines[0].clone())),
     ("another number", "events.jsonl", |lines| lines[0]["sequence"] = 2.into()),
@@ -181,6 +181,17 @@ const FORGERIES: [Forgery; 24] = [
         let erased = lines.iter_mut().find(|line| line["request"].is_null()).unwrap();
         erased["request"] = "00".repeat(32).into();
     }),
+    ("a change of no fact", "fact_keys.jsonl", |lines| {
+        lines[0]["claim_id"] = json!("01a2b7f7-92c8-700f-9c7e-7787c82a0843");
+    }),
+    ("a revision that never was", "fact_keys.jsonl", |lines| {
+        let one = lines.iter_mut().find(|line| !line["revision"].is_null()).unwrap();
+        one["revision"] = 99.into();
+    }),
+    ("an erasure of nothing", "erasures.jsonl", |lines| {
+        lines[0]["last_change"] = (lines[0]["first_change"].as_u64().unwrap() - 1).into();
+    }),
+    ("an erasure of more", "erasures.jsonl", |lines| lines[0]["first_change"] = 1.into()),
     ("a policy without reviews", "policies.jsonl", |lines| lines[0]["reviews"] = json!([])),
     // The approval itself, which is an event but no review.
     ("a policy of another event", "policies.jsonl", |lines| {

@@ -10,7 +10,22 @@ use crate::portable::{ErasedRecord, ErasureRecord, Outlet, Record};
 use crate::{Store, StoreError};
 
 impl Outlet<'_> {
+    /// Fails unless an event was erased by the erasure that made this change.
+    pub(crate) fn require_erased(&self, event_id: Uuid, change: u64) -> Result<(), StoreError> {
+        let Self { store, view, tenant, .. } = *self;
+        let erased: Option<ErasedEvent> =
+            store.get_at(view, ERASURES, &erased_key(tenant, event_id))?;
+        let by = erased.map(|erased| erasure_key(tenant, erased.erasure));
+        let by: Option<Erasure> =
+            by.map(|key| store.get_at(view, ERASURES, &key)).transpose()?.flatten();
+        if by.is_some_and(|by| (by.first_change..=by.last_change).contains(&change)) {
+            return Ok(());
+        }
+        Err(StoreError::Inconsistent("a removed event is not erased"))
+    }
+
     pub(crate) fn erasures(&mut self) -> Result<(), StoreError> {
+        let (mut changes, mut events) = (0_u64, 0_u64);
         self.read(ERASURES, Kind::Erasure, |out, key, erasure: Erasure| {
             let completed_at = match erasure.state {
                 ErasureState::Hidden { .. } => {
@@ -22,6 +37,9 @@ impl Outlet<'_> {
                 ErasureState::Complete { at } => at,
             };
             let Erasure { scope, actor, requested_at, first_change, last_change, .. } = erasure;
+            // Without any event, the last is one less than the first.
+            changes =
+                changes.saturating_add(last_change.saturating_add(1).saturating_sub(first_change));
             out.put(Record::Erasure(ErasureRecord {
                 id: Uuid::from_slice(key).map_err(|_| StoreError::Corrupt)?,
                 scope,
@@ -39,8 +57,14 @@ impl Outlet<'_> {
             if known.is_none_or(|known: Erasure| known.scope != scope) {
                 return Err(StoreError::Inconsistent("an erasure is missing"));
             }
+            events += 1;
             out.put(Record::Erased(ErasedRecord { event_id, erasure, scope, sequence }))
-        })
+        })?;
+        // Each of the log is within its own erasure. So if there are as many, none has others.
+        if (changes, events) != (self.removed, self.removed) {
+            return Err(StoreError::Inconsistent("the erasures are not those of the log"));
+        }
+        Ok(())
     }
 }
 
