@@ -358,7 +358,11 @@ async fn v10b_06_11_what_a_refused_copy_left_in_the_ledger_can_be_passed_over() 
     fs::rename(disks.at("right-marks"), disks.at("mark")).unwrap();
     drop((shop, clone));
     let to = disks.at("new");
-    assert_isolated(&restore_newest(&disks.places(), &to).await, &to, "1 changes after its mark");
+    assert_isolated(
+        &restore_newest(&disks.places(), &to).await,
+        &to,
+        "changes that do not follow the mark",
+    );
     let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
     assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 1);
     let shop = Shop::reopen(&to, disks.places());

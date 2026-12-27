@@ -58,6 +58,8 @@ restored store serves nothing until it has all of them.
   `recording`. Changes that are not
   yet stored are counted in the metrics, with the age of the oldest.
 - That stays so if the server is started without the three places later: a checkpoint can still be there.
+  It begins with the first change or mark that was stored there. Before that, there is no checkpoint that
+  could bring anything back, since none is made before all changes are stored.
   `--forget-backups` ends it. Use it only once all checkpoints are deleted, which the server cannot
   check.
 - **If the volume is lost while changes are pending, they are lost with it.** A restore
@@ -110,7 +112,7 @@ A ledger can be ahead of its mark, if the server was lost between the two. Its h
 right then, but nothing outside the ledger confirms the last entries, and who can write there
 could have added a grant. So the store stays isolated, and the message says how many changes
 this is about. `--accept-unmarked` applies them and makes the mark. Entries that do not follow the mark
-are passed over then: a server on a copy of the same disk can have left them. If the ledger goes on in
+are left out then, and named before: a server on a copy of the same disk can have left them. If the ledger goes on in
 two ways, neither is taken. Changes from a server that no mark knows count here too: then the mark is
 older than the ledger, as if its place was itself restored from a backup. The log names each part that is left out.
 A damaged part after the mark keeps the store isolated, unless the hash in its name shows that other
@@ -127,7 +129,8 @@ The message names what is missing or damaged. The way out is to put that object,
 back from a copy. If there is none, move all parts from there on away from the ledger, and withdraw and
 erase again what they had. Nothing does that by itself, since it gives up changes for good.
 
-Running it again continues where it stopped.
+Running it again continues where it stopped. Nothing of the ledger is applied before all is known that
+has to be accepted, so that works also after the right marks were put back.
 
 ## Two servers from one store
 After a restore, the old server may still run. The mark names its writer. When a server

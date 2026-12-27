@@ -244,45 +244,71 @@ async fn v10b_06_marks_that_were_set_back_hide_no_newer_server() {
     assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 1);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn v10b_06_marks_that_were_set_back_hide_no_copy_of_the_same_disk() {
-    let disks = Disks::new();
+/// A server makes three changes. Then the marks are set back, and one on a copy of its disk
+/// makes two others. Returns the parts of the first, whose marks are in `right-marks`.
+async fn two_copies(disks: &Disks) -> Vec<PathBuf> {
     let mut shop = Shop::new(&disks.at("data"), disks.places());
     shop.put(Action::Promote, false);
     shop.back_up(7).await.unwrap();
     drop(shop);
     copy_folder(&disks.at("data"), &disks.at("clone"));
     copy_folder(&disks.at("mark"), &disks.at("older-marks"));
-    let mut shop = Shop::reopen(&disks.at("data"), disks.places());
     let shared = files(&disks.at("ledger"));
+    let mut shop = Shop::reopen(&disks.at("data"), disks.places());
     for revoked in [false, true, false] {
         shop.put(Action::Promote, revoked);
         shop.publisher.publish().await.unwrap();
     }
-    drop(shop);
     let mut lost = files(&disks.at("ledger"));
     lost.retain(|part| !shared.contains(part));
-    // The copy goes on from the mark that both have, with one change less.
-    fs::remove_dir_all(disks.at("mark")).unwrap();
-    copy_folder(&disks.at("older-marks"), &disks.at("mark"));
+    fs::rename(disks.at("mark"), disks.at("right-marks")).unwrap();
+    fs::rename(disks.at("older-marks"), disks.at("mark")).unwrap();
     let mut clone = Shop::reopen(&disks.at("clone"), disks.places());
     for revoked in [false, true] {
         clone.put(Action::Operate, revoked);
         clone.publisher.publish().await.unwrap();
     }
-    drop(clone);
+    lost
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_06_marks_that_were_set_back_hide_no_copy_of_the_same_disk() {
+    let disks = Disks::new();
+    let lost = two_copies(&disks).await;
     let to = disks.at("new");
-    let restored = restore_newest(&disks.places(), &to).await;
-    assert_isolated(&restored, &to, "of another copy of the same disk");
-    // All that would be lost is named, or that it is after the mark.
-    let why = restored.unwrap_err().to_string();
-    assert!(why.contains("1 changes after its mark"), "{why}");
-    let is_named = |part: &&PathBuf| why.contains(part.file_name().unwrap().to_str().unwrap());
-    assert_eq!((lost.len(), lost.iter().filter(is_named).count()), (3, 2), "{why}");
+    let newest = disks.marks().into_iter().max().unwrap();
+    // The copy can also have been lost before it made its last mark.
+    for ahead in [true, false] {
+        if ahead {
+            fs::rename(&newest, disks.at("newest")).unwrap();
+        } else {
+            fs::rename(disks.at("newest"), &newest).unwrap();
+        }
+        let restored = restore_newest(&disks.places(), &to).await;
+        assert_isolated(&restored, &to, "of another copy of the same disk");
+        let why = restored.unwrap_err().to_string();
+        assert_eq!(why.contains("1 changes after its mark"), ahead, "{why}");
+        let is_named = |part: &&PathBuf| why.contains(part.file_name().unwrap().to_str().unwrap());
+        assert_eq!((lost.len(), lost.iter().filter(is_named).count()), (3, 3), "{why}");
+    }
     let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
     assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 2);
     // That is known from then on.
     restore_newest(&disks.places(), &disks.at("later")).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_06_after_a_refusal_the_right_marks_can_be_put_back() {
+    let disks = Disks::new();
+    two_copies(&disks).await;
+    let to = disks.at("new");
+    let restored = restore_newest(&disks.places(), &to).await;
+    assert_isolated(&restored, &to, "of another copy of the same disk");
+    fs::remove_dir_all(disks.at("mark")).unwrap();
+    fs::rename(disks.at("right-marks"), disks.at("mark")).unwrap();
+    // This leaves out the changes of the copy.
+    let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
+    assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]

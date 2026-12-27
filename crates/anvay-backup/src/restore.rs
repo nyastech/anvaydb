@@ -133,35 +133,43 @@ async fn copy(
     .await
 }
 
-/// Applies the ledger, and makes the next mark.
+/// What is to be applied, and what is not.
+struct Plan {
+    /// The parts that lead to the mark.
+    way: Vec<Part>,
+    /// The entries after it.
+    unmarked: Vec<ControlEntry>,
+    end: ControlHead,
+    /// How many changes there are after the mark, which nothing confirms.
+    ahead: u64,
+    /// What others have stored that is on neither.
+    beside: Vec<String>,
+}
+
+/// Applies the ledger, and makes the next mark. Nothing is written before all is known that
+/// has to be accepted. So other marks can still be put back then, and this can be run again.
 async fn apply(
     places: &Places, store: &Arc<Store>, checkpoint: ControlHead, accept_unmarked: bool,
 ) -> Result<(), BackupError> {
     let store_id = store.store_id();
     let mark = Mark::newest(&places.mark, store_id).await?;
     let mark = mark.ok_or_else(|| isolated("there is no mark for this store"))?;
-    let parts = Part::all(&places.ledger, store_id).await?;
-    let own = lead_to_mark(places, store, checkpoint, &mark, &parts).await?;
-    let others = divergent(places, store, &mark, &parts).await?;
-    let after = after_mark(places, &mark, &parts).await?;
-    let last = after.iter().map(|part| part.last).chain([own.sequence]).max();
-    let changes = last.unwrap_or(0).saturating_sub(mark.head.sequence);
-    if !accept_unmarked {
+    let Plan { way, unmarked, end, ahead, beside } = plan(places, store, checkpoint, &mark).await?;
+    if !accept_unmarked && (ahead > 0 || !beside.is_empty()) {
         // Both at once, since this is what somebody goes by who then accepts it.
-        let ahead = (changes > 0).then(|| {
-            format!("the ledger has {changes} changes after its mark, which nothing confirms")
-        });
-        let beside = (!others.is_empty()).then(|| format!("the ledger has {}", others.join(", ")));
-        let why: Vec<_> = ahead.into_iter().chain(beside).collect();
-        if !why.is_empty() {
-            return Err(isolated(why.join("; ")));
-        }
+        let after =
+            format!("the ledger has {ahead} changes after its mark, which nothing confirms");
+        let after = (ahead > 0).then_some(after);
+        let why: Vec<_> = after.into_iter().chain(beside).collect();
+        return Err(isolated(why.join("; ")));
     }
-    let (unmarked, end) = unmarked(&places.ledger, &after, mark.head).await?;
-    let over = after.iter().filter(|part| part.last > end.sequence);
-    let over = over.map(|part| format!("changes that do not follow the mark: {}", part.key()));
-    for part in others.into_iter().chain(over) {
-        tracing::warn!("left out {part}");
+    for part in beside {
+        tracing::warn!("left out: {part}");
+    }
+    for part in way {
+        let entries = part.read(&places.ledger).await?;
+        let entries = entries.ok_or_else(|| isolated("the ledger has changed meanwhile"))?;
+        apply_new(store, entries).await?;
     }
     apply_new(store, unmarked).await?;
     let reader = Arc::clone(store);
@@ -171,10 +179,10 @@ async fn apply(
     take_over(places, store, &mark, end).await
 }
 
-/// Applies the ledger up to the mark. Returns where the store is then.
-async fn lead_to_mark(
-    places: &Places, store: &Arc<Store>, checkpoint: ControlHead, mark: &Mark, parts: &[Part],
-) -> Result<ControlHead, BackupError> {
+async fn plan(
+    places: &Places, store: &Arc<Store>, checkpoint: ControlHead, mark: &Mark,
+) -> Result<Plan, BackupError> {
+    let parts = Part::all(&places.ledger, mark.store_id).await?;
     let (reader, marked_at) = (Arc::clone(store), mark.head.sequence);
     let heads = move || Ok((reader.control_head()?, reader.control_head_at(marked_at)?));
     let (own, own_at_mark) = blocking(heads).await?;
@@ -182,20 +190,21 @@ async fn lead_to_mark(
     let accepted = own.sequence > mark.head.sequence
         && checkpoint.sequence <= mark.head.sequence
         && own_at_mark == Some(mark.head);
-    if accepted {
-        return Ok(own);
-    }
-    for part in marked(&places.ledger, parts, own, mark.head).await? {
-        let entries = part.read(&places.ledger).await?;
-        let entries = entries.ok_or_else(|| isolated("the ledger has changed meanwhile"))?;
-        apply_new(store, entries).await?;
-    }
-    let reader = Arc::clone(store);
-    let own = blocking(move || reader.control_head()).await?;
-    if own != mark.head {
-        return Err(isolated("the ledger does not lead to the mark"));
-    }
-    Ok(own)
+    let (way, heads) = if accepted {
+        (Vec::new(), BTreeMap::new())
+    } else {
+        marked(&places.ledger, &parts, own, mark.head).await?
+    };
+    let mut beside = divergent(places, store, mark, &parts, heads).await?;
+    let after = after_mark(places, mark, &parts).await?;
+    let (unmarked, end) = unmarked(&places.ledger, &after, mark.head).await?;
+    let follows: BTreeMap<_, _> =
+        unmarked.iter().map(|entry| (entry.sequence, entry.head())).collect();
+    let is_over = |part: &&&Part| follows.get(&part.last).is_none_or(|head| !part.ends_at(*head));
+    let over = after.iter().filter(is_over);
+    beside.extend(over.map(|part| format!("changes that do not follow the mark: {}", part.key())));
+    let ahead = end.sequence.max(own.sequence).saturating_sub(mark.head.sequence);
+    Ok(Plan { way, unmarked, end, ahead, beside })
 }
 
 /// Makes the next mark as another copy of the store than all before.
@@ -254,18 +263,20 @@ async fn without_mark(
 /// erased would be back without a word. Two copies can also have stored at the same moment.
 async fn divergent(
     places: &Places, store: &Arc<Store>, mark: &Mark, parts: &[Part],
+    mut way: BTreeMap<u64, ControlHead>,
 ) -> Result<Vec<String>, BackupError> {
     // Also those from before the checkpoint, which can itself be of the server that went on.
     let up_to_mark = |part: &&Part| part.last <= mark.head.sequence;
     let mut others: Vec<_> = parts.iter().filter(up_to_mark).cloned().collect();
     let store = Arc::clone(store);
     let others = blocking(move || {
-        let mut at = BTreeMap::new();
         for part in &others {
-            at.insert(part.last, store.control_head_at(part.last)?);
+            // The store has what is before the way.
+            if let Some(head) = store.control_head_at(part.last)? {
+                way.insert(part.last, head);
+            }
         }
-        let is_own = |part: &Part| at.get(&part.last).copied().flatten();
-        others.retain(|part| is_own(part).is_none_or(|head| !part.ends_at(head)));
+        others.retain(|part| way.get(&part.last).is_none_or(|head| !part.ends_at(*head)));
         Ok(others)
     })
     .await?;
@@ -276,9 +287,9 @@ async fn divergent(
     let describe = |part: &Part| {
         let key = part.key();
         if part.writer == mark.writer {
-            Some(format!("other changes of another copy of the same disk: {key}"))
+            Some(format!("the ledger has other changes of another copy of the same disk: {key}"))
         } else if unknown.contains(&part.writer) {
-            Some(format!("other changes of a server that no mark knows: {key}"))
+            Some(format!("the ledger has other changes of a server that no mark knows: {key}"))
         } else {
             tracing::warn!("left out changes of a server that had been replaced: {key}");
             None
@@ -302,10 +313,10 @@ async fn apply_new(store: &Arc<Store>, mut entries: Vec<ControlEntry>) -> Result
 }
 
 /// The parts that lead from a place in the ledger to the mark, found from the end, where only
-/// one hash fits.
+/// one hash fits. Also what each entry on the way ends with.
 async fn marked(
     ledger: &Place, parts: &[Part], own: ControlHead, mark: ControlHead,
-) -> Result<Vec<Part>, BackupError> {
+) -> Result<(Vec<Part>, BTreeMap<u64, ControlHead>), BackupError> {
     if mark.sequence < own.sequence {
         return Err(isolated("the mark is older than the checkpoint"));
     }
@@ -320,7 +331,7 @@ async fn marked(
     };
     // Parts can overlap, so one that fits can lead to where another is missing. Then the next
     // one is tried. Each place is left only once, however it was reached.
-    let mut after = BTreeMap::new();
+    let (mut after, mut heads) = (BTreeMap::new(), BTreeMap::new());
     let (mut at, mut lowest) = (mark, mark.sequence);
     let mut open = ending(mark);
     while at.sequence > own.sequence {
@@ -332,8 +343,11 @@ async fn marked(
             continue;
         }
         let entries = part.read(ledger).await?;
-        let Some(first) = entries.as_ref().and_then(|entries| entries.first()) else { continue };
+        let Some(entries) = entries else { continue };
+        let Some(first) = entries.first() else { continue };
         at = first.before()?;
+        // Its end is on the way, and so is all that leads to it.
+        heads.extend(entries.iter().map(|entry| (entry.sequence, entry.head())));
         lowest = lowest.min(at.sequence);
         after.insert(at.sequence, part);
         open.extend(ending(at));
@@ -341,12 +355,17 @@ async fn marked(
     if at.sequence == own.sequence && at != own {
         return Err(isolated("the ledger is not the one of this checkpoint"));
     }
-    let (mut way, mut from) = (Vec::new(), at.sequence);
-    while let Some(part) = after.get(&from).filter(|_| from < mark.sequence) {
+    Ok((in_order(&after, at.sequence, mark.sequence), heads))
+}
+
+/// The parts from one place to another, by what each comes after.
+fn in_order(after: &BTreeMap<u64, &Part>, mut from: u64, to: u64) -> Vec<Part> {
+    let mut way = Vec::new();
+    while let Some(part) = after.get(&from).filter(|_| from < to) {
         way.push(Part::clone(part));
         from = part.last;
     }
-    Ok(way)
+    way
 }
 
 /// All different entries after the mark by number, and the parts that cannot be read.
