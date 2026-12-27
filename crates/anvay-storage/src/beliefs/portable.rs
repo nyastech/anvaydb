@@ -29,6 +29,10 @@ impl Outlet<'_> {
         Ok(Some(VoteRecord { reviewer, replaced }))
     }
 
+    pub(crate) fn is_approval(&self, event_id: Uuid) -> Result<bool, StoreError> {
+        self.has(BELIEFS, &support_key(self.tenant, event_id))
+    }
+
     /// Fails unless a policy rests on reviews of its belief, and one of them is left. Otherwise
     /// it would go or stay with events that have nothing to do with it.
     fn require_support(&self, belief_id: Uuid, reviews: &[Uuid]) -> Result<(), StoreError> {

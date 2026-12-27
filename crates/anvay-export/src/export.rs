@@ -11,6 +11,8 @@ use crate::error::refused;
 use crate::files::{Lines, path_of};
 use crate::{ExportError, Manifest};
 
+const FIRST: Section = Section::Grants;
+
 /// What was exported.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exported {
@@ -57,14 +59,26 @@ pub fn export(
     let folder = &std::path::absolute(folder)?;
     let tenant = choose(store, tenant)?;
     let is_new = prepare(folder)?;
-    let done = write(store, tenant, folder, now);
+    // Every export makes this file first, and only one of several can. So whoever has it may
+    // also remove all others.
+    let lines = match Lines::create(folder, FIRST) {
+        Ok(lines) => lines,
+        Err(error) => {
+            if is_new {
+                // Only if nothing is in it.
+                let _ = fs::remove_dir(folder);
+            }
+            return Err(error.into());
+        }
+    };
+    let done = write(store, tenant, folder, lines, now);
     if done.is_err() {
         clear(folder, is_new);
     }
     done
 }
 
-/// Removes what a failed export has written. If that fails too, there is still no manifest,
+/// Removes what a failed export has written, and the first file last, since it keeps others out. If that fails too, there is still no manifest,
 /// or a torn one, so that nothing imports it.
 fn clear(folder: &Path, is_new: bool) {
     let names = Section::ALL.map(path_of);
@@ -78,14 +92,12 @@ fn clear(folder: &Path, is_new: bool) {
 }
 
 fn write(
-    store: &Store, tenant: Uuid, folder: &Path, now: Timestamp,
+    store: &Store, tenant: Uuid, folder: &Path, mut lines: Lines, now: Timestamp,
 ) -> Result<Exported, ExportError> {
     let models = store.vector_models()?;
     let mut manifest = Manifest::new(store.store_id(), tenant, now, models);
-    let [first, others @ ..] = Section::ALL;
-    let mut others = others.into_iter();
-    let mut lines = Lines::create(folder, first)?;
-    let mut section = first;
+    let mut others = Section::ALL.into_iter().filter(|section| *section != FIRST);
+    let mut section = FIRST;
     let mut next = |lines: &mut Lines, files: &mut Vec<_>| -> Result<Option<Section>, StoreError> {
         let Some(next) = others.next() else { return Ok(None) };
         files.push(std::mem::replace(lines, Lines::create(folder, next)?).end()?);

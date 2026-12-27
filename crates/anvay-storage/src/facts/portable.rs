@@ -114,7 +114,13 @@ impl Outlet<'_> {
         })?;
         self.read(KNOWLEDGE, Kind::FactReceipt, |out, key, receipt: Receipt| {
             let (scope, rest) = first_scope(key)?;
-            let Receipt { actor, fingerprint: request, recorded, sources } = receipt;
+            let Receipt { actor, fingerprint, recorded, sources } = receipt;
+            let mut is_erased = !sources.is_empty();
+            for source in &sources {
+                is_erased &= out.store.is_erased_at(out.view, out.tenant, *source)?;
+            }
+            // As after an erasure that could read all that it had to.
+            let request = fingerprint.filter(|_| !is_erased);
             let Recorded { claim_id, revision, recorded_at, .. } = recorded;
             out.put(Record::FactKey(FactKeyRecord {
                 scope,

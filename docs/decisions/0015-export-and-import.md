@@ -17,7 +17,7 @@ microseconds since 1970, in UTC.
 | `erasures.jsonl` | erasure, with who asked for it and when, but nothing of what was erased |
 | `erased.jsonl` | erased event, by its ID, so that nothing stores it again |
 | `events.jsonl` | event: ID, number, actor, times, and the request as it was sent; `vote` says for whom a review counts |
-| `event_keys.jsonl` | idempotency key of an event, with the SHA-256 of its request |
+| `event_keys.jsonl` | idempotency key of an event, with the SHA-256 of its request unless it is erased |
 | `claims.jsonl` | fact, with what is true of all its versions |
 | `versions.jsonl` | version of a fact: its value, when it held, when it was known, and its sources |
 | `fact_keys.jsonl` | idempotency key of a change of a fact |

@@ -16,6 +16,7 @@ pub use self::record::{
     VersionRecord, VoteRecord,
 };
 use crate::capture::{event_key, location_key, receipt_key};
+use crate::changes::change_key;
 use crate::keys::{ACCESS, CHANGES, EVENTS, Key, Kind, first_text};
 use crate::records::{Change, Event, EventLocation, Receipt, decode};
 use crate::{ErasureState, Store, StoreError};
@@ -104,15 +105,27 @@ impl Outlet<'_> {
         if is_there { Ok(()) } else { Err(StoreError::Inconsistent("an event is missing")) }
     }
 
-    /// Fails if the key of an event is lost, since a repeated request would be stored again.
+    /// Fails if the key of an event is lost or is not for its request, since a repeated request
+    /// would then be stored again or refused.
     fn require_event_key(&self, event: &Event) -> Result<(), StoreError> {
         let Some(key) = &event.request.idempotency_key else { return Ok(()) };
         let key = receipt_key(self.tenant, &event.request.scope, key);
         let receipt: Option<Receipt> = self.store.get_at(self.view, EVENTS, &key)?;
-        if receipt.is_some_and(|receipt| receipt.event_id == event.event_id) {
+        let receipt = receipt
+            .filter(|receipt| (receipt.event_id, &receipt.actor) == (event.event_id, &event.actor));
+        let known = receipt.and_then(|receipt| receipt.fingerprint);
+        let known = known.ok_or(StoreError::Inconsistent("the key of an event is missing"))?;
+        if known == event.request.fingerprint()? || self.has_other_request(event)? {
             return Ok(());
         }
-        Err(StoreError::Inconsistent("the key of an event is missing"))
+        Err(StoreError::Inconsistent("the key of an event is for another request"))
+    }
+
+    /// Whether an event is not what its caller sent: it approves a policy, or was replaced.
+    fn has_other_request(&self, event: &Event) -> Result<bool, StoreError> {
+        let logged = change_key(self.tenant, event.sequence);
+        let logged: Option<Change> = self.store.get_at(self.view, CHANGES, &logged)?;
+        Ok(matches!(logged, Some(Change::Replace { .. })) || self.is_approval(event.event_id)?)
     }
 
     fn events(&mut self) -> Result<(), StoreError> {
@@ -126,7 +139,11 @@ impl Outlet<'_> {
         self.read(EVENTS, Kind::Receipt, |out, key, receipt: Receipt| {
             let (scope, rest) = first_scope(key)?;
             let key = last_text(rest)?;
-            let Receipt { event_id, actor, fingerprint: request } = receipt;
+            let Receipt { event_id, actor, fingerprint } = receipt;
+            // An erasure cannot find the key of an event that was damaged. Its hash would let
+            // others guess what was erased.
+            let is_erased = out.store.is_erased_at(out.view, out.tenant, event_id)?;
+            let request = fingerprint.filter(|_| !is_erased);
             out.put(Record::EventKey(EventKeyRecord { scope, key, event_id, actor, request }))
         })
     }

@@ -11,12 +11,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{fs, io};
 
-use anvay_export::{ExportError, Wanted, export};
+use anvay_core::CaptureRequest;
+use anvay_export::{ExportError, Manifest, Wanted, export};
 use anvay_storage::{FaultPoint, Importer, Options, Store, StoreError};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use store::erasures::purge;
-use store::{NOW, database, open};
+use store::erasures::{erase, purge};
+use store::reviews::agent;
+use store::{NOW, database, open, request};
 use support::{CALLERS, Folders, SUBJECTS, answers, contents, exported, give_tokens, hex, records};
 use uuid::Uuid;
 
@@ -143,7 +145,7 @@ fn seal(folders: &Folders, manifest: &Value) {
 /// A name, a file, and what somebody does to its lines.
 type Forgery = (&'static str, &'static str, fn(&mut Vec<Value>));
 
-const FORGERIES: [Forgery; 21] = [
+const FORGERIES: [Forgery; 24] = [
     ("a gap in the log", "changes.jsonl", |lines| drop(lines.remove(1))),
     ("an event twice", "events.jsonl", |lines| lines.push(lines[0].clone())),
     ("another number", "events.jsonl", |lines| lines[0]["sequence"] = 2.into()),
@@ -164,6 +166,20 @@ const FORGERIES: [Forgery; 21] = [
     ("another subject", "beliefs.jsonl", |lines| lines[0]["subject"] = "x".into()),
     ("an unknown review", "policies.jsonl", |lines| {
         lines[0]["reviews"][0] = json!("01a2b7f7-92c8-700f-9c7e-7787c82a0843");
+    }),
+    ("the key of another request", "event_keys.jsonl", |lines| {
+        for line in lines {
+            line["request"] = "00".repeat(32).into();
+        }
+    }),
+    ("the key of another caller", "event_keys.jsonl", |lines| {
+        for line in lines {
+            line["actor"] = "user:lena".into();
+        }
+    }),
+    ("the hash of an erased event", "event_keys.jsonl", |lines| {
+        let erased = lines.iter_mut().find(|line| line["request"].is_null()).unwrap();
+        erased["request"] = "00".repeat(32).into();
     }),
     ("a policy without reviews", "policies.jsonl", |lines| lines[0]["reviews"] = json!([])),
     // The approval itself, which is an event but no review.
@@ -370,4 +386,45 @@ fn v12a_11_a_damaged_store_is_not_exported() {
     }
     export(&open(&folders.at("data")), None, &folders.at("good"), NOW).unwrap();
     assert_eq!(records(&folders.at("good")), records(&folders.at("export")));
+}
+
+#[test]
+fn v12a_03_no_hash_of_an_erased_event_is_exported() {
+    let folders = Folders::new();
+    let source = open(&folders.at("data"));
+    let caller = agent(&source);
+    let secret = CaptureRequest { idempotency_key: Some("key".into()), ..request("secret") };
+    let event_id = source.capture(&caller, &secret, || NOW).unwrap().event_id;
+    let hash = hex(secret.fingerprint().unwrap().as_bytes());
+    drop(source);
+    // Without the event, its erasure does not find the key.
+    let db = database(&folders.at("data"));
+    let events = db.cf_handle("events").unwrap();
+    let mode = rocksdb::IteratorMode::From(&[5], rocksdb::Direction::Forward);
+    let (key, _) = db.iterator_cf(events, mode).next().unwrap().unwrap();
+    assert_eq!(key[0], 5);
+    db.delete_cf(events, key).unwrap();
+    drop(db);
+    let source = open(&folders.at("data"));
+    erase(&source, &caller, &[event_id]);
+    purge(&source);
+    folders.export(&source);
+    let keys = fs::read_to_string(folders.at("export/event_keys.jsonl")).unwrap();
+    assert!(keys.contains(&event_id.to_string()) && !keys.contains(&hash), "{keys}");
+    folders.import("new").unwrap();
+}
+
+#[test]
+fn v12a_07_two_exports_to_one_folder_do_not_remove_each_other() {
+    let (folders, source, _) = exported();
+    for round in 0..20 {
+        let to = folders.at(&format!("both{round}"));
+        let done = std::thread::scope(|scope| {
+            let both = [(); 2].map(|()| scope.spawn(|| export(&source, None, &to, NOW)));
+            both.map(|one| one.join().unwrap())
+        });
+        assert_eq!(done.iter().filter(|done| done.is_ok()).count(), 1, "{done:?}");
+        assert_eq!(records(&to), records(&folders.at("export")));
+        Manifest::read(&to).unwrap();
+    }
 }
