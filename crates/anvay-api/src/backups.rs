@@ -194,7 +194,7 @@ async fn make_checkpoints(
 async fn make_next(
     ledger: &mut Ledger, places: &Places, interval: Duration, keep: usize, made: &Made,
 ) -> Result<Kept, BackupError> {
-    let newest = newest_made_at(places, ledger.store.store_id()).await?;
+    let newest = newest_made_at(&ledger.store, places).await?;
     // Also if there is none any more, or its age would be told although it is gone.
     made.set(newest);
     if let Some(newest) = newest {

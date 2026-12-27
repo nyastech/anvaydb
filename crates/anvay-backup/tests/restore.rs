@@ -397,10 +397,9 @@ async fn v10b_13_a_backup_that_fails_leaves_no_copy_and_nobody_else_can_read_one
     // One that cannot be read does not keep others from being made.
     let manifest = before.iter().find(|file| file.ends_with("manifest.json")).unwrap();
     fs::write(manifest, "{}").unwrap();
-    let store_id = shop.store.store_id();
-    assert_eq!(anvay_backup::newest_made_at(&shop.places, store_id).await.unwrap(), None);
+    assert_eq!(anvay_backup::newest_made_at(&shop.store, &shop.places).await.unwrap(), None);
     shop.back_up(7).await.unwrap();
-    assert_eq!(anvay_backup::newest_made_at(&shop.places, store_id).await.unwrap(), Some(NOW));
+    assert_eq!(anvay_backup::newest_made_at(&shop.store, &shop.places).await.unwrap(), Some(NOW));
 }
 
 #[tokio::test(flavor = "multi_thread")]

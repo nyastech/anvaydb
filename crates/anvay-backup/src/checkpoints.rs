@@ -144,9 +144,9 @@ impl There {
     /// The manifest, if the checkpoint can be restored as far as that can be told without
     /// reading all of its files.
     async fn usable(
-        &self, places: &Places, store_id: Uuid, id: Uuid,
+        &self, store: &Arc<Store>, places: &Places, id: Uuid,
     ) -> Result<Option<Manifest>, BackupError> {
-        let manifest = match Manifest::read(places, store_id, id).await {
+        let manifest = match Manifest::read(places, store.store_id(), id).await {
             Ok(manifest) => manifest,
             Err(error @ BackupError::Unexpected { .. }) => {
                 tracing::error!(%error, %id, "a checkpoint cannot be used");
@@ -154,11 +154,18 @@ impl There {
             }
             Err(error) => return Err(error),
         };
-        if self.has(&manifest) {
-            return Ok(Some(manifest));
+        if !self.has(&manifest) {
+            tracing::error!(%id, "a checkpoint cannot be used: a file is missing or cut short");
+            return Ok(None);
         }
-        tracing::error!(%id, "a checkpoint cannot be used: a file is missing or cut short");
-        Ok(None)
+        // If the marks were set back, there can be some of another copy of the store, which its
+        // ledger does not fit.
+        let (own, number) = (Arc::clone(store), manifest.head.sequence);
+        if blocking(move || own.control_head_at(number)).await? != Some(manifest.head) {
+            tracing::error!(%id, "a checkpoint cannot be used: it is of another copy of the store");
+            return Ok(None);
+        }
+        Ok(Some(manifest))
     }
 }
 
@@ -174,12 +181,12 @@ pub async fn all(place: &Place) -> Result<BTreeSet<(Uuid, Uuid)>, BackupError> {
 /// # Errors
 /// Fails if the place cannot be used.
 pub async fn newest_made_at(
-    places: &Places, store_id: Uuid,
+    store: &Arc<Store>, places: &Places,
 ) -> Result<Option<Timestamp>, BackupError> {
-    let there = There::list(backup(places)?, store_id).await?;
+    let there = There::list(backup(places)?, store.store_id()).await?;
     for id in there.complete().into_iter().rev() {
         // One that cannot be used must not keep others from being made.
-        if let Some(manifest) = there.usable(places, store_id, id).await? {
+        if let Some(manifest) = there.usable(store, places, id).await? {
             return Ok(Some(manifest.made_at));
         }
     }
@@ -348,9 +355,7 @@ async fn prune(
     let complete = there.complete();
     let mut kept = BTreeSet::new();
     for id in complete.iter().rev() {
-        if let Some(manifest) = there.usable(places, store_id, *id).await?
-            && is_of(store, manifest.head).await?
-        {
+        if there.usable(store, places, *id).await?.is_some() {
             kept.insert(*id);
         }
         if kept.len() == keep.max(1) {
@@ -378,17 +383,6 @@ async fn prune(
         }
     }
     done
-}
-
-/// Whether the ledger of this store leads on from there. If the marks were set back, there can
-/// be checkpoints of another copy of it, which this ledger does not fit.
-async fn is_of(store: &Arc<Store>, head: ControlHead) -> Result<bool, BackupError> {
-    let own = Arc::clone(store);
-    let own = blocking(move || own.control_head_at(head.sequence)).await?;
-    if own != Some(head) {
-        tracing::warn!(number = head.sequence, "a checkpoint is of another copy of this store");
-    }
-    Ok(own == Some(head))
 }
 
 async fn delete(place: &Place, store_id: Uuid, id: Uuid) -> Result<(), BackupError> {

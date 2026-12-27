@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anvay_backup::{BackupError, Cover, Wanted, back_up, restore};
+use anvay_backup::{BackupError, Cover, Wanted, back_up, newest_made_at, restore};
 use anvay_core::Action;
 use store::NOW;
 use support::bucket::{Bucket, places};
@@ -258,8 +258,14 @@ async fn v10b_18_a_checkpoint_of_another_copy_pushes_out_no_other() {
     fs::remove_file(disks.marks().into_iter().max().unwrap()).unwrap();
     let mut clone = Shop::reopen(&disks.at("clone"), disks.places());
     clone.put(Action::Operate, false);
-    let newest = clone.back_up(2).await.unwrap().id;
     let folder = disks.at("checkpoints").join(clone.store.store_id().to_string());
+    // Nor does it count as the newest, or the next one would come late.
+    let newest_of_clone = async || newest_made_at(&clone.store, &clone.places).await.unwrap();
+    assert_eq!(newest_of_clone().await, Some(NOW));
+    fs::rename(folder.join(good.to_string()), disks.at("good")).unwrap();
+    assert_eq!(newest_of_clone().await, None);
+    fs::rename(disks.at("good"), folder.join(good.to_string())).unwrap();
+    let newest = clone.back_up(2).await.unwrap().id;
     let there = |id: uuid::Uuid| folder.join(id.to_string()).exists();
     assert!(there(good) && there(other) && there(newest));
     // One that can be restored replaces both.
