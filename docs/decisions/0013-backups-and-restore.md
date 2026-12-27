@@ -112,7 +112,8 @@ restored store serves nothing until it has all of them.
 A ledger can be ahead of its mark, if the server was lost between the two. Its hashes are
 right then, but nothing outside the ledger confirms the last entries, and who can write there
 could have added a grant. So the store stays isolated, and the message says how many changes
-this is about. `--accept-unmarked` applies them and makes the mark. Entries that do not follow the mark
+this is about. The message has a code for exactly what it names. `--accept-unmarked` with
+that code applies them and makes the mark. If the ledger has changed since, the code does not fit any more. Entries that do not follow the mark
 are left out then, and named before: a server on a copy of the same disk can have left them. If the ledger goes on in
 two ways, neither is taken. Changes from a server that no mark knows count here too: then the mark is
 older than the ledger, as if its place was itself restored from a backup. The log names each part that is left out.
@@ -129,7 +130,7 @@ same disk, each later restore stops at the same part, until it is moved away fro
 The message names what is missing or damaged. The way out is to put that object, or the right marks,
 back from a copy. If there is none, and what is missing comes after the mark, move all parts from there on
 away from the ledger, and withdraw and erase again what they had. If changes after the mark are
-left before the damaged part, the restore also needs `--accept-unmarked`. If it comes before the mark, that does not
+left before the damaged part, the restore also needs `--accept-unmarked` with the code that it then names. If it comes before the mark, that does not
 help: only a checkpoint that already has those changes can be restored. Nothing does that by itself, since it gives up changes for good.
 
 Running it again continues where it stopped. Nothing of the ledger is applied before all is known that

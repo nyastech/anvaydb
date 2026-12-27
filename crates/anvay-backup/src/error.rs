@@ -1,6 +1,8 @@
 use anvay_storage::StoreError;
 use thiserror::Error;
 
+use crate::code::Code;
+
 /// Why a change, a checkpoint or a restore did not go through.
 #[derive(Debug, Error)]
 pub enum BackupError {
@@ -14,6 +16,11 @@ pub enum BackupError {
     Replaced,
     #[error("the store stays isolated: {0}")]
     Isolated(String),
+    /// All else fits, so this can be accepted.
+    #[error(
+        "the store stays isolated: {why}; to accept exactly this, use --accept-unmarked {code}"
+    )]
+    Unmarked { why: String, code: Code },
     #[error("{0}")]
     NoCheckpoint(String),
     #[error(transparent)]

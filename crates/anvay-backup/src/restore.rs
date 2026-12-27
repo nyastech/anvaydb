@@ -10,6 +10,7 @@ use futures_util::{StreamExt, TryStreamExt, stream};
 use uuid::Uuid;
 
 use crate::checkpoints::{Manifest, all, backup, folder};
+use crate::code::Code;
 use crate::ledger::{Mark, Part};
 use crate::place::Place;
 use crate::way::{Step, marked};
@@ -24,10 +25,10 @@ pub struct Wanted {
     pub checkpoint: Option<Uuid>,
     /// Needed only if the place has checkpoints of several stores.
     pub store_id: Option<Uuid>,
-    /// Also applies changes at the end of the ledger that have no mark. Whoever can write to
-    /// the ledger could have added them. And leaves out those that the error names as others,
-    /// which are lost then.
-    pub accept_unmarked: bool,
+    /// The code of [`BackupError::Unmarked`]. Accepts exactly what that named: applies the changes
+    /// at the end of the ledger that have no mark, which whoever can write to the ledger could
+    /// have added. And leaves out those that it named as others, which are lost then.
+    pub accept_unmarked: Option<Code>,
 }
 
 /// What was restored.
@@ -150,19 +151,20 @@ struct Plan {
 /// Applies the ledger, and makes the next mark. Nothing is written before all is known that
 /// has to be accepted. So other marks can still be put back then, and this can be run again.
 async fn apply(
-    places: &Places, store: &Arc<Store>, checkpoint: ControlHead, accept_unmarked: bool,
+    places: &Places, store: &Arc<Store>, checkpoint: ControlHead, accepted: Option<Code>,
 ) -> Result<(), BackupError> {
     let store_id = store.store_id();
     let mark = Mark::newest(&places.mark, store_id).await?;
     let mark = mark.ok_or_else(|| isolated("there is no mark for this store"))?;
     let Plan { way, unmarked, end, ahead, beside } = plan(places, store, checkpoint, &mark).await?;
-    if !accept_unmarked && (ahead > 0 || !beside.is_empty()) {
+    let code = Code::new(&mark, end, &beside);
+    if accepted != Some(code) && (ahead > 0 || !beside.is_empty()) {
         // Both at once, since this is what somebody goes by who then accepts it.
         let after =
             format!("the ledger has {ahead} changes after its mark, which nothing confirms");
         let after = (ahead > 0).then_some(after);
         let why: Vec<_> = after.into_iter().chain(beside).collect();
-        return Err(isolated(why.join("; ")));
+        return Err(BackupError::Unmarked { why: why.join("; "), code });
     }
     for part in beside {
         tracing::warn!("left out: {part}");

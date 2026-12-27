@@ -5,6 +5,8 @@
 // `support::BUCKETS` goes by this name. With another, all would run on folders again.
 const _: () = assert!(matches!(env!("CARGO_CRATE_NAME").as_bytes(), b"buckets"));
 
+#[path = "accept.rs"]
+mod accept;
 #[path = "forks.rs"]
 mod forks;
 #[path = "histories.rs"]
