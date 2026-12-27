@@ -113,7 +113,8 @@ another history.
 
 If the marks were set back and an older server then went on, the mark confirms its way, and the changes
 of the newer one lie beside it. A restore stays isolated then too, until it is told to accept that.
-What it names is lost then, so read it first: each line of a part is one change.
+What it names is lost then, so read it first: each line of a part is one change. Each later restore
+stops at the same part, until it is moved away from the ledger.
 
 The message names what is missing or damaged. The way out is to put that object, or the right marks,
 back from a copy. If there is none, move all parts from there on away from the ledger, and withdraw and

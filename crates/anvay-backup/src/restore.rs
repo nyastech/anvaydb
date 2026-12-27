@@ -172,7 +172,7 @@ async fn apply(
     if blocking(move || reader.control_head()).await? != end {
         return Err(isolated("the ledger does not lead to the mark"));
     }
-    expect_known(places, store, &mark, &parts, checkpoint, accept_unmarked).await?;
+    expect_known(places, store, &mark, &parts, accept_unmarked).await?;
     take_over(places, store, &mark, end).await
 }
 
@@ -226,12 +226,11 @@ async fn without_mark(
 /// It can have been the right one: the marks were set back, and then the server from before
 /// it went on. What it withdrew or erased would be back without a word.
 async fn expect_known(
-    places: &Places, store: &Arc<Store>, mark: &Mark, parts: &[Part], checkpoint: ControlHead,
-    accept_unmarked: bool,
+    places: &Places, store: &Arc<Store>, mark: &Mark, parts: &[Part], accept_unmarked: bool,
 ) -> Result<(), BackupError> {
-    let up_to_mark = checkpoint.sequence + 1..=mark.head.sequence;
-    let mut others: Vec<_> =
-        parts.iter().filter(|part| up_to_mark.contains(&part.last)).cloned().collect();
+    // Also those from before the checkpoint, which can itself be of the server that went on.
+    let up_to_mark = |part: &&Part| part.last <= mark.head.sequence;
+    let mut others: Vec<_> = parts.iter().filter(up_to_mark).cloned().collect();
     let store = Arc::clone(store);
     let others = blocking(move || {
         let mut at = BTreeMap::new();

@@ -73,6 +73,19 @@ async fn drain(
     }
 }
 
+/// Tells everything to stop once `stop` ends, or when the sender is used.
+fn stop_with(
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> (watch::Sender<bool>, watch::Receiver<bool>) {
+    let (stopping, stopped) = watch::channel(false);
+    let stop_all = stopping.clone();
+    tokio::spawn(async move {
+        stop.await;
+        let _ = stopping.send(true);
+    });
+    (stop_all, stopped)
+}
+
 async fn until_stopped(
     listener: TcpListener, app: Router, stopped: watch::Receiver<bool>,
 ) -> std::io::Result<()> {
@@ -93,16 +106,12 @@ pub async fn serve<P: Processor>(
     let indexer = Indexer::start(Arc::clone(&index)).map_err(ServeError::Network)?;
     let purger =
         Purger::start(Arc::clone(&store), Arc::clone(&index)).map_err(ServeError::Network)?;
-    let (stopping, stopped) = watch::channel(false);
+    let (stop_all, stopped) = stop_with(stop);
     let metrics_server = metrics_listener.map(|listener| {
         let (store, index) = (Arc::clone(&store), Arc::clone(&index));
         let made = config.backups.as_ref().map(Backups::made);
         let app = metrics::router(store, index, config.models.clone(), worker.counters(), made);
         tokio::spawn(until_stopped(listener, app, stopped.clone()))
-    });
-    tokio::spawn(async move {
-        stop.await;
-        let _ = stopping.send(true);
     });
     let embeddings = config.models.embeddings.clone();
     let embedding =
@@ -122,10 +131,12 @@ pub async fn serve<P: Processor>(
     };
     // Both stop together, so jobs do not wait for slow clients. A broken
     // listener ends the server at once; its jobs' leases then expire.
-    tokio::try_join!(requests, outside, async {
+    let ended = tokio::try_join!(requests, outside, async {
         jobs.await;
         Ok(())
-    })?;
+    });
+    // Also after an error, or open connections would go on, and with a replaced server too.
+    let _ = stop_all.send(true);
     metrics_server.iter().for_each(JoinHandle::abort);
-    Ok(())
+    ended.map(|_| ())
 }

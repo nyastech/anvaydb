@@ -228,12 +228,17 @@ async fn v10b_06_marks_that_were_set_back_hide_no_newer_server() {
     copy_folder(&disks.at("older-marks"), &disks.at("mark"));
     shop.put(Action::Operate, false);
     shop.publisher.publish().await.unwrap();
-    drop(shop);
     let to = disks.at("third");
     for _ in 0..2 {
         let restored = restore_newest(&disks.places(), &to).await;
         assert_isolated(&restored, &to, "of a server that no mark knows");
     }
+    // Nor if there is a checkpoint after all of that.
+    shop.back_up(7).await.unwrap();
+    drop(shop);
+    let after = disks.at("fourth");
+    let restored = restore_newest(&disks.places(), &after).await;
+    assert_isolated(&restored, &after, "of a server that no mark knows");
     let accepted = Wanted { accept_unmarked: true, ..Wanted::default() };
     assert_eq!(restore(&disks.places(), &to, accepted).await.unwrap().changes, 1);
 }

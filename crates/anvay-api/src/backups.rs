@@ -239,9 +239,14 @@ impl Cover for Ledger {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use anvay_backup::{Keys, Urls, Wanted, restore};
+    use anvay_index::TextIndex;
     use anvay_storage::Options;
+    use anvay_worker::Fingerprinter;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
 
     use super::*;
+    use crate::{Config, Limits, Models, serve};
 
     #[tokio::test(flavor = "multi_thread")]
     async fn v10b_11_a_server_also_stops_if_a_checkpoint_finds_it_was_replaced() {
@@ -259,9 +264,33 @@ mod tests {
         back_up(&store, &places, 7, now(), &mut publisher).await.unwrap();
         restore(&places, &at("new"), Wanted::default()).await.unwrap();
         let backups = Backups::new(publisher, places, Duration::ZERO, 7);
-        let (_stop, stopped) = watch::channel(false);
+        let index = Arc::new(TextIndex::open(Arc::clone(&store), &at("data")));
+        let config = Config {
+            processor: Fingerprinter,
+            jobs: anvay_worker::Options::default(),
+            limits: Limits::default(),
+            models: Models::default(),
+            backups: Some(backups),
+        };
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let metrics = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let metrics_at = metrics.local_addr().unwrap();
+        // A client that keeps its connection open. It is in the queue before the server starts.
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+        client.write_all(b"GET /v1/admin/ready HTTP/1.1\r\nHost: x\r\n\r\n").await.unwrap();
+        let never = std::future::pending();
+        let served = serve(store, index, config, listener, Some(metrics), never);
         // Before it looks for this alone.
-        let ended = timeout(CHECK / 2, run(store, Some(backups), stopped)).await.unwrap();
+        let ended = timeout(CHECK / 2, served).await.unwrap();
         assert!(matches!(ended, Err(ServeError::Replaced)));
+        // Nothing goes on after that, although this runtime does.
+        let mut said = Vec::new();
+        let closed = timeout(Duration::from_secs(5), client.read_to_end(&mut said)).await;
+        assert!(closed.is_ok(), "{}", String::from_utf8_lossy(&said));
+        let end = Instant::now() + Duration::from_secs(5);
+        while TcpStream::connect(metrics_at).await.is_ok() {
+            assert!(Instant::now() < end);
+            sleep(Duration::from_millis(20)).await;
+        }
     }
 }
