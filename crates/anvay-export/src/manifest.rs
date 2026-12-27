@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use crate::ExportError;
 use crate::error::{damaged, refused};
-use crate::files::{Entry, create, open, path_of, to_hex};
+use crate::files::{Entry, Target, open, path_of, to_hex};
 
 /// Rises with every change of the files that an earlier build would misread.
 pub const VERSION: u32 = 1;
@@ -80,14 +80,14 @@ impl Manifest {
         }
     }
 
-    pub(crate) fn write(&self, folder: &Path) -> Result<(), ExportError> {
+    pub(crate) fn write(&self, target: &mut Target<'_>) -> Result<(), ExportError> {
         let mut bytes = serde_json::to_vec_pretty(self).map_err(std::io::Error::from)?;
         bytes.push(b'\n');
         if bytes.len() as u64 > MOST_BYTES {
             return Err(refused("the store has too many identities for a manifest"));
         }
         for (name, bytes) in [(SUM, sum_of(&bytes).as_bytes()), (NAME, &bytes)] {
-            let mut file = create(&folder.join(name))?;
+            let mut file = target.create(name)?;
             file.write_all(bytes)?;
             file.sync_all()?;
         }

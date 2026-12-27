@@ -38,9 +38,37 @@ pub fn to_hex(hash: &[u8]) -> String {
     })
 }
 
-/// Creates a file that only this user can read. One that is there already stays as it is.
-pub fn create(path: &Path) -> io::Result<File> {
-    OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+/// The folder that an export is written to, and what it has made there.
+pub struct Target<'a> {
+    pub path: &'a Path,
+    pub is_new: bool,
+    made: Vec<PathBuf>,
+}
+
+impl<'a> Target<'a> {
+    pub const fn new(path: &'a Path, is_new: bool) -> Self {
+        Self { path, is_new, made: Vec::new() }
+    }
+
+    /// Creates a file that only this user can read. One that is there already stays as it is.
+    pub fn create(&mut self, name: &str) -> io::Result<File> {
+        let path = self.path.join(name);
+        let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
+        self.made.push(path);
+        Ok(file)
+    }
+
+    /// Removes what was made, the last first, and nothing that somebody else has put there. If
+    /// that fails, there is still no manifest, or a torn one, so that nothing imports it.
+    pub fn clear(self) {
+        for path in self.made.iter().rev() {
+            let _ = std::fs::remove_file(path);
+        }
+        if self.is_new {
+            // Only if nothing is in it.
+            let _ = std::fs::remove_dir(self.path);
+        }
+    }
 }
 
 /// Opens a file of an export. A pipe or a device could keep an import waiting, and a link could
@@ -78,9 +106,9 @@ pub struct Lines {
 }
 
 impl Lines {
-    pub fn create(folder: &Path, section: Section) -> io::Result<Self> {
+    pub fn create(target: &mut Target<'_>, section: Section) -> io::Result<Self> {
         let path = path_of(section);
-        let file = BufWriter::new(create(&folder.join(&path))?);
+        let file = BufWriter::new(target.create(&path)?);
         let entry = Entry { path, records: 0, bytes: 0, sha256: String::new() };
         Ok(Self { file, hash: Sha256::new(), entry })
     }

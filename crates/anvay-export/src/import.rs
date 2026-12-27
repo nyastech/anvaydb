@@ -60,6 +60,10 @@ pub fn import(
     if is_within(data_dir, from)? {
         return Err(refused("the new store would be in the folder of the export"));
     }
+    // What an earlier import has left is removed, and the export would go with it.
+    if data_dir.try_exists()? && is_within(from, data_dir)? {
+        return Err(refused("the export is in the folder of the new store"));
+    }
     identities.check(&manifest.identities)?;
     for entry in &manifest.files {
         files::read(from, entry, |_, _| Ok(()))?;

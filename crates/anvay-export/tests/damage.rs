@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{fs, io};
 
 use anvay_core::CaptureRequest;
-use anvay_export::{ExportError, Manifest, Wanted, export};
+use anvay_export::{ExportError, Manifest, Wanted, export, import};
 use anvay_storage::{FaultPoint, Importer, Options, Store, StoreError};
 use serde_json::{Value, json};
 use store::erasures::{erase, purge};
@@ -377,6 +377,35 @@ fn v12a_11_records_in_a_wrong_place_are_not_exported() {
     });
     assert!(said.contains("a source is missing"), "{said}");
     export(&open(&folders.at("data")), None, &folders.at("good"), NOW).unwrap();
+}
+
+#[test]
+fn v12a_07_a_failed_export_removes_only_its_own_files() {
+    let (folders, source, _) = exported();
+    let to = folders.at("shared");
+    let done = std::thread::scope(|scope| {
+        let export = scope.spawn(|| export(&source, None, &to, NOW));
+        while !to.join("grants.jsonl").exists() {
+            assert!(!export.is_finished());
+        }
+        fs::write(to.join("manifest.json"), "mine").unwrap();
+        export.join().unwrap()
+    });
+    assert!(matches!(done, Err(ExportError::Io(_))), "{done:?}");
+    assert_eq!(contents(&to), [("manifest.json".to_owned(), b"mine".to_vec())].into());
+}
+
+#[test]
+fn v12a_04_an_export_in_an_unfinished_store_is_not_removed() {
+    let (folders, _, _) = exported();
+    let (_, options) = failing_at(4, FaultPoint::AfterCommit);
+    folders.import_as("new", Wanted { options, ..Wanted::default() }).unwrap_err();
+    let inside = folders.at("new/db/export");
+    fs::rename(folders.at("export"), &inside).unwrap();
+    let before = contents(&inside);
+    let done = import(&inside, &folders.at("new"), Wanted::default(), NOW);
+    assert!(matches!(done, Err(ExportError::Refused(_))));
+    assert_eq!(contents(&inside), before);
 }
 
 #[test]
