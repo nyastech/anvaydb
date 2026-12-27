@@ -21,8 +21,11 @@ pub struct Step {
 
 /// The parts by where they lead to.
 struct Ends<'a> {
+    /// By their first entries.
     parts: &'a [Part],
-    ends: BTreeMap<(u64, &'a str), Vec<&'a Part>>,
+    /// For each part, how far it or any before it goes.
+    farthest: Vec<u64>,
+    by_end: BTreeMap<(u64, &'a str), Vec<&'a Part>>,
 }
 
 /// A part to try, which may have the entry that this is the head of.
@@ -35,17 +38,21 @@ impl<'a> Ends<'a> {
         for part in parts.iter().rev() {
             ends.entry(part.end()).or_default().push(part);
         }
-        Self { parts, ends }
+        let farthest = parts.iter().scan(0, |most, part| {
+            *most = part.last.max(*most);
+            Some(*most)
+        });
+        Self { parts, farthest: farthest.collect(), by_end: ends }
     }
 
     fn ending(&self, at: ControlHead) -> Vec<Try<'a>> {
         let hash = at.hash.to_string();
-        let found = self.ends.get(&(at.sequence, hash.as_str())).into_iter().flatten();
+        let found = self.by_end.get(&(at.sequence, hash.as_str())).into_iter().flatten();
         found.map(|part| (*part, at)).collect()
     }
 
-    /// Those that have one of these places, but go on after it. This looks at all parts, so it is
-    /// only for when none that ends at one of them leads on.
+    /// Those that have one of these places, but go on after it. This looks at more parts, so
+    /// it is only for when none that ends at one of them leads on.
     ///
     /// All places are on one way, so a part that has the lowest in it as it should be has the
     /// others too, or is of another history after it. So only that one is tried.
@@ -54,7 +61,18 @@ impl<'a> Ends<'a> {
             let (_, at) = reached.range(part.first..part.last).next()?;
             Some((part, *at))
         };
-        self.parts.iter().rev().filter_map(has).collect()
+        let (Some((lowest, _)), Some((highest, _))) =
+            (reached.first_key_value(), reached.last_key_value())
+        else {
+            return Vec::new();
+        };
+        // The others begin after all places, or end before them. Without this, a long chain of
+        // parts that overlap would take a look at the whole ledger for each of them.
+        let near = self.parts.partition_point(|part| part.first <= *highest);
+        let near = self.parts.iter().zip(&self.farthest).take(near).rev();
+        near.take_while(|(_, farthest)| *farthest > lowest)
+            .filter_map(|(part, _)| has(part))
+            .collect()
     }
 }
 

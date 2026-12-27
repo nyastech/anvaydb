@@ -156,12 +156,23 @@ impl Watched {
     }
 }
 
-/// Runs a command of the server to its end, and returns how long it took.
+/// Runs a command of the server to its end, and returns how long it took. One that hangs is
+/// stopped, long after what the gate allows.
 fn timed(program: &Path, name: &str, data: &Path, options: &[String]) -> Result<f64> {
     let start = Instant::now();
     let mut command = Command::new(program);
     command.args([name, "--data-dir"]).arg(data).args(options).stdout(std::process::Stdio::null());
-    let ended = command.spawn().and_then(|mut child: Child| child.wait())?;
+    let mut child: Child = command.spawn()?;
+    let ended = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if start.elapsed() > 16 * HANG_TIMEOUT {
+            child.kill()?;
+            break child.wait()?;
+        }
+        sleep(Duration::from_millis(2));
+    };
     if !ended.success() {
         return Err(format!("anvaydb {name} failed").into());
     }

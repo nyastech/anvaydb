@@ -121,11 +121,15 @@ class Lab:
         except urllib.error.HTTPError as error:
             return error.code, json.load(error)
 
-    def clean(self) -> None:
+    def clear(self) -> None:
         for name in self.containers:
             self.run("rm", "-f", name, check=False)
         for name in self.volumes:
             self.run("volume", "rm", "-f", name, check=False)
+        self.containers, self.volumes = [], []
+
+    def clean(self) -> None:
+        self.clear()
         self.run("image", "rm", "-f", self.image, check=False)
 
 
@@ -263,6 +267,9 @@ def main() -> int:
                 failures += 1
                 failure = f"<failure message={quoteattr(traceback.format_exc())}/>"
                 traceback.print_exc()
+            finally:
+                # What is left would slow the next case and the clean starts down.
+                lab.clear()
             seconds = time.monotonic() - began
             cases.append(f'<testcase classname="container" name="{name}" time="{seconds:.3f}">{failure}</testcase>')
         starts = [clean_start(lab) for _ in range(args.starts)]
