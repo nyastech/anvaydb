@@ -118,11 +118,14 @@ impl Outlet<'_> {
         if sequence < changed {
             return Err(StoreError::Inconsistent("an event is older than its last change"));
         }
-        // Which event really is there is checked where that one is read.
-        self.require_change(
-            sequence,
-            &[Change::Insert { event_id }, Change::Replace { event_id }],
-        )?;
+        // Only a replacement gives an event another place. Which event really is there is checked
+        // where that one is read.
+        let replaced = Change::Replace { event_id };
+        if sequence == changed {
+            self.require_change(sequence, &[Change::Insert { event_id }, replaced])?;
+        } else {
+            self.require_change(sequence, &[replaced])?;
+        }
         self.require(EVENTS, &event_key(self.tenant, &scope, sequence), "an event is missing")?;
         Ok(true)
     }
@@ -186,9 +189,14 @@ impl Outlet<'_> {
 
     /// Whether an event is not what its caller sent: it approves a policy, or was replaced.
     fn has_other_request(&self, event: &Event) -> Result<bool, StoreError> {
-        let logged = change_key(self.tenant, event.sequence);
+        Ok(self.is_replaced(event.sequence)? || self.is_approval(event.event_id)?)
+    }
+
+    /// Whether the log has a replacement under this number.
+    pub fn is_replaced(&self, sequence: u64) -> Result<bool, StoreError> {
+        let logged = change_key(self.tenant, sequence);
         let logged: Option<Change> = self.store.get_at(self.view, CHANGES, &logged)?;
-        Ok(matches!(logged, Some(Change::Replace { .. })) || self.is_approval(event.event_id)?)
+        Ok(matches!(logged, Some(Change::Replace { .. })))
     }
 
     fn events(&mut self) -> Result<(), StoreError> {

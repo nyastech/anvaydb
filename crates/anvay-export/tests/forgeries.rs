@@ -8,10 +8,13 @@ mod support;
 use std::fmt::Write;
 use std::fs;
 
+use anvay_core::{Action, CaptureRequest};
 use anvay_export::ExportError;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use store::open;
+use store::facts::scope;
+use store::reviews::POLICIES;
+use store::{NOW, grant, open, request};
 use support::{Folders, assert_isolated, exported, hex};
 
 /// Changes one file, with its checksums made to fit, as only a program would.
@@ -48,7 +51,7 @@ fn seal(folders: &Folders, manifest: &Value) {
 /// A name, a file, and what somebody does to its lines.
 type Forgery = (&'static str, &'static str, fn(&mut Vec<Value>));
 
-const FORGERIES: [Forgery; 33] = [
+const FORGERIES: [Forgery; 34] = [
     ("a replaced event that never was", "changes.jsonl", |lines| {
         lines[0]["change"] = json!({ "replace": lines[0]["change"]["insert"] });
     }),
@@ -67,6 +70,9 @@ const FORGERIES: [Forgery; 33] = [
     ("a key of a fact without its request", "fact_keys.jsonl", |lines| {
         let line = lines.iter_mut().find(|line| !line["request"].is_null()).unwrap();
         line["request"] = Value::Null;
+    }),
+    ("a version from before its fact", "versions.jsonl", |lines| {
+        lines[0]["version"]["recorded"]["from"] = 1.into();
     }),
     ("a second key of an event", "event_keys.jsonl", |lines| {
         let mut more = lines.iter().find(|line| !line["request"].is_null()).unwrap().clone();
@@ -149,4 +155,48 @@ fn v12a_04_records_that_do_not_fit_are_refused() {
         folders.export(&open(&folders.at("data")));
         folders.import("new").unwrap();
     }
+}
+
+/// What an import says of a forged export.
+fn refusal(folders: &Folders) -> String {
+    let error = folders.import("new").unwrap_err();
+    assert_isolated(folders);
+    error.to_string()
+}
+
+#[test]
+fn v12a_04_the_log_has_each_event_once() {
+    let (folders, _, _) = exported();
+    let mut last = 0;
+    // The second event is stored again instead of the first, so that the numbers add up.
+    forge(&folders, "changes.jsonl", |lines| {
+        last = lines.len() + 1;
+        let mut again = lines[1].clone();
+        again["sequence"] = last.into();
+        lines.push(again);
+        lines[0]["change"] = json!({ "replace": lines[0]["change"]["insert"] });
+    });
+    forge(&folders, "events.jsonl", |lines| {
+        let second = lines.iter_mut().find(|line| line["sequence"] == 2).unwrap();
+        second["sequence"] = last.into();
+    });
+    let said = refusal(&folders);
+    assert!(said.contains("the log has another change there"), "{said}");
+}
+
+#[test]
+fn v12a_04_a_policy_needs_its_own_approval() {
+    let (folders, store, filled) = exported();
+    let access = grant("user:lena", POLICIES, Action::Capture);
+    store.put_grant(filled.person.tenant(), &access).unwrap();
+    let request = CaptureRequest { scope: scope(POLICIES), ..request("something else") };
+    let other = store.capture(&filled.person, &request, || NOW).unwrap().event_id;
+    fs::remove_dir_all(folders.at("export")).unwrap();
+    folders.export(&store);
+    forge(&folders, "policies.jsonl", |lines| {
+        lines[0]["promoted"]["event_id"] = json!(other);
+        lines[0]["event_id"] = json!(other);
+    });
+    let said = refusal(&folders);
+    assert!(said.contains("the log has another change there"), "{said}");
 }

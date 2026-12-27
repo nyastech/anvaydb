@@ -1,6 +1,6 @@
 //! Facts in an export, with every version that was ever known.
 
-use anvay_core::{Claim, ScopePath, Version, check_value};
+use anvay_core::{Claim, ScopePath, Span, Version, check_value};
 use rocksdb::WriteBatch;
 use uuid::Uuid;
 
@@ -188,8 +188,17 @@ impl Outlet<'_> {
         check_version(place, &version)?;
         let of = place_key(self.tenant, claim_id);
         let of: Option<Place> = self.store.get_at(self.view, KNOWLEDGE, &of)?;
-        if of.is_none_or(|of| of.scope != *scope) {
-            return Err(StoreError::Inconsistent("a version names no claim"));
+        let of = of.filter(|of| of.scope == *scope);
+        let of = of.ok_or(StoreError::Inconsistent("a version names no claim"))?;
+        let head = Space { tenant: self.tenant, scope }.head(&of.subject, &of.predicate, claim_id);
+        let head: Option<Head> = self.store.get_at(self.view, KNOWLEDGE, &head)?;
+        let head = head.ok_or(StoreError::Inconsistent("a claim is missing"))?;
+        // No question about the past looks outside of these.
+        let Span { from, to } = version.recorded;
+        if from < head.created_at || to.unwrap_or(from) > head.recorded_at {
+            return Err(StoreError::Inconsistent(
+                "a version is from outside the time of its claim",
+            ));
         }
         for basis in std::iter::once(&version.basis).chain(&version.closed_by) {
             for source in &basis.sources {

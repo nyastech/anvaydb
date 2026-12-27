@@ -99,6 +99,11 @@ impl Outlet<'_> {
             let at = out.location(event_id)?;
             let at = at.ok_or(StoreError::Inconsistent("the approval of a policy is missing"))?;
             out.require_revision(promoted.claim_id, promoted.revision, &at.scope)?;
+            // Both were stored at once. Else an erasure could take another event with a review.
+            if !out.is_replaced(at.sequence)? {
+                let approved = Change::Claim { claim_id: promoted.claim_id };
+                out.require_change(at.sequence.saturating_add(1), &[approved])?;
+            }
             out.put(Record::Policy(PolicyRecord { event_id, belief_id, reviews, promoted }))
         })
     }
