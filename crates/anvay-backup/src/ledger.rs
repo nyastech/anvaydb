@@ -5,8 +5,8 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::BackupError;
 use crate::place::Place;
-use crate::{BackupError, Places};
 
 const VERSION: u32 = 1;
 
@@ -54,6 +54,15 @@ impl Mark {
         match Self::after(place, store_id, known).await? {
             None if known > 0 => Self::read(place, store_id, known).await,
             newest => Ok(newest),
+        }
+    }
+
+    /// Fails if it is not there any more, as when a disk is not mounted now. Another mark
+    /// there would hide that.
+    pub async fn confirm(&self, place: &Place) -> Result<(), BackupError> {
+        match Self::read(place, self.store_id, self.number).await? {
+            Some(there) if there == *self => Ok(()),
+            _ => Err(place.unexpected("the newest mark of this store is missing")),
         }
     }
 
@@ -142,25 +151,6 @@ impl Part {
 
     pub async fn is_in(&self, place: &Place) -> Result<bool, BackupError> {
         place.has(&self.key()).await
-    }
-
-    /// The part that ends where the mark is, if the ledger has it.
-    pub async fn of_mark(places: &Places, mark: &Mark) -> Result<Option<Self>, BackupError> {
-        let Places { ledger, mark: marks, .. } = places;
-        let earlier = match mark.number {
-            0 | 1 => None,
-            number => Mark::read(marks, mark.store_id, number - 1).await?,
-        };
-        // It nearly always begins after the mark before. The whole list can be long.
-        for from in [earlier.map_or(0, |earlier| earlier.head.sequence), 0] {
-            let from = format!("{}/{from:020}", mark.store_id);
-            let keys = ledger.list_after(&mark.store_id.to_string(), &from).await?;
-            let mut parts = keys.iter().filter_map(|key| Self::parse(mark.store_id, key));
-            if let Some(part) = parts.find(|part| part.ends_at(mark.head)) {
-                return Ok(Some(part));
-            }
-        }
-        Ok(None)
     }
 
     /// Stores entries, which must not be empty and follow each other.

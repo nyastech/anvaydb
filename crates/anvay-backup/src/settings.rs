@@ -1,6 +1,6 @@
 //! Where the three places are, and whether they are apart.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
@@ -122,7 +122,16 @@ fn without_links(path: PathBuf) -> PathBuf {
     for (missing, folder) in path.ancestors().enumerate() {
         if let Ok(found) = folder.canonicalize() {
             let parts = path.components().count();
-            return found.join(path.components().skip(parts - missing).collect::<PathBuf>());
+            let rest = path.components().skip(parts - missing);
+            // What does not exist yet cannot be a link either, so `..` just takes it back.
+            return rest.fold(found, |mut path, part| {
+                if part == Component::ParentDir {
+                    path.pop();
+                } else {
+                    path.push(part);
+                }
+                path
+            });
         }
     }
     path

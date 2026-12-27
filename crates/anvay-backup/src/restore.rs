@@ -142,7 +142,7 @@ async fn apply(
     let accepted = own.sequence > mark.head.sequence
         && checkpoint.sequence <= mark.head.sequence
         && store.control_head_at(mark.head.sequence)? == Some(mark.head);
-    let mut way =
+    let way =
         if accepted { Vec::new() } else { marked(&places.ledger, &parts, own, mark.head).await? };
     let after = after_mark(places, &mark, &parts).await?;
     let last = after.iter().map(|part| part.last).chain([own.sequence]).max();
@@ -157,10 +157,12 @@ async fn apply(
     if over > 0 {
         tracing::warn!(parts = over, "left out parts of the ledger that do not follow its mark");
     }
-    way.extend(unmarked);
     for part in way {
-        apply_part(&places.ledger, store, &part).await?;
+        let entries = part.read(&places.ledger).await?;
+        let entries = entries.ok_or_else(|| isolated("the ledger has changed meanwhile"))?;
+        apply_new(store, entries).await?;
     }
+    apply_new(store, unmarked).await?;
     if store.control_head()? != end {
         return Err(isolated("the ledger does not lead to the mark"));
     }
@@ -201,9 +203,7 @@ async fn after_mark<'a>(
 }
 
 /// Applies the entries that the store does not have yet.
-async fn apply_part(ledger: &Place, store: &Arc<Store>, part: &Part) -> Result<(), BackupError> {
-    let entries = part.read(ledger).await?;
-    let mut entries = entries.ok_or_else(|| isolated("the ledger has changed meanwhile"))?;
+async fn apply_new(store: &Arc<Store>, mut entries: Vec<ControlEntry>) -> Result<(), BackupError> {
     let store = Arc::clone(store);
     let applied = blocking(move || {
         let own = store.control_head()?.sequence;
@@ -253,39 +253,30 @@ async fn marked(
     Ok(way)
 }
 
-/// Those of the parts after the mark that follow it. Others can be left from a server that
-/// ran on a copy of the same disk, whose own mark was refused.
+/// The entries after the mark that follow it. Others can be left from a server that ran on
+/// a copy of the same disk, whose own mark was refused. A part can begin before the mark,
+/// if the server that made it did not know of this mark.
 async fn unmarked(
     ledger: &Place, parts: &[&Part], mark: ControlHead,
-) -> Result<(Vec<Part>, ControlHead), BackupError> {
-    let (mut way, mut at) = (Vec::new(), mark);
-    loop {
-        // A server that was stopped between the two may have stored more the next time, and
-        // one that did not know of this mark has begun its part before it.
-        let mut longest: Option<(&Part, Vec<ControlEntry>)> = None;
-        let next = at.sequence + 1;
-        for part in parts.iter().filter(|part| (part.first..=part.last).contains(&next)) {
-            let entries = part.read(ledger).await?;
-            let Some(entries) = entries.and_then(|entries| rest(entries, at)) else { continue };
-            let Some((_, known)) = &longest else {
-                longest = Some((part, entries));
-                continue;
-            };
-            if known.iter().zip(&entries).any(|(one, other)| one != other) {
-                return Err(isolated("the ledger goes on in two ways after its mark"));
-            }
-            if entries.len() > known.len() {
-                longest = Some((part, entries));
+) -> Result<(Vec<ControlEntry>, ControlHead), BackupError> {
+    let mut known: BTreeMap<u64, Vec<ControlEntry>> = BTreeMap::new();
+    for part in parts {
+        for entry in part.read(ledger).await?.into_iter().flatten() {
+            let same = known.entry(entry.sequence).or_default();
+            if entry.sequence > mark.sequence && !same.contains(&entry) {
+                same.push(entry);
             }
         }
-        let Some((part, entries)) = longest else { return Ok((way, at)) };
-        way.push(part.clone());
-        at = entries.last().map_or(at, ControlEntry::head);
     }
-}
-
-/// The entries after this place, if they follow it.
-fn rest(mut entries: Vec<ControlEntry>, at: ControlHead) -> Option<Vec<ControlEntry>> {
-    let next = entries.iter().position(|entry| entry.follows(at))?;
-    Some(entries.split_off(next))
+    let (mut way, mut at) = (Vec::new(), mark);
+    while let Some(next) = known.remove(&(at.sequence + 1)) {
+        let mut next = next.into_iter().filter(|entry| entry.follows(at));
+        let Some(entry) = next.next() else { break };
+        if next.next().is_some() {
+            return Err(isolated("the ledger goes on in two ways after its mark"));
+        }
+        at = entry.head();
+        way.push(entry);
+    }
+    Ok((way, at))
 }

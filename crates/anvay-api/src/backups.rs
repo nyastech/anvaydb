@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use anvay_backup::{
-    BackupError, Cover, Kept, Places, Publisher, back_up, is_current, newest_made_at,
+    BackupError, Cover, Kept, Places, Publisher, Watch, back_up, is_current, newest_made_at,
 };
 use anvay_core::Timestamp;
 use anvay_storage::{Store, StoreError};
@@ -23,9 +23,8 @@ const AFTER_FAILURE: Duration = Duration::from_secs(1);
 const LONGEST: Duration = Duration::from_secs(30);
 /// How often to look whether another copy of the store has taken over.
 const CHECK: Duration = Duration::from_secs(30);
-/// How long that may take, and storing some changes.
+/// How long that may take.
 const ANSWER: Duration = Duration::from_secs(30);
-const PUBLISH: Duration = Duration::from_secs(60);
 /// How long a start waits for the place of the mark.
 const START: Duration = Duration::from_secs(10);
 /// How long a checkpoint waits for the ledger, before it is given up.
@@ -103,6 +102,7 @@ pub async fn run(
     let Some(Backups { publisher, places, interval, keep, made }) = backups else {
         return Ok(());
     };
+    let watched = Watch::new(Arc::clone(&store), Arc::clone(&places));
     let checkpoints = async {
         if places.has_backup() {
             let mut ledger = Ledger { store: Arc::clone(&store), places: Arc::clone(&places) };
@@ -114,33 +114,34 @@ pub async fn run(
         // Both can be cut off at any moment, like by a crash.
         () = signal(stopped) => Ok(()),
         () = publish(publisher) => Err(ServeError::Replaced),
+        () = watch(watched) => Err(ServeError::Replaced),
         () = checkpoints => Ok(()),
     }
 }
 
-fn late() -> BackupError {
-    let why = "it took too long".to_owned();
-    BackupError::Place { place: "place for the ledger or the mark", why }
+/// Ends only once another copy of the store has taken over. Only the mark tells it, so this
+/// goes on while the ledger cannot be reached or takes long.
+async fn watch(mut watch: Watch) {
+    loop {
+        sleep(CHECK).await;
+        let why = "it took too long".to_owned();
+        let late = BackupError::Place { place: "place for the mark", why };
+        match timeout(ANSWER, watch.check()).await.unwrap_or(Err(late)) {
+            Ok(()) => {}
+            Err(BackupError::Replaced) => return,
+            // With nothing to store, nothing else would tell it.
+            Err(error) => tracing::error!(%error, "it is not known if this server is replaced"),
+        }
+    }
 }
 
-/// Ends only once another copy of the store has taken over.
+/// Ends only once another copy of the store has taken over. It may take as long as it needs
+/// to store a whole ledger again. Each step of that has a limit of its own.
 async fn publish(mut publisher: Publisher) {
     let (mut wait, mut after_failure) = (IDLE, AFTER_FAILURE);
-    let mut checked = Instant::now();
     loop {
         sleep(wait).await;
-        // Also while the ledger cannot be reached, since only the mark tells it.
-        if checked.elapsed() >= CHECK {
-            checked = Instant::now();
-            match timeout(ANSWER, publisher.check()).await.unwrap_or_else(|_| Err(late())) {
-                Ok(()) => {}
-                Err(BackupError::Replaced) => return,
-                // With nothing to store, nothing else would tell it.
-                Err(error) => tracing::error!(%error, "it is not known if this server is replaced"),
-            }
-        }
-        // Cutting it off is like a crash, which it can go on from.
-        match timeout(PUBLISH, publisher.publish()).await.unwrap_or_else(|_| Err(late())) {
+        match publisher.publish().await {
             Ok(()) => (wait, after_failure) = (IDLE, AFTER_FAILURE),
             Err(BackupError::Replaced) => return,
             Err(error) => {

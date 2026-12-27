@@ -1,8 +1,10 @@
 //! Stores the ledger outside the store, and then the mark for it.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use anvay_storage::Store;
+use anvay_storage::{Store, StoreError};
 
 use crate::checkpoints::Cover;
 use crate::ledger::{Mark, Part};
@@ -10,6 +12,8 @@ use crate::{BackupError, Places, blocking};
 
 /// Entries for one object, in bytes. One entry can be larger.
 const MOST_BYTES: usize = 1024 * 1024;
+/// How often the whole ledger is compared, by the names of its parts.
+const COMPARE: Duration = Duration::from_hours(24);
 
 /// The one that stores the ledger of a server.
 pub struct Publisher {
@@ -17,15 +21,17 @@ pub struct Publisher {
     places: Arc<Places>,
     /// The newest mark, once it is known to be of this store.
     mark: Option<Mark>,
-    /// What the ledger must have, to be the one that the mark is about.
+    /// The part stored last. If it is gone, the ledger is not the one that it was.
     part: Option<Part>,
+    /// When the ledger was last found to have all up to the mark.
+    compared: Option<Instant>,
 }
 
 impl Publisher {
     #[must_use]
     pub fn new(store: Arc<Store>, places: Arc<Places>) -> Self {
         store.expect_stored();
-        Self { store, places, mark: None, part: None }
+        Self { store, places, mark: None, part: None, compared: None }
     }
 
     /// Checks that no other copy of the store has gone on with the ledger.
@@ -38,19 +44,9 @@ impl Publisher {
             // Not only the next one, which could have been lost.
             Some(mark) => match Mark::after(&self.places.mark, store_id, mark.number).await? {
                 Some(next) => self.adopt(next).await,
-                None => self.confirm(mark).await,
+                None => mark.confirm(&self.places.mark).await,
             },
             None => self.begin().await,
-        }
-    }
-
-    /// Fails if the mark is not there any more, as when a disk is not mounted now. Another
-    /// mark there would hide that.
-    async fn confirm(&self, mark: &Mark) -> Result<(), BackupError> {
-        let place = &self.places.mark;
-        match Mark::read(place, mark.store_id, mark.number).await? {
-            Some(there) if there == *mark => Ok(()),
-            _ => Err(place.unexpected("the newest mark of this store is missing")),
         }
     }
 
@@ -104,8 +100,10 @@ impl Publisher {
         if self.mark.is_none() {
             self.begin().await?;
         }
-        if self.part.is_none() {
-            self.expect_ledger().await?;
+        if let Some(mark) = self.mark.clone()
+            && self.compared.is_none_or(|compared| compared.elapsed() > COMPARE)
+        {
+            self.repair(&mark).await?;
         }
         while let Some(mark) = self.mark.clone() {
             let (store, from) = (Arc::clone(&self.store), mark.head.sequence);
@@ -120,8 +118,8 @@ impl Publisher {
             if entries.is_empty() {
                 return Ok(());
             }
-            self.confirm(&mark).await?;
-            self.expect_ledger().await?;
+            mark.confirm(&self.places.mark).await?;
+            self.expect_part(&mark).await?;
             let ledger = &self.places.ledger;
             let (part, head) = Part::create(ledger, mark.store_id, mark.writer, &entries).await?;
             self.part = Some(part);
@@ -132,37 +130,107 @@ impl Publisher {
         Ok(())
     }
 
-    /// Stores all up to the mark again if the ledger does not have it, as when its disk was
-    /// replaced. What came after it would be worth nothing without that.
-    async fn expect_ledger(&mut self) -> Result<(), BackupError> {
-        let Some(mark) = self.mark.clone() else { return Ok(()) };
-        let (ledger, store) = (&self.places.ledger, Arc::clone(&self.store));
-        let mut from = blocking(move || store.control_base()).await?.sequence;
-        let end = mark.head.sequence;
-        if from >= end {
-            return Ok(());
-        }
+    /// Looks whether the part stored last is still there, and at the whole ledger if not.
+    async fn expect_part(&mut self, mark: &Mark) -> Result<(), BackupError> {
         if let Some(part) = &self.part
-            && part.ends_at(mark.head)
-            && part.is_in(ledger).await?
+            && !part.is_in(&self.places.ledger).await?
         {
-            return Ok(());
+            // First, so that a failure is not taken for a ledger that has all.
+            self.compared = None;
+            self.repair(mark).await?;
         }
-        self.part = Part::of_mark(&self.places, &mark).await?;
-        if self.part.is_some() {
-            return Ok(());
-        }
-        tracing::warn!("the ledger lacks what its mark says, so all of it is stored again");
-        let mut last = None;
-        while from < end {
-            let store = Arc::clone(&self.store);
-            let mut entries = blocking(move || store.control_after(from, MOST_BYTES)).await?;
-            entries.retain(|entry| entry.sequence <= end);
-            let (part, head) = Part::create(ledger, mark.store_id, mark.writer, &entries).await?;
-            // Only the last one tells that all are there. This can be cut off at any of them.
-            (last, from) = (Some(part), head.sequence);
-        }
+        Ok(())
+    }
+
+    /// Compares the ledger with what this store has, up to the mark, and stores again what it
+    /// lacks, as when its disk was replaced. What comes after a gap would be worth nothing.
+    /// After a failure, the next try finds what this one has stored.
+    async fn repair(&mut self, mark: &Mark) -> Result<(), BackupError> {
+        let parts = Part::all(&self.places.ledger, mark.store_id).await?;
+        let (store, head) = (Arc::clone(&self.store), mark.head);
+        let (gaps, last) = blocking(move || {
+            let gaps = gaps(&store, &parts, head.sequence)?;
+            Ok((gaps, parts.into_iter().find(|part| part.ends_at(head))))
+        })
+        .await?;
         self.part = last;
+        for Gap { mut from, to } in gaps {
+            tracing::warn!(from, to, "the ledger lacks changes, which are stored again");
+            while from < to {
+                let store = Arc::clone(&self.store);
+                let mut entries = blocking(move || store.control_after(from, MOST_BYTES)).await?;
+                entries.retain(|entry| entry.sequence <= to);
+                let ledger = &self.places.ledger;
+                let (part, head) =
+                    Part::create(ledger, mark.store_id, mark.writer, &entries).await?;
+                if head == mark.head {
+                    self.part = Some(part);
+                }
+                from = head.sequence;
+            }
+        }
+        self.compared = Some(Instant::now());
+        Ok(())
+    }
+}
+
+/// Changes after one number, up to and with another.
+struct Gap {
+    from: u64,
+    to: u64,
+}
+
+/// What the ledger lacks, on the way that a restore takes: from the end, always to the part that
+/// ends where the last one began. The hash in a name tells whether it is of this ledger.
+fn gaps(store: &Store, parts: &[Part], end: u64) -> Result<Vec<Gap>, StoreError> {
+    let mut begins = BTreeMap::new();
+    for part in parts.iter().filter(|part| part.last <= end) {
+        if store.control_head_at(part.last)?.is_some_and(|head| part.ends_at(head)) {
+            begins.entry(part.last).or_insert(part.first);
+        }
+    }
+    let base = store.control_base()?.sequence;
+    let (mut gaps, mut at) = (Vec::new(), end);
+    while at > base {
+        if let Some(first) = begins.get(&at) {
+            at = first.saturating_sub(1);
+            continue;
+        }
+        let from = begins.range(..at).next_back().map_or(base, |(last, _)| *last).max(base);
+        gaps.push(Gap { from, to: at });
+        at = from;
+    }
+    Ok(gaps)
+}
+
+/// Looks for a copy of the store that has taken over, apart from the publisher, which can be
+/// busy for long.
+pub struct Watch {
+    store: Arc<Store>,
+    places: Arc<Places>,
+    known: Option<Mark>,
+}
+
+impl Watch {
+    #[must_use]
+    pub const fn new(store: Arc<Store>, places: Arc<Places>) -> Self {
+        Self { store, places, known: None }
+    }
+
+    /// # Errors
+    /// Fails with [`BackupError::Replaced`] if there is one, and otherwise if that is not known.
+    pub async fn check(&mut self) -> Result<(), BackupError> {
+        let (marks, store_id) = (&self.places.mark, self.store.store_id());
+        let newest = match &self.known {
+            Some(known) => Mark::after(marks, store_id, known.number).await?,
+            None => Mark::newest(marks, store_id).await?,
+        };
+        if let Some(mark) = newest {
+            expect_own(&self.store, &mark).await?;
+            self.known = Some(mark);
+        } else if let Some(known) = &self.known {
+            known.confirm(marks).await?;
+        }
         Ok(())
     }
 }

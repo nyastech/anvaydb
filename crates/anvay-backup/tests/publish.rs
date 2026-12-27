@@ -240,6 +240,8 @@ fn v10b_17_places_that_are_not_apart_are_refused() {
     for (backup, ledger, mark) in [
         (a, b, b),
         (a, b, "file://ROOT/ledger/mark"),
+        (a, b, "file://ROOT/missing/../ledger"),
+        (a, b, "file://ROOT/missing/deeper/../../data/mark"),
         (a, b, "file://ROOT/link/mark"),
         ("file://ROOT/data/backup", b, c),
         ("file://ROOT", b, c),
@@ -418,4 +420,25 @@ async fn v10b_11_an_old_copy_stops_also_if_the_next_mark_was_lost() {
     new.publisher.publish().await.unwrap();
     fs::remove_file(&disks.marks()[known]).unwrap();
     assert!(matches!(shop.publisher.check().await, Err(BackupError::Replaced)));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn v10b_09_a_part_lost_from_the_middle_is_stored_again() {
+    let disks = Disks::new();
+    let mut shop = Shop::new(&disks.at("data"), disks.places());
+    shop.back_up(7).await.unwrap();
+    let before = files(&disks.at("ledger")).len();
+    for number in 0..5 {
+        shop.put(Action::Promote, number % 2 == 0);
+        shop.publisher.publish().await.unwrap();
+    }
+    drop(shop);
+    let whole = files(&disks.at("ledger"));
+    fs::remove_file(&whole[before + 1]).unwrap();
+    fs::remove_file(&whole[before + 2]).unwrap();
+    let mut shop = Shop::reopen(&disks.at("data"), disks.places());
+    shop.publisher.publish().await.unwrap();
+    drop(shop);
+    let restored = restore_newest(&disks.places(), &disks.at("new")).await.unwrap();
+    assert_eq!(restored.changes, 5);
 }

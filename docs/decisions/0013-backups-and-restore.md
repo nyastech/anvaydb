@@ -47,8 +47,9 @@ restored store serves nothing until it has all of them.
   says the same, and goes on with the mark.
 - If the marks of a store are missing although it has had some, that is a wrong or an empty
   place, not a new one, and nothing is published. To move a place, copy what is in it.
-- If the ledger does not have what its mark says, as after its disk was replaced, the server stores all of it
-  again from its own copy before anything new. It looks for that at a start and before each change.
+- The server compares the ledger with its own copy at a start, each day, and when the part stored last is gone.
+  It stores again what is missing, as after a disk was replaced, before anything new. It goes by
+  the names of the parts, which have their hashes, and does not read all of them.
 - An erasure is reported as complete only when its entry is stored too. Until then its status is
   `recording`. Changes that are not
   yet stored are counted in the metrics, with the age of the oldest.
@@ -107,8 +108,8 @@ Running it again continues where it stopped.
 After a restore, the old server may still run. The mark names its writer. When a server
 finds a mark of another writer, or one that its own ledger does not lead to, it stops. The same
 happens to a server that was started on an old copy of its disk, since the mark is
-ahead of it. A running server looks for this every 30 seconds and with each change, or within about two
-minutes if a place does not answer. While the mark cannot be reached, it cannot know, and logs that. **If the mark cannot be reached at a start, the server starts all the same,** since
+ahead of it. A running server looks for this every 30 seconds and with each change, or within about a
+minute if a place does not answer. This goes on while the ledger is slow or cannot be reached. While the mark cannot be reached, it cannot know, and logs that. **If the mark cannot be reached at a start, the server starts all the same,** since
 otherwise an outage there would stop it. It checks as soon as it can.
 
 ## Limits
