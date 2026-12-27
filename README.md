@@ -7,9 +7,10 @@ the answer changed, in one process with no external database.
 **Status: early development.** Today it stores events durably, suppresses
 duplicate requests, enforces scoped access and processes events in background
 jobs that survive crashes. It finds events by their words and, if you connect an
-embedding provider, by their meaning, in up to seven scopes at once. Corrections,
-deletion and backup are not built yet. The storage format may change without
-migration.
+embedding provider, by their meaning, in up to seven scopes at once. It keeps what
+was known before a correction, learns from structured reviews, erases events with
+what rests on them, and makes backups that do not bring erased events back. Export
+and import are not built yet. The storage format may change without migration.
 
 ## Try it
 

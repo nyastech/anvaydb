@@ -150,6 +150,8 @@ there.
 - If a correction came after the checkpoint and was then erased, the value that it replaced is
   back. The ledger does not know what an erased event was about.
 - The newest checkpoint is the one with the latest time, by the clock of the server.
+- If two places are one folder behind a link, and its disk does not answer during a start, the server
+  starts with them. The next start that gets an answer refuses.
 - Changes made while a server stops may be stored outside only at its next start.
 - After a restore, the status of such an erasure says that it covers 0 events.
 - Two servers from one copy of the disk are told apart only once one of them has a change of access or an

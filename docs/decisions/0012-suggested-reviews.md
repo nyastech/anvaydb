@@ -52,8 +52,8 @@ answer is data that is checked, and nothing in it is carried out.
   returned. Of a very long list, only the first 64 are looked at. The answer says how many were left out in all.
 - A model is not asked who the reviewer is, or when they decided. The person or agent that
   captures the review says so.
-- A model that leaves out the campaign proposes a lesson that holds everywhere. Whether
-  that is meant, only the reader can tell.
+- An empty campaign (`{}`) proposes a lesson that holds everywhere. Whether that is meant,
+  only the reader can tell. A proposal without a campaign is left out.
 
 ## While the model works
 - No lock and no storage call is held. The call has 30 seconds, or up to 50 if the operator
