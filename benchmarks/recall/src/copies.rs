@@ -59,7 +59,7 @@ pub struct Measurement {
     shape: &'static str,
     groups: Vec<Group>,
     copied_bytes: usize,
-    /// Of a server that answers recalls of the largest scope.
+    /// Of a server that has all copies and answers recalls of the largest scope.
     peak_rss_kib: u64,
 }
 
@@ -182,7 +182,9 @@ async fn measure(
     let groups = pairs
         .map(|(workspace, (without, with))| compare(events, workspace, queries, without, with))
         .collect();
-    let peak_rss_kib = peak_memory(args, dir.path(), 0, queries.len()).await?;
+    // Each of these recalls makes the copy of its scope.
+    let all: Vec<_> = (0..size.scopes.len()).collect();
+    let peak_rss_kib = peak_memory(args, dir.path(), &all, queries.len()).await?;
     Ok(Measurement { run: 0, shape, groups, copied_bytes, peak_rss_kib })
 }
 

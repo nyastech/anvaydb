@@ -162,11 +162,17 @@ fn folder_bytes(dir: &Path) -> Result<u64> {
     Ok(total)
 }
 
-/// Recalls of the largest workspace, as fast as a few clients can.
-pub async fn peak_memory(args: &Args, dir: &Path, workspace: usize, count: usize) -> Result<u64> {
+/// Recalls of each of these workspaces, and then of the first, as fast as a few clients can.
+pub async fn peak_memory(
+    args: &Args, dir: &Path, workspaces: &[usize], count: usize,
+) -> Result<u64> {
     let url = provider::start(Duration::ZERO).await?;
     let server = Arc::new(Server::start_with(&args.server, dir, Some(&url))?);
     server.wait_searchable().await?;
+    let workspace = *workspaces.first().ok_or("no workspace")?;
+    for each in workspaces {
+        server.ask(*each, "a").await?.ok_or("a recall failed")?;
+    }
     let shared = Arc::clone(&server);
     paced(count, 1_000, move |index, _| {
         let server = Arc::clone(&shared);
@@ -205,7 +211,7 @@ pub async fn run(args: &Args, results: &mut Vec<Measurement>) -> Result<()> {
         }
         drop(store);
         let bytes = folder_bytes(dir.path())?.saturating_sub(before);
-        let peak_rss_kib = peak_memory(args, dir.path(), groups[0].1, queries).await?;
+        let peak_rss_kib = peak_memory(args, dir.path(), &[groups[0].1], queries).await?;
         results.push(Measurement {
             run,
             events: count,

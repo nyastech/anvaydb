@@ -159,7 +159,7 @@ fn search_with_a_copy_during_a_write(point: FaultPoint) {
         write.join().unwrap().unwrap();
         let is_written = point == FaultPoint::AfterCommit;
         assert_eq!(found, if is_written { after.clone() } else { before });
-        assert!(skipped || !is_written);
+        assert_eq!(skipped, is_written);
     });
     assert_eq!(ask(), (after, true));
     // The copy could tell each time.

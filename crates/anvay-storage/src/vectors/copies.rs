@@ -13,6 +13,8 @@ use super::rounded::{Fit, Rounded};
 
 /// Vectors that are kept together. A change copies them if a search is using them.
 const TOGETHER: usize = 128;
+/// Groups grow by so many vectors. Otherwise they could take twice the memory they need.
+const GROWTH: usize = 16;
 /// What an entry takes beside its numbers: its ID, twice, and what is known about it, with the
 /// free places of a table.
 const BESIDE: usize = 96;
@@ -58,6 +60,11 @@ struct Group {
 
 impl Group {
     fn push(&mut self, event_id: Uuid, sequence: u64, vector: &[f32], center: &[f32]) {
+        if self.numbers.capacity() < self.numbers.len() + vector.len() {
+            let more = GROWTH.min(TOGETHER - self.entries.len());
+            self.entries.reserve_exact(more);
+            self.numbers.reserve_exact(more * vector.len());
+        }
         let fit = Fit::copy(vector, center, &mut self.numbers);
         self.entries.push(Entry { event_id, sequence, fit });
     }
@@ -110,6 +117,9 @@ impl Copy {
         let numbers = last.numbers.split_off(last.entries.len() * self.dimension);
         if last.entries.is_empty() {
             self.groups.pop();
+        } else if last.numbers.capacity() > last.numbers.len() + 2 * GROWTH * self.dimension {
+            last.entries.shrink_to_fit();
+            last.numbers.shrink_to_fit();
         }
         if entry.event_id == event_id {
             return;
@@ -160,6 +170,7 @@ pub struct View {
     dimension: usize,
     pub center: Arc<Vec<f32>>,
     groups: Vec<Arc<Group>>,
+    /// Without those that a write is changing now.
     pub skipped: bool,
     /// Events that a write is changing now. The copy has that already, but the store may not,
     /// so only the store can tell what they are like.
@@ -340,7 +351,8 @@ impl Cache {
         changing.dedup();
         let Slot::Ready(copy, used) = state.slots.get_mut(scope)? else { return None };
         *used = Instant::now();
-        let skipped = !copy.skipped.is_empty();
+        // The store tells about the others.
+        let skipped = copy.skipped.iter().any(|event_id| !changing.contains(event_id));
         let (center, groups) = (Arc::clone(&copy.center), copy.groups.clone());
         let view = View { dimension: copy.dimension, center, groups, skipped, changing };
         drop(state);
@@ -466,23 +478,4 @@ impl Cache {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn v06b_03_a_copy_is_begun_only_if_all_of_it_fits() {
-        let limits = Copies { bytes: size(10, 5, 8), smallest: 10, keep: Duration::ZERO };
-        let cache = Cache::new(Some(limits));
-        for (count, fits) in [([10, 5], true), ([10, 6], false), ([11, 5], false), ([9, 5], false)]
-        {
-            assert_eq!(cache.start(b"scope", count, 8).is_some(), fits, "{count:?}");
-        }
-        let load = cache.start(b"scope", [10, 5], 8);
-        assert_eq!(cache.totals().bytes, limits.bytes);
-        assert!(cache.start(b"other", [10, 0], 8).is_none(), "only one at a time");
-        // One that is given up leaves nothing behind.
-        drop(load);
-        assert_eq!(cache.totals().bytes, 0);
-        assert!(cache.start(b"other", [10, 0], 8).is_some());
-    }
-}
+mod tests;
