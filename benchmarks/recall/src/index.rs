@@ -10,6 +10,7 @@ use anvay_index::{Progress, TextIndex};
 use anvay_storage::{Options, Store};
 use serde::Serialize;
 use serde_json::{Value, json};
+use tempfile::TempDir;
 use tokio::time::Instant;
 
 use crate::data::{self, Random, WORKSPACES};
@@ -108,7 +109,8 @@ fn searches(index: &TextIndex, store: &Store, seed: u64, count: usize) -> Result
     Ok(Times::of(times))
 }
 
-fn folder_bytes(dir: &Path) -> Result<u64> {
+/// All files of a folder and those in it.
+pub fn folder_bytes(dir: &Path) -> Result<u64> {
     let mut total = 0;
     for entry in std::fs::read_dir(dir)? {
         let entry = entry?;
@@ -118,9 +120,10 @@ fn folder_bytes(dir: &Path) -> Result<u64> {
     Ok(total)
 }
 
-fn measure(
+/// Also returns the folder of the store, with the index that followed.
+pub fn measure(
     fill_dir: &Path, work_dir: &Path, run: usize, events: usize, queries: usize,
-) -> Result<Measurement> {
+) -> Result<(Measurement, TempDir)> {
     let seed = SEED + run as u64;
     let filled = tempfile::tempdir_in(fill_dir)?;
     let (store, following, [replaced, removed]) = fill(filled.path(), events, seed)?;
@@ -146,7 +149,7 @@ fn measure(
     let first = searches(&index, &store, seed, queries)?;
     let warm = searches(&index, &store, seed, queries)?;
     let bytes = folder_bytes(&dir.path().join("index"))?;
-    Ok(Measurement {
+    let measured = Measurement {
         run,
         events,
         replaced,
@@ -158,7 +161,9 @@ fn measure(
         queries,
         first,
         warm,
-    })
+    };
+    drop((index, store));
+    Ok((measured, dir))
 }
 
 pub fn run(
@@ -169,7 +174,7 @@ pub fn run(
         for events in PROFILES {
             let (events, queries) =
                 if full { (events, QUERIES) } else { (events / 50, QUERIES / 10) };
-            results.push(measure(fill_dir, work_dir, run, events, queries)?);
+            results.push(measure(fill_dir, work_dir, run, events, queries)?.0);
         }
     }
     Ok(())

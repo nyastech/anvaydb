@@ -159,6 +159,17 @@ impl Server {
         Ok(())
     }
 
+    /// How long the server has used a CPU so far.
+    #[allow(clippy::cast_precision_loss)]
+    pub fn cpu_seconds(&self) -> Result<f64> {
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", self.child.id()))?;
+        // The name before may have spaces. Then the 12th and 13th are for its own code and for
+        // the system, in hundredths of a second.
+        let (_, rest) = stat.rsplit_once(')').ok_or("no process times")?;
+        let used = rest.split_whitespace().skip(11).take(2).map(str::parse::<u64>);
+        Ok(used.sum::<std::result::Result<u64, _>>()? as f64 / 100.0)
+    }
+
     pub fn peak_rss_kib(&self) -> Result<u64> {
         let status = std::fs::read_to_string(format!("/proc/{}/status", self.child.id()))?;
         let line = status.lines().find(|line| line.starts_with("VmHWM:")).ok_or("no VmHWM")?;

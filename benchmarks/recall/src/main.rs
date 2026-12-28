@@ -1,5 +1,5 @@
 //! Measures the text index, how soon events become searchable, and recall under
-//! load. Prints JSON. See `verification/V05a`, `V03b`, `V06a`,
+//! load. Prints JSON. See `verification/V05a`, `V05b`, `V03b`, `V06a`,
 //! `V07`, `V08a`, `V09a`, `V09b`, `V10a` and `V11`.
 
 mod beliefs;
@@ -15,6 +15,7 @@ mod provider;
 mod quality;
 mod recall;
 mod restore;
+mod scale;
 mod server;
 mod split;
 mod transfer;
@@ -32,13 +33,15 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+type Failure = Box<dyn Error + Send + Sync>;
+type Result<T> = std::result::Result<T, Failure>;
 
 const SEED: u64 = 20_261_224;
 
 #[derive(Clone, Copy, ValueEnum)]
 enum Measure {
     Index,
+    Scale,
     Visibility,
     Recall,
     Vectors,
@@ -198,6 +201,20 @@ async fn measure_beliefs(args: &Args) -> Result<()> {
     outcome
 }
 
+fn measure_index(args: &Args) -> Result<()> {
+    let mut runs = Vec::new();
+    let outcome = index::run(&args.fill_dir, &args.work_dir, args.full, &mut runs);
+    report(args, "index", &outcome, &runs, &index::metrics(&runs))?;
+    outcome
+}
+
+async fn measure_scale(args: &Args) -> Result<()> {
+    let mut found = scale::Report::default();
+    let outcome = scale::run(args, &mut found).await;
+    print(args, &outcome, &scale::metrics(&found), serde_json::to_value(&found)?)?;
+    outcome
+}
+
 async fn serve_provider() -> Result<()> {
     let url = provider::start(hybrid::PROVIDER_DELAY).await?;
     writeln!(std::io::stdout(), "{url}")?;
@@ -209,12 +226,7 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     require_real_disk(&args.work_dir)?;
     match args.measure {
-        Measure::Index => {
-            let mut runs = Vec::new();
-            let outcome = index::run(&args.fill_dir, &args.work_dir, args.full, &mut runs);
-            report(&args, "index", &outcome, &runs, &index::metrics(&runs))?;
-            outcome
-        }
+        Measure::Index => measure_index(&args),
         Measure::Visibility => {
             let mut runs = Vec::new();
             let outcome = visibility::run(&args.server, &args.work_dir, args.full, &mut runs).await;
@@ -227,6 +239,7 @@ async fn main() -> Result<()> {
             report(&args, "vectors", &outcome, &runs, &vectors::metrics(&runs))?;
             outcome
         }
+        Measure::Scale => measure_scale(&args).await,
         Measure::Facts => measure_facts(&args).await,
         Measure::Erase => measure_erasures(&args).await,
         Measure::Restore => measure_restores(&args).await,

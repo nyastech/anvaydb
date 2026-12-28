@@ -418,6 +418,70 @@ def check_index(workload: dict, runs: list, metrics: dict) -> list[str]:
     })
 
 
+def problem_in_load(name: str, load: dict, seconds: int, per_second: int) -> str | None:
+    """Every request must have been sent, and its times must support the summary."""
+    if load["seconds"] != seconds or load["requests_per_second"] != per_second:
+        return f"the {name} load is not that of the workload"
+    if not all(type(load[count]) is int and load[count] >= 0 for count in ("failed", "unauthorized", "results")):
+        return f"the {name} load holds an unusable count"
+    kinds = [load[kind] for kind in ("recall", "batch", "capture", "visible")]
+    for kind in kinds:
+        times, summary = kind["all_ms"], kind["times"]
+        if kind["count"] != len(times) or not times or not all(is_time(time) for time in times):
+            return f"the {name} load holds unusable times"
+        if any(nearest_rank(times, share) != summary[f"p{share}"] for share in (50, 95, 99)):
+            return f"the times of the {name} load do not support its summary"
+    sent = seconds * per_second
+    recalls, batches, captures, visible = (kind["count"] for kind in kinds)
+    if recalls + batches + captures + load["failed"] != sent:
+        return f"the {name} load did not send every request"
+    # Of 25, five are captures and two are recalls of seven scopes. One capture in ten is followed.
+    if not load["failed"] and (5 * captures, 25 * batches, 10 * visible) != (sent, 2 * sent, captures):
+        return f"the {name} load has another mix"
+    if load["results"] < recalls + batches:
+        return f"the {name} load found almost nothing"
+    return None if is_time(load["server_cpu_s"]) else f"the {name} load holds an unusable time"
+
+
+def check_scale(workload: dict, builds: list, scales: list, metrics: dict) -> list[str]:
+    size = workload["scale_events"]
+    profile = {"runs": workload["index_builds"], "profiles": [size], "queries_per_profile": workload["queries_per_build"]}
+    named = metrics | {"index_runs": metrics["index_builds"], "largest_profile_events": metrics["scale_events"]}
+    if errors := check_index(profile, builds, named):
+        return errors
+    if len(scales) != 1 or scales[0]["events"] != size:
+        return ["raw report does not hold one load on all events"]
+    scale = scales[0]
+    for name in ("steady", "burst"):
+        wanted = workload[f"{name}_seconds"], workload[f"{name}_requests_per_second"]
+        if problem := problem_in_load(name, scale[name], *wanted):
+            return [problem]
+    steady, burst = scale["steady"], scale["burst"]
+    if scale["captured"] != steady["capture"]["count"] + burst["capture"]["count"]:
+        return ["not every acknowledged event was looked up"]
+    if scale["looked_for"] != steady["visible"]["count"] + burst["visible"]["count"]:
+        return ["not every followed event was searched for"]
+    if len(scale["starts"]) != workload["cold_starts"] or not all(is_time(start["searchable_s"]) for start in scale["starts"]):
+        return ["raw report does not hold every start"]
+    if not all(is_count(scale[name]) for name in ("store_bytes_before", "store_bytes_after", "peak_rss_kib")):
+        return ["raw report holds an unusable size"]
+    p99 = lambda load: nearest_rank(load["recall"]["all_ms"] + load["batch"]["all_ms"], 99)
+    return unlike(metrics, {
+        "recall_p95_ms": steady["recall"]["times"]["p95"],
+        "batch_p95_ms": steady["batch"]["times"]["p95"],
+        "recall_p99_ms": p99(steady),
+        "burst_p99_ms": p99(burst),
+        "capture_p95_ms": steady["capture"]["times"]["p95"],
+        "visible_p95_ms": steady["visible"]["times"]["p95"],
+        "failed_requests": steady["failed"] + burst["failed"],
+        "unauthorized_results": steady["unauthorized"] + burst["unauthorized"],
+        "lost_events": scale["lost"],
+        "wrongly_found": scale["wrongly_found"],
+        "cold_start_s": max(start["searchable_s"] for start in scale["starts"]),
+        "scale_peak_rss_mib": scale["peak_rss_kib"] / 1024,
+    })
+
+
 def check_visibility(workload: dict, runs: list, metrics: dict) -> list[str]:
     counts = ("run", "events", "never_visible", "duplicates")
     if problem := problem_in_runs(runs, counts, ("capture", "visible")):
@@ -837,7 +901,7 @@ def check_raw(
     batches, vectors, hybrid, quality = [], [], [], None
     facts, changes, erasures, model = [], [], [], []
     beliefs, decided, answers, restores = [], [], [], []
-    transfers, histories = [], []
+    transfers, histories, builds, scales = [], [], [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -866,6 +930,8 @@ def check_raw(
         answers += report.get("answers", [])
         restores += report.get("restores", [])
         transfers += report.get("transfers", [])
+        builds += report.get("builds", [])
+        scales += [report["scale"]] if report.get("scale") else []
         histories += report.get("histories", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
@@ -895,6 +961,8 @@ def check_raw(
         return check_restores(workload, restores, metrics)
     if "backlog" in workload:
         return check_backlogs(workload, backlogs, metrics)
+    if "scale_events" in workload:
+        return check_scale(workload, builds, scales, metrics)
     if "profiles" in workload:
         return check_index(workload, index, metrics)
     if "events_per_run" in workload:

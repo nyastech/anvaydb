@@ -273,6 +273,61 @@ class GateTest(unittest.TestCase):
         for name in metrics:
             self.assertTrue(check(runs, metrics | {name: metrics[name] + 1}))
 
+    def test_scale_reports_must_support_their_metrics(self):
+        workload = {
+            "index_builds": 2, "scale_events": 100, "queries_per_build": 5, "steady_seconds": 10,
+            "steady_requests_per_second": 25, "burst_seconds": 5, "burst_requests_per_second": 50, "cold_starts": 2,
+        }
+        times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}
+        builds = [
+            {"run": run, "events": 100, "replaced": 1, "removed": 2, "indexed": 98, "mismatches": 0, "queries": 5,
+             "rebuild_seconds": 0.5, "first": times, "warm": times}
+            for run in range(2)
+        ]
+        kind = lambda count, time: {"count": count, "times": dict.fromkeys(times, time), "all_ms": [time] * count}
+        load = {
+            "seconds": 10, "requests_per_second": 25, "recall": kind(180, 2.0), "batch": kind(20, 4.0),
+            "capture": kind(50, 1.0), "visible": kind(5, 600.0), "failed": 0, "unauthorized": 0, "results": 900,
+            "server_cpu_s": 0.5,
+        }
+        burst = load | {"seconds": 5, "requests_per_second": 50}
+        scale = {
+            "events": 100, "steady": load, "burst": burst, "starts": [{"searchable_s": 0.5}, {"searchable_s": 0.7}],
+            "captured": 100, "lost": 0, "looked_for": 10, "wrongly_found": 0, "store_bytes_before": 9,
+            "store_bytes_after": 10, "peak_rss_kib": 2048,
+        }
+        metrics = {
+            "scale_events": 100, "index_builds": 2, "rebuild_mismatches": 0, "rebuild_seconds": 0.5, "query_p95_ms": 2.0,
+            "recall_p95_ms": 2.0, "batch_p95_ms": 4.0, "recall_p99_ms": 4.0, "burst_p99_ms": 4.0, "capture_p95_ms": 1.0,
+            "visible_p95_ms": 600.0, "failed_requests": 0, "unauthorized_results": 0, "lost_events": 0,
+            "wrongly_found": 0, "cold_start_s": 0.7, "scale_peak_rss_mib": 2.0,
+        }
+        check = lambda scales, metrics=metrics, builds=builds: verify.check_scale(workload, builds, scales, metrics)
+        self.assertEqual(check([scale]), [])
+        for name in metrics:
+            self.assertTrue(check([scale], metrics | {name: metrics[name] + 1}), name)
+        self.assertTrue(check([]))
+        self.assertTrue(check([scale], builds=builds[:1]))
+        for change, problem in (
+            ({"events": 99}, "all events"),
+            ({"steady": load | {"seconds": 9}}, "that of the workload"),
+            ({"steady": load | {"recall": kind(179, 2.0)}}, "every request"),
+            ({"steady": load | {"recall": kind(190, 2.0), "batch": kind(10, 4.0)}}, "another mix"),
+            ({"steady": load | {"visible": kind(4, 600.0)}}, "another mix"),
+            ({"steady": load | {"recall": kind(180, 2.0) | {"all_ms": [9.0] * 180}}}, "support its summary"),
+            ({"steady": load | {"recall": kind(180, float("nan"))}}, "unusable times"),
+            ({"steady": load | {"results": 9}}, "almost nothing"),
+            ({"steady": load | {"failed": -1}}, "unusable count"),
+            ({"burst": burst | {"unauthorized": 1}}, "unauthorized_results"),
+            ({"burst": burst | {"server_cpu_s": 0.0}}, "unusable time"),
+            ({"captured": 99}, "looked up"),
+            ({"looked_for": 9}, "searched for"),
+            ({"starts": [{"searchable_s": 0.7}]}, "every start"),
+            ({"lost": 1}, "lost_events"),
+            ({"peak_rss_kib": 0}, "unusable size"),
+        ):
+            self.assertIn(problem, check([scale | change])[0])
+
     def test_visibility_reports_must_support_their_metrics(self):
         times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}
         workload = {"runs": 2, "events_per_run": 5}

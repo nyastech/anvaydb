@@ -58,7 +58,7 @@ struct Done {
 }
 
 /// A workspace and six others of its tenant.
-fn peers(random: &mut Random, workspace: usize) -> Vec<usize> {
+pub fn peers(random: &mut Random, workspace: usize) -> Vec<usize> {
     let mut chosen = vec![workspace];
     while chosen.len() < SCOPES {
         let peer =
