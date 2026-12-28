@@ -1,6 +1,7 @@
 //! Small copies of the vectors of large scopes, in memory only. They tell which vectors can
 //! be among the nearest, so that a search has to read only those.
 
+mod change;
 mod limits;
 
 use std::collections::{HashMap, HashSet};
@@ -10,6 +11,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+pub use self::change::Change;
 pub use self::limits::{Copied, Copies};
 use super::UnitVector;
 use super::rounded::{Fit, Rounded};
@@ -78,12 +80,18 @@ impl Copy {
         self.places.len()
     }
 
-    /// Gives back what many removals have left free.
+    /// Also those without a vector.
+    pub fn events(&self) -> usize {
+        self.places.len() + self.skipped.len()
+    }
+
+    /// Gives back what many removals have left free. A table that has just grown is up to twice
+    /// as large as it has to be, which is counted.
     fn tidy(&mut self) {
-        if self.places.capacity() > 4 * self.places.len() + TOGETHER {
+        if self.places.capacity() > 2 * self.places.len() + TOGETHER {
             self.places.shrink_to_fit();
         }
-        if self.skipped.capacity() > 4 * self.skipped.len() + TOGETHER {
+        if self.skipped.capacity() > 2 * self.skipped.len() + TOGETHER {
             self.skipped.shrink_to_fit();
         }
     }
@@ -183,26 +191,6 @@ impl View {
     }
 }
 
-/// What a write does to the vector of an event.
-pub enum Change {
-    Put(Uuid, u64, UnitVector),
-    Skip(Uuid),
-    Remove(Uuid),
-}
-
-impl Change {
-    const fn event_id(&self) -> Uuid {
-        let (Self::Put(id, ..) | Self::Skip(id) | Self::Remove(id)) = self;
-        *id
-    }
-
-    /// What it takes while it waits for a copy to be read.
-    const fn bytes(&self) -> usize {
-        let numbers = if let Self::Put(_, _, vector) = self { vector.dimension() } else { 0 };
-        numbers * size_of::<f32>() + size_of::<Self>()
-    }
-}
-
 enum Slot {
     /// Being read, with the memory that it will take and that the changes meanwhile do. These
     /// are made afterwards.
@@ -273,12 +261,23 @@ pub struct Load<'a> {
 }
 
 impl Load<'_> {
-    /// Whether the copy still has its room. Another may take that if not, so whoever reads
-    /// the vectors has to stop.
-    pub fn is_wanted(&self) -> bool {
-        let is_this =
-            |slot: &Slot| matches!(slot, Slot::Loading { number, .. } if *number == self.number);
-        self.cache.state().slots.get(&self.scope).is_some_and(is_this)
+    /// Whether to go on with this copy. It can have grown since its vectors were counted, and
+    /// then needs more room. Another may take the room if not, so whoever reads the vectors
+    /// has to stop.
+    pub fn has_room(&self, copy: &Copy) -> bool {
+        let mut state = self.cache.state();
+        if let Some(bytes) = self.room(&mut state) {
+            *bytes = copy.bytes().max(*bytes);
+        }
+        self.cache.limit(&mut state);
+        self.room(&mut state).is_some()
+    }
+
+    fn room<'a>(&self, state: &'a mut State) -> Option<&'a mut usize> {
+        match state.slots.get_mut(&self.scope) {
+            Some(Slot::Loading { number, bytes, .. }) if *number == self.number => Some(bytes),
+            _ => None,
+        }
     }
 
     pub fn finish(self, mut copy: Copy) {

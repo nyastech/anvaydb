@@ -17,7 +17,7 @@ fn v06b_03_a_copy_takes_hardly_more_memory_than_is_counted() {
     for id in ids {
         copy.change(Change::Remove(id));
         check(&copy);
-        assert!(copy.places.capacity() <= 8 * copy.places.len() + 2 * TOGETHER);
+        assert!(copy.places.capacity() <= 2 * copy.places.len() + TOGETHER);
     }
     assert!(copy.len() == 0 && copy.groups.is_empty());
 }
@@ -72,10 +72,26 @@ fn v06b_03_changes_during_a_load_count_and_a_scope_that_shrinks_gets_no_copy() {
     let before = cache.totals().bytes;
     write(&cache, 10..12, false);
     assert!(cache.totals().bytes > before);
-    assert!(load.is_wanted());
+    assert!(load.has_room(&read()));
     write(&cache, 12..40, false);
     assert_eq!(cache.totals().bytes, 0, "it does not fit");
-    assert!(!load.is_wanted());
+    assert!(!load.has_room(&read()));
     load.finish(read());
     assert_eq!(cache.totals().scopes, 0);
+}
+
+#[test]
+fn v06b_03_a_copy_that_grows_while_it_is_read_needs_room_for_that() {
+    let limits = Copies { bytes: size(20, 0, 8), smallest: 10, keep: Duration::ZERO };
+    let cache = Cache::new(Some(limits));
+    let load = cache.start(b"scope", [10, 0], 8).unwrap();
+    let mut copy = Copy::new(vec![0.0; 8]);
+    for id in 0..20 {
+        copy.put(Uuid::from_u128(id), 1, &[0.5; 8]);
+        assert!(load.has_room(&copy));
+    }
+    assert_eq!(cache.totals().bytes, limits.bytes);
+    copy.skip(Uuid::from_u128(20));
+    assert!(!load.has_room(&copy));
+    assert_eq!(cache.totals().bytes, 0);
 }

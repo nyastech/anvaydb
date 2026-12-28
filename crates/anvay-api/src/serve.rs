@@ -140,7 +140,7 @@ pub async fn serve<P: Processor>(
     };
     // Both stop together, so jobs do not wait for slow clients. After an error, the jobs are
     // waited for too: RocksDB aborts if a thread still closes the store while the process exits.
-    let (ended, ()) = tokio::join!(work, jobs);
+    let (ended, ()) = tokio::join!(Box::pin(work), Box::pin(jobs));
     metrics_server.iter().for_each(JoinHandle::abort);
     ended.map(|_| ())
 }

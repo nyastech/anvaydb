@@ -157,7 +157,7 @@ impl Store {
             } else {
                 copy.put(event_id, sequence, &numbers(vector));
             }
-            !copy.len().is_multiple_of(TOGETHER) || load.is_wanted()
+            !copy.events().is_multiple_of(TOGETHER) || load.has_room(&copy)
         });
         // The search itself has succeeded, and the next one reports it if it cannot.
         if center.and(read).is_ok() {
