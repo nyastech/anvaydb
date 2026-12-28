@@ -132,14 +132,15 @@ pub async fn serve<P: Processor>(
             }
         });
     };
-    // Both stop together, so jobs do not wait for slow clients. A broken
-    // listener ends the server at once; its jobs' leases then expire.
-    let ended = tokio::try_join!(requests, outside, async {
-        jobs.await;
-        Ok(())
-    });
-    // Also after an error, or open connections would go on, and with a replaced server too.
-    let _ = stop_all.send(true);
+    let work = async {
+        let ended = tokio::try_join!(requests, outside);
+        // Also after an error, or open connections would go on, and with a replaced server too.
+        let _ = stop_all.send(true);
+        ended
+    };
+    // Both stop together, so jobs do not wait for slow clients. After an error, the jobs are
+    // waited for too: RocksDB aborts if a thread still closes the store while the process exits.
+    let (ended, ()) = tokio::join!(work, jobs);
     metrics_server.iter().for_each(JoinHandle::abort);
     ended.map(|_| ())
 }
