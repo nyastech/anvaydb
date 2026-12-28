@@ -6,7 +6,7 @@ mod limits;
 mod state;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -66,8 +66,8 @@ pub struct Copy {
     groups: Vec<Arc<Group>>,
     places: HashMap<Uuid, usize>,
     skipped: HashSet<Uuid>,
-    /// Searches that use its groups share this.
-    in_use: Arc<()>,
+    /// Searches that use its groups share this. It is the most that one of them can hold.
+    in_use: Arc<AtomicUsize>,
 }
 
 impl Copy {
@@ -82,6 +82,18 @@ impl Copy {
 
     pub fn len(&self) -> usize {
         self.places.len()
+    }
+
+    /// Notes that a search holds all that is in the copy now.
+    fn lend(&self) -> Arc<AtomicUsize> {
+        self.in_use.store(self.held().max(self.bytes()), Ordering::Relaxed);
+        Arc::clone(&self.in_use)
+    }
+
+    /// What searches may hold. That can be more than is left of the copy.
+    fn held(&self) -> usize {
+        let is_lent = Arc::strong_count(&self.in_use) > 1;
+        if is_lent { self.in_use.load(Ordering::Relaxed) } else { 0 }
     }
 
     /// Also those without a vector.
@@ -167,7 +179,7 @@ pub struct View {
     /// Events that a write is changing now. The copy has that already, but the store may not,
     /// so only the store can tell what they are like.
     pub changing: Vec<Uuid>,
-    _in_use: Arc<()>,
+    _in_use: Arc<AtomicUsize>,
 }
 
 impl View {
@@ -202,7 +214,7 @@ pub struct Load<'a> {
     scope: ScopeKey,
     number: u64,
     /// Its memory is taken until this is gone, also if the slot is not there any more.
-    _in_use: Arc<()>,
+    _in_use: Arc<AtomicUsize>,
 }
 
 impl Load<'_> {
@@ -294,7 +306,7 @@ impl Cache {
         // The store tells about the others.
         let skipped = copy.skipped.iter().any(|event_id| !changing.contains(event_id));
         let (center, groups) = (Arc::clone(&copy.center), copy.groups.clone());
-        let in_use = Arc::clone(&copy.in_use);
+        let in_use = copy.lend();
         let view =
             View { dimension: copy.dimension, center, groups, skipped, changing, _in_use: in_use };
         let snapshot = snapshot();
@@ -330,7 +342,7 @@ impl Cache {
         }
         state.loads += 1;
         let number = state.loads;
-        let in_use = Arc::new(());
+        let in_use = Arc::default();
         let (changes, weak) = (Vec::new(), Arc::downgrade(&in_use));
         let slot = Slot::Loading { number, copy: bytes, queued: 0, changes, in_use: weak };
         state.slots.insert(scope.to_vec(), slot);

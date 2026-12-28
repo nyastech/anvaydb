@@ -183,7 +183,7 @@ bench_search() {
 container() {
     local digest status=0 results=(target/container/tests.xml target/container/container.json)
     # What another image does says nothing about these files.
-    if [[ " $* " == *" --im"* ]]; then
+    if [[ " $* " == *" --image"* ]]; then
         echo "[ERROR] use scripts/verify/container.py to test an image that is there" >&2
         return 1
     fi

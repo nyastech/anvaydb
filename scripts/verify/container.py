@@ -247,7 +247,7 @@ def clean_start(lab: Lab) -> dict:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--starts", type=int, default=5)
     parser.add_argument("--image", help="test this one, which is there already, and keep it")

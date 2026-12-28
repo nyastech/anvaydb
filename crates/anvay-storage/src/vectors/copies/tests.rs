@@ -126,3 +126,23 @@ fn v06b_03_a_copy_that_is_gone_keeps_its_room_while_a_search_uses_it() {
     assert_eq!(cache.totals().bytes, 0);
     assert!(cache.start(b"other", [10, 0], 8).is_some());
 }
+
+#[test]
+fn v06b_03_what_a_search_holds_counts_after_most_of_it_was_removed() {
+    // What was just used does not make room for another.
+    let limits = Copies { bytes: size(20, 0, 8), smallest: 10, keep: Duration::from_secs(60) };
+    let cache = Cache::new(Some(limits));
+    // Of 20 vectors, 12 are enough to keep the copy, and 0 are not.
+    for (removed, scopes) in [(8, 1), (20, 0)] {
+        let mut copy = Copy::new(vec![0.0; 8]);
+        (0..20).for_each(|id| copy.put(Uuid::from_u128(id), 1, &[0.5; 8]));
+        cache.start(b"scope", [20, 0], 8).unwrap().finish(copy);
+        let search = cache.view(b"scope", || ()).unwrap();
+        write(&cache, 0..removed, true);
+        assert_eq!(cache.totals(), Copied { scopes, bytes: limits.bytes, ..Copied::default() });
+        assert!(cache.start(b"other", [10, 0], 8).is_none());
+        drop(search);
+        assert_eq!(cache.totals().bytes, scopes * size(12, 0, 8));
+        cache.clear();
+    }
+}
