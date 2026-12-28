@@ -85,6 +85,8 @@ struct Load {
     /// From when a capture was due to a recall that finds it.
     visible: Requests,
     failed: usize,
+    /// Followed, but not found in time, or a recall for it failed.
+    never_visible: usize,
     unauthorized: usize,
     results: usize,
     server_cpu_s: f64,
@@ -92,10 +94,10 @@ struct Load {
 
 #[derive(Serialize)]
 struct Start {
-    /// From the start of the program to the first answer of a recall.
+    /// From the start of the program to the answer of a recall that finds something.
     searchable_s: f64,
-    /// The first recalls after that.
-    first: Times,
+    /// The first recalls after that, in order.
+    first: Requests,
 }
 
 #[derive(Serialize)]
@@ -135,11 +137,13 @@ enum Done {
     Failed,
 }
 
-async fn finds(server: &Server, event: &Captured, word: &str) -> usize {
-    let found = server.recall(event.workspace, word).await.ok().flatten().unwrap_or_default();
+/// How often a recall has the event, and how many others.
+async fn finds(server: &Server, event: &Captured, word: &str) -> Result<(usize, usize)> {
+    let found = server.recall(event.workspace, word).await?.ok_or("a recall was not answered")?;
     let id = event.id.to_string();
     let is_it = |found: &&Value| found.get("id").and_then(Value::as_str) == Some(&id);
-    found.iter().filter(is_it).count()
+    let times = found.iter().filter(is_it).count();
+    Ok((times, found.len() - times))
 }
 
 async fn capture(server: &Server, random: &mut Random, unique: Option<String>) -> Result<Captured> {
@@ -162,14 +166,12 @@ async fn send_event(
     let Ok(event) = capture(server, random, unique).await else { return Done::Failed };
     let (time, mut visible) = (due.elapsed(), None);
     if let Some(word) = &event.word {
-        while visible.is_none() {
-            if due.elapsed() > HANG_TIMEOUT {
-                return Done::Failed;
-            }
-            if finds(server, &event, word).await > 0 {
-                visible = Some(due.elapsed());
-            } else {
-                sleep(POLL).await;
+        while visible.is_none() && due.elapsed() < HANG_TIMEOUT {
+            match finds(server, &event, word).await {
+                Ok((0, 0)) => sleep(POLL).await,
+                Ok((1, 0)) => visible = Some(due.elapsed()),
+                // It was not answered, or with something that does not have the word.
+                _ => break,
             }
         }
     }
@@ -209,6 +211,7 @@ struct Tally {
     captures: Vec<Duration>,
     visible: Vec<Duration>,
     failed: usize,
+    never_visible: usize,
     unauthorized: usize,
     results: usize,
     events: Vec<Captured>,
@@ -220,6 +223,7 @@ impl Tally {
             Done::Failed => self.failed += 1,
             Done::Capture { time, event, visible } => {
                 self.captures.push(time);
+                self.never_visible += usize::from(event.word.is_some() && visible.is_none());
                 self.visible.extend(visible);
                 self.events.push(event);
             }
@@ -247,8 +251,17 @@ async fn load(server: &Arc<Server>, pace: Pace, seed: u64) -> Result<(Load, Vec<
     for done in done {
         tally.add(done);
     }
-    let Tally { recalls, batches, captures, visible, failed, unauthorized, results, events } =
-        tally;
+    let Tally {
+        recalls,
+        batches,
+        captures,
+        visible,
+        failed,
+        never_visible,
+        unauthorized,
+        results,
+        events,
+    } = tally;
     let load = Load {
         seconds,
         requests_per_second: per_second,
@@ -257,6 +270,7 @@ async fn load(server: &Arc<Server>, pace: Pace, seed: u64) -> Result<(Load, Vec<
         capture: Requests::of(captures),
         visible: Requests::of(visible),
         failed,
+        never_visible,
         unauthorized,
         results,
         server_cpu_s,
@@ -266,27 +280,23 @@ async fn load(server: &Arc<Server>, pace: Pace, seed: u64) -> Result<(Load, Vec<
 
 /// Takes the files of a folder out of the cache of the system.
 fn forget(dir: &Path) -> Result<()> {
-    let synced = Command::new("sync").arg("-f").arg(dir).status()?;
-    // It drops what it was told to read, which is nothing, or the whole file if there is no count.
-    let dropped = Command::new("find")
-        .arg(dir)
-        .args([
-            "-type",
-            "f",
-            "-exec",
-            "dd",
-            "if={}",
-            "iflag=nocache",
-            "count=0",
-            "status=none",
-            ";",
-        ])
-        .status()?;
-    if synced.success() && dropped.success() {
-        Ok(())
-    } else {
-        Err("the cache was not emptied".into())
+    if !Command::new("sync").arg("-f").arg(dir).status()?.success() {
+        return Err("the files were not written to the disk".into());
     }
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            forget(&path)?;
+            continue;
+        }
+        // Without anything to read, this only drops the whole file.
+        let mut dropped = Command::new("dd");
+        dropped.args(["iflag=nocache", "count=0", "status=none"]);
+        if !dropped.arg(format!("if={}", path.display())).status()?.success() {
+            return Err(format!("{} is still in the cache", path.display()).into());
+        }
+    }
+    Ok(())
 }
 
 /// Starts the server on files that are not in the cache.
@@ -295,6 +305,11 @@ async fn start(args: &Args, dir: &Path, seed: u64) -> Result<(Server, Start)> {
     let started = Instant::now();
     let server = Server::start(&args.server, dir)?;
     server.wait_searchable().await?;
+    // Only this has to read events. Most workspaces and texts have the first word.
+    let found = server.recall(0, &data::word(0)).await?;
+    if found.is_none_or(|events| events.is_empty()) {
+        return Err("nothing was found after a start".into());
+    }
     let searchable_s = started.elapsed().as_secs_f64();
     let mut random = Random::new(seed);
     let mut times = Vec::new();
@@ -305,13 +320,13 @@ async fn start(args: &Args, dir: &Path, seed: u64) -> Result<(Server, Start)> {
         server.recall(workspace, &query).await?.ok_or("a recall after a start failed")?;
         times.push(asked.elapsed());
     }
-    Ok((server, Start { searchable_s, first: Times::of(times) }))
+    Ok((server, Start { searchable_s, first: Requests::of(times) }))
 }
 
 /// How many of the events are lost, how many were searched for, and how many of those were not
 /// found once.
-async fn check(server: Server, events: Vec<Captured>) -> Result<[usize; 3]> {
-    let (count, server, events) = (events.len(), Arc::new(server), Arc::new(events));
+async fn check(server: &Arc<Server>, events: Vec<Captured>) -> Result<[usize; 3]> {
+    let (count, server, events) = (events.len(), Arc::clone(server), Arc::new(events));
     // Nothing is timed here, so this only has to end soon.
     let fast = u32::try_from(CLIENTS * 100)?;
     let checked = paced(count, fast, move |index, _| {
@@ -321,7 +336,7 @@ async fn check(server: Server, events: Vec<Captured>) -> Result<[usize; 3]> {
             let path = format!("/v1/events/{}", event.id);
             let is_lost = server.get(event.workspace, &path).await?.status() != 200;
             let Some(word) = &event.word else { return Ok([usize::from(is_lost), 0, 0]) };
-            let is_wrong = finds(&server, event, word).await != 1;
+            let is_wrong = finds(&server, event, word).await? != (1, 0);
             Ok([usize::from(is_lost), 1, usize::from(is_wrong)])
         }
     })
@@ -337,16 +352,20 @@ async fn measure(args: &Args, size: &Size, dir: &TempDir) -> Result<Measurement>
     let (burst, more) = load(&server, size.burst, SEED + 501).await?;
     events.extend(more);
     let captured = events.len();
-    let mut peak_rss_kib = server.peak_rss_kib()?;
+    let mut peaks = vec![server.peak_rss_kib()?];
     // Killed, since nothing it acknowledged may depend on a clean end.
     drop(server);
     let store_bytes_after = folder_bytes(dir.path())?;
     let (server, first) = start(args, dir.path(), SEED + 600).await?;
-    peak_rss_kib = peak_rss_kib.max(server.peak_rss_kib()?);
-    let [lost, looked_for, wrongly_found] = check(server, events).await?;
+    let server = Arc::new(server);
+    let [lost, looked_for, wrongly_found] = check(&server, events).await?;
+    peaks.push(server.peak_rss_kib()?);
+    drop(server);
     let mut starts = vec![first];
     for number in 1..size.starts {
-        starts.push(start(args, dir.path(), SEED + 600 + number as u64).await?.1);
+        let (server, again) = start(args, dir.path(), SEED + 600 + number as u64).await?;
+        peaks.push(server.peak_rss_kib()?);
+        starts.push(again);
     }
     Ok(Measurement {
         events: size.events,
@@ -359,7 +378,7 @@ async fn measure(args: &Args, size: &Size, dir: &TempDir) -> Result<Measurement>
         wrongly_found,
         store_bytes_before,
         store_bytes_after,
-        peak_rss_kib,
+        peak_rss_kib: peaks.into_iter().max().unwrap_or(0),
     })
 }
 
@@ -403,7 +422,7 @@ pub fn metrics(report: &Report) -> Value {
         "burst_p99_ms": p99(&scale.burst),
         "capture_p95_ms": scale.steady.capture.times.p95,
         "visible_p95_ms": scale.steady.visible.times.p95,
-        "failed_requests": loads.map(|load| load.failed).iter().sum::<usize>(),
+        "failed_requests": loads.map(|load| load.failed + load.never_visible).iter().sum::<usize>(),
         "unauthorized_results": loads.map(|load| load.unauthorized).iter().sum::<usize>(),
         "lost_events": scale.lost,
         "wrongly_found": scale.wrongly_found,

@@ -2,7 +2,8 @@
 
 The million events are spread over 100 workspaces of very different sizes, half of them text and half JSON. The
 largest workspace has about a fifth of them. The benchmark checks these cases at full size. The tests with their
-numbers check the same on small stores, so that each change is tested.
+numbers check the same on small stores, so that each change is tested. There, "twice the rate" is twice as many
+clients that do not wait.
 
 | Case | Action | Required outcome |
 |---|---|---|

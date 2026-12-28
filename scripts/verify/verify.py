@@ -422,7 +422,7 @@ def problem_in_load(name: str, load: dict, seconds: int, per_second: int) -> str
     """Every request must have been sent, and its times must support the summary."""
     if load["seconds"] != seconds or load["requests_per_second"] != per_second:
         return f"the {name} load is not that of the workload"
-    if not all(type(load[count]) is int and load[count] >= 0 for count in ("failed", "unauthorized", "results")):
+    if not all(type(load[count]) is int and load[count] >= 0 for count in ("failed", "never_visible", "unauthorized", "results")):
         return f"the {name} load holds an unusable count"
     kinds = [load[kind] for kind in ("recall", "batch", "capture", "visible")]
     for kind in kinds:
@@ -436,7 +436,7 @@ def problem_in_load(name: str, load: dict, seconds: int, per_second: int) -> str
     if recalls + batches + captures + load["failed"] != sent:
         return f"the {name} load did not send every request"
     # Of 25, five are captures and two are recalls of seven scopes. One capture in ten is followed.
-    if not load["failed"] and (5 * captures, 25 * batches, 10 * visible) != (sent, 2 * sent, captures):
+    if not load["failed"] and (5 * captures, 25 * batches, 10 * (visible + load["never_visible"])) != (sent, 2 * sent, captures):
         return f"the {name} load has another mix"
     if load["results"] < recalls + batches:
         return f"the {name} load found almost nothing"
@@ -459,9 +459,11 @@ def check_scale(workload: dict, builds: list, scales: list, metrics: dict) -> li
     steady, burst = scale["steady"], scale["burst"]
     if scale["captured"] != steady["capture"]["count"] + burst["capture"]["count"]:
         return ["not every acknowledged event was looked up"]
-    if scale["looked_for"] != steady["visible"]["count"] + burst["visible"]["count"]:
+    if scale["looked_for"] != sum(load["visible"]["count"] + load["never_visible"] for load in (steady, burst)):
         return ["not every followed event was searched for"]
-    if len(scale["starts"]) != workload["cold_starts"] or not all(is_time(start["searchable_s"]) for start in scale["starts"]):
+    if len(scale["starts"]) != workload["cold_starts"] or not all(
+        is_time(start["searchable_s"]) and len(start["first"]["all_ms"]) == 100 for start in scale["starts"]
+    ):
         return ["raw report does not hold every start"]
     if not all(is_count(scale[name]) for name in ("store_bytes_before", "store_bytes_after", "peak_rss_kib")):
         return ["raw report holds an unusable size"]
@@ -473,7 +475,7 @@ def check_scale(workload: dict, builds: list, scales: list, metrics: dict) -> li
         "burst_p99_ms": p99(burst),
         "capture_p95_ms": steady["capture"]["times"]["p95"],
         "visible_p95_ms": steady["visible"]["times"]["p95"],
-        "failed_requests": steady["failed"] + burst["failed"],
+        "failed_requests": sum(load["failed"] + load["never_visible"] for load in (steady, burst)),
         "unauthorized_results": steady["unauthorized"] + burst["unauthorized"],
         "lost_events": scale["lost"],
         "wrongly_found": scale["wrongly_found"],

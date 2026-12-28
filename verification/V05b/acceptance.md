@@ -13,7 +13,7 @@ budgets of the source plan. It has none for rebuilds, starts and memory, so thes
 - An event can be found at most 5 s after its capture was due, at p95.
 - No request fails, and none returns anything from outside its scopes. After the server is killed, every
   acknowledged event is there, and each that is looked for by its own word is found exactly once.
-- After each of five cold starts, a recall is answered within 60 s. "Cold" means that the files of the store
+- After each of five cold starts, a recall has found something within 60 s. "Cold" means that the files of the store
   are not in the cache of the system.
 - The server's peak memory stays at most 2,048 MiB, an eighth of the machine's.
 - Report the disk space per event before and after, the CPU time during the load, and p50, p95 and p99.

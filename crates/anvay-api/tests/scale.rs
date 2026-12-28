@@ -16,7 +16,8 @@ use support::{ACTOR, Server, body, command};
 use tokio::task::JoinSet;
 use uuid::Uuid;
 
-const CLIENTS: usize = 8;
+/// First as many clients, and then twice as many.
+const CLIENTS: [usize; 2] = [4, 8];
 const ROUNDS: usize = 25;
 const TOKENS: [&str; 2] = ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"];
 /// Both tenants have both, so a missing check of the tenant would show.
@@ -73,8 +74,11 @@ fn marker(tenant: usize, scope: usize) -> String {
     format!("place{tenant}n{scope}x")
 }
 
+/// Requires an answer that has something, and nothing from elsewhere.
 fn assert_own(answer: &Value, tenant: usize, scope: usize) {
-    for event in answer["layers"]["events"].as_array().unwrap() {
+    let events = answer["layers"]["events"].as_array().unwrap();
+    assert_ne!(events.as_slice(), [] as [Value; 0]);
+    for event in events {
         assert_eq!(event["scope"], SCOPES[scope]);
         assert!(event["text"].as_str().unwrap().contains(&marker(tenant, scope)), "{event}");
     }
@@ -83,24 +87,47 @@ fn assert_own(answer: &Value, tenant: usize, scope: usize) {
 /// The tenant, the scope, the ID and a word of each event that was acknowledged.
 type Stored = Vec<(usize, usize, String, String)>;
 
-async fn work(asker: Arc<Asker>, client: usize) -> Stored {
+/// Asks for what all scopes have, in one scope and in both at once.
+async fn assert_separate(asker: &Asker, tenant: usize, scope: usize) {
+    let one = json!({ "scope": SCOPES[scope], "query": "shared" });
+    assert_own(&asker.post(TOKENS[tenant], "recall", &one).await, tenant, scope);
+    let both = json!({ "scopes": SCOPES, "query": "shared" });
+    let answers = asker.post(TOKENS[tenant], "recall/batch", &both).await;
+    for scope in 0..2 {
+        assert_own(&answers["results"][scope], tenant, scope);
+    }
+}
+
+async fn store(asker: &Asker, tenant: usize, scope: usize, word: String) -> Stored {
+    let mut event = body(&word, &format!("shared {word} {}", marker(tenant, scope)));
+    event["scope"] = SCOPES[scope].into();
+    let reply = asker.post(TOKENS[tenant], "experience?wait=captured", &event).await;
+    vec![(tenant, scope, reply["event_id"].as_str().unwrap().to_owned(), word)]
+}
+
+async fn work(asker: Arc<Asker>, clients: usize, client: usize) -> Stored {
     let mut stored = Vec::new();
     for round in 0..ROUNDS {
         let (tenant, scope) = (client % 2, round % 2);
-        let (token, word) = (TOKENS[tenant], format!("unique{client}n{round}"));
-        let mut event = body(&word, &format!("shared {word} {}", marker(tenant, scope)));
-        event["scope"] = SCOPES[scope].into();
-        let reply = asker.post(token, "experience?wait=captured", &event).await;
-        stored.push((tenant, scope, reply["event_id"].as_str().unwrap().to_owned(), word));
-        let one = json!({ "scope": SCOPES[scope], "query": "shared" });
-        assert_own(&asker.post(token, "recall", &one).await, tenant, scope);
-        let both = json!({ "scopes": SCOPES, "query": "shared" });
-        let answers = asker.post(token, "recall/batch", &both).await;
-        for scope in 0..2 {
-            assert_own(&answers["results"][scope], tenant, scope);
-        }
+        let word = format!("unique{clients}n{client}n{round}");
+        stored.extend(store(&asker, tenant, scope, word).await);
+        assert_separate(&asker, tenant, scope).await;
     }
     stored
+}
+
+/// Waits until the index has an event.
+async fn find_once(
+    asker: &Asker, (tenant, scope, _, word): &(usize, usize, String, String),
+) -> Vec<Value> {
+    for _ in 0..200 {
+        let found = asker.find(TOKENS[*tenant], SCOPES[*scope], word).await;
+        if !found.is_empty() {
+            return found;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    unreachable!("{word} was never found")
 }
 
 async fn searchable(asker: &Asker) {
@@ -121,13 +148,23 @@ async fn loaded(dir: &Path) -> Stored {
     let server = Server::spawn(command(dir));
     let asker = Arc::new(Asker::new(&server));
     searchable(&asker).await;
-    let mut clients = JoinSet::new();
-    for client in 0..CLIENTS {
-        clients.spawn(work(Arc::clone(&asker), client));
+    // Without these, the answers during the load could all be empty.
+    let mut stored = Stored::new();
+    for (tenant, scope) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        stored.extend(store(&asker, tenant, scope, format!("first{tenant}n{scope}")).await);
     }
-    let stored = clients.join_all().await.concat();
+    for event in &stored {
+        find_once(&asker, event).await;
+    }
+    for clients in CLIENTS {
+        let mut working = JoinSet::new();
+        for client in 0..clients {
+            working.spawn(work(Arc::clone(&asker), clients, client));
+        }
+        stored.extend(working.join_all().await.concat());
+    }
     drop(server);
-    assert_eq!(stored.len(), CLIENTS * ROUNDS);
+    assert_eq!(stored.len(), 4 + ROUNDS * CLIENTS.iter().sum::<usize>());
     stored
 }
 
@@ -138,7 +175,8 @@ async fn v05b_02_03_04_answers_under_load_are_right_and_nothing_is_lost() {
     let server = Server::spawn(command(dir.path()));
     let asker = Asker::new(&server);
     searchable(&asker).await;
-    for (tenant, scope, id, word) in &stored {
+    for event in &stored {
+        let (tenant, scope, id, word) = event;
         let (own, other) = (TOKENS[*tenant], TOKENS[1 - tenant]);
         let path = format!("{}/v1/events/{id}", asker.base);
         for (token, status) in [(own, 200), (other, 404)] {
@@ -146,16 +184,10 @@ async fn v05b_02_03_04_answers_under_load_are_right_and_nothing_is_lost() {
             assert_eq!(reply.status(), status);
         }
         // The last ones may still have to be indexed.
-        let mut found = asker.find(own, SCOPES[*scope], word).await;
-        for _ in 0..100 {
-            if !found.is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-            found = asker.find(own, SCOPES[*scope], word).await;
-        }
+        let found = find_once(&asker, event).await;
         assert_eq!(found.len(), 1, "{word}");
         assert_eq!(found[0]["id"], **id);
         assert_eq!(asker.find(other, SCOPES[*scope], word).await, [] as [Value; 0]);
+        assert_separate(&asker, *tenant, *scope).await;
     }
 }

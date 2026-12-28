@@ -287,12 +287,13 @@ class GateTest(unittest.TestCase):
         kind = lambda count, time: {"count": count, "times": dict.fromkeys(times, time), "all_ms": [time] * count}
         load = {
             "seconds": 10, "requests_per_second": 25, "recall": kind(180, 2.0), "batch": kind(20, 4.0),
-            "capture": kind(50, 1.0), "visible": kind(5, 600.0), "failed": 0, "unauthorized": 0, "results": 900,
+            "capture": kind(50, 1.0), "visible": kind(5, 600.0), "failed": 0, "never_visible": 0, "unauthorized": 0, "results": 900,
             "server_cpu_s": 0.5,
         }
         burst = load | {"seconds": 5, "requests_per_second": 50}
+        start = lambda seconds: {"searchable_s": seconds, "first": kind(100, 9.0)}
         scale = {
-            "events": 100, "steady": load, "burst": burst, "starts": [{"searchable_s": 0.5}, {"searchable_s": 0.7}],
+            "events": 100, "steady": load, "burst": burst, "starts": [start(0.5), start(0.7)],
             "captured": 100, "lost": 0, "looked_for": 10, "wrongly_found": 0, "store_bytes_before": 9,
             "store_bytes_after": 10, "peak_rss_kib": 2048,
         }
@@ -322,7 +323,8 @@ class GateTest(unittest.TestCase):
             ({"burst": burst | {"server_cpu_s": 0.0}}, "unusable time"),
             ({"captured": 99}, "looked up"),
             ({"looked_for": 9}, "searched for"),
-            ({"starts": [{"searchable_s": 0.7}]}, "every start"),
+            ({"starts": [start(0.7)]}, "every start"),
+            ({"steady": load | {"visible": kind(4, 600.0), "never_visible": 1}}, "failed_requests"),
             ({"lost": 1}, "lost_events"),
             ({"peak_rss_kib": 0}, "unusable size"),
         ):

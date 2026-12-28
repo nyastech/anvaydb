@@ -140,10 +140,11 @@ fn v05b_01_an_index_that_follows_constant_changes_matches_a_rebuild() {
     let store = open(dir.path());
     let caller = tenant(&store, "one");
     let index = TextIndex::open(Arc::clone(&store), dir.path());
-    let done = AtomicBool::new(false);
+    let stop = AtomicBool::new(false);
     let left = std::thread::scope(|threads| {
+        let _stopping = StopOnDrop(&stop);
         threads.spawn(|| {
-            while !done.load(Ordering::Acquire) {
+            while !stop.load(Ordering::Relaxed) {
                 index.step().unwrap();
             }
         });
@@ -157,7 +158,6 @@ fn v05b_01_an_index_that_follows_constant_changes_matches_a_rebuild() {
                 store.remove_event(caller.tenant(), ids.swap_remove(other)).unwrap();
             }
         }
-        done.store(true, Ordering::Release);
         ids.len()
     });
     catch_up(&index);
