@@ -1,9 +1,9 @@
 //! Files that are hashed on their way to the disk and back.
 
 use std::fmt::Write as _;
-use std::fs::{File, OpenOptions};
+use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use anvay_storage::Section;
@@ -38,11 +38,18 @@ pub fn to_hex(hash: &[u8]) -> String {
     })
 }
 
+/// The disk of a file and its number there, which stay the same if it gets another name.
+type Identity = (u64, u64);
+
+fn identity(of: &Metadata) -> Identity {
+    (of.dev(), of.ino())
+}
+
 /// The folder that an export is written to, and what it has made there.
 pub struct Target<'a> {
     pub path: &'a Path,
     pub is_new: bool,
-    made: Vec<PathBuf>,
+    made: Vec<(PathBuf, Identity)>,
 }
 
 impl<'a> Target<'a> {
@@ -54,15 +61,18 @@ impl<'a> Target<'a> {
     pub fn create(&mut self, name: &str) -> io::Result<File> {
         let path = self.path.join(name);
         let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
-        self.made.push(path);
+        self.made.push((path, identity(&file.metadata()?)));
         Ok(file)
     }
 
     /// Removes what was made, the last first, and nothing that somebody else has put there. If
     /// that fails, there is still no manifest, or a torn one, so that nothing imports it.
     pub fn clear(self) {
-        for path in self.made.iter().rev() {
-            let _ = std::fs::remove_file(path);
+        for (path, made) in self.made.iter().rev() {
+            // Somebody may have put another file in its place.
+            if std::fs::symlink_metadata(path).is_ok_and(|now| identity(&now) == *made) {
+                let _ = std::fs::remove_file(path);
+            }
         }
         if self.is_new {
             // Only if nothing is in it.
@@ -165,4 +175,25 @@ pub fn read(
     let is_same = (records, bytes) == (entry.records, entry.bytes)
         && to_hex(&hash.finalize()) == entry.sha256;
     if is_same { Ok(()) } else { Err(changed()) }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    #[test]
+    fn v12a_07_a_file_in_the_place_of_another_stays() {
+        let folder = tempfile::tempdir().unwrap();
+        let at = |name: &str| folder.path().join(name);
+        let mut target = Target::new(folder.path(), true);
+        drop(target.create("grants.jsonl").unwrap());
+        drop(target.create("events.jsonl").unwrap());
+        std::fs::rename(at("grants.jsonl"), at("moved")).unwrap();
+        std::fs::write(at("grants.jsonl"), "mine").unwrap();
+        target.clear();
+        assert_eq!(std::fs::read(at("grants.jsonl")).unwrap(), b"mine");
+        assert!(at("moved").exists() && !at("events.jsonl").exists());
+    }
 }
