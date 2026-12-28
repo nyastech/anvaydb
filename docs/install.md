@@ -37,16 +37,17 @@ The demo profile makes one tenant, with access for whoever has the token:
 
 ```bash
 export ANVAY_DEMO_TOKEN="$(openssl rand -hex 32)"
-docker run -d --name anvaydb -e ANVAY_DEMO_TOKEN -p 127.0.0.1:3141:3141 -v anvaydb-demo:/data \
+docker run -d --name anvaydb-guide -e ANVAY_DEMO_TOKEN -p 127.0.0.1:3141:3141 -v anvaydb-guide:/data \
   --read-only --cap-drop=ALL --security-opt=no-new-privileges \
   "$image" serve --data-dir /data --profile demo
-until docker exec anvaydb anvaydb health; do sleep 1; done
+until docker exec anvaydb-guide anvaydb health; do sleep 1; done
 ```
 
-If Docker says that the name `anvaydb` is in use, an earlier try is still there. Remove it as in step 7, and start again.
+The container and its volume are both called `anvaydb-guide`. If Docker says that this name is in use, an earlier try of
+this guide is still there. Remove it as in step 7, and start again.
 
 It is ready once this returns, usually within a second or two. Until then, it can print an error. If it does not return
-within a minute, press Ctrl+C and look at `docker logs anvaydb`.
+within a minute, press Ctrl+C and look at `docker logs anvaydb-guide`.
 
 ## 4. Store something
 
@@ -80,8 +81,8 @@ The reply has the event with its text. The words of a new event can be found wit
 ## 6. Restart it
 
 ```bash
-docker restart anvaydb
-until docker exec anvaydb anvaydb health; do sleep 1; done
+docker restart anvaydb-guide
+until docker exec anvaydb-guide anvaydb health; do sleep 1; done
 sleep 2
 ask recall '{
   "scope": "org:demo/dept:sales/agent:prospector", "query": "directory listing",
@@ -94,8 +95,8 @@ The same event is found again.
 ## 7. Remove everything
 
 ```bash
-docker rm -f anvaydb
-docker volume rm anvaydb-demo
+docker rm -f anvaydb-guide
+docker volume rm anvaydb-guide
 ```
 
 ## Did it work?

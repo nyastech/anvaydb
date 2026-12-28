@@ -11,6 +11,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs/install.md"
 DOWNLOAD, SIGNATURE = "1. Get the image", "2. Check the signature"
+# What the guide calls its container and its volume.
+NAME = "anvaydb-guide"
 TEXT = "Rejected atlas.example: directory listing."
 # So long that only a guide that hangs reaches it.
 SECONDS = 180
@@ -53,6 +55,9 @@ def run(docker: list[str], steps: list[str]) -> str:
         shim.chmod(0o755)
         path = f"{shim.parent}:{os.environ['PATH']}" if docker != ["docker"] else os.environ["PATH"]
         env = {"PATH": path, "HOME": folder}
+        # The same Docker as for the checks before. The settings in the home folder can choose one.
+        env |= {name: value for name, value in os.environ.items() if name.startswith("DOCKER_")}
+        env.setdefault("DOCKER_CONFIG", str(Path.home() / ".docker"))
         script = "set -euo pipefail\n" + "\n".join(steps)
         done = subprocess.run(
             ["bash", "-c", script], cwd=home, env=env, capture_output=True, text=True, timeout=SECONDS,
@@ -73,7 +78,7 @@ def check_output(output: str) -> None:
 
 
 def install_guide(lab) -> None:
-    for kind, name in (("container", "anvaydb"), ("volume", "anvaydb-demo")):
+    for kind, name in (("container", NAME), ("volume", NAME)):
         if lab.run(kind, "inspect", name, check=False).returncode == 0:
             raise AssertionError(f"there is a {kind} named {name} already, which this must not touch")
     steps = commands(GUIDE.read_text())
@@ -84,9 +89,9 @@ def install_guide(lab) -> None:
         check_output(run(lab.docker, list(steps.values())))
     finally:
         # Left only if a step failed. Another's container may have taken the name meanwhile.
-        if lab.run("inspect", "-f", "{{.Config.Image}}", "anvaydb", check=False).stdout.strip() == lab.image:
-            lab.run("rm", "-f", "anvaydb")
-            lab.run("volume", "rm", "-f", "anvaydb-demo")
+        if lab.run("inspect", "-f", "{{.Config.Image}}", NAME, check=False).stdout.strip() == lab.image:
+            lab.run("rm", "-f", NAME)
+            lab.run("volume", "rm", "-f", NAME)
 
 
 def parts(lab) -> None:

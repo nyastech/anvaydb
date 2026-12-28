@@ -6,7 +6,7 @@ mod limits;
 mod state;
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use uuid::Uuid;
 
 pub use self::change::Change;
 pub use self::limits::{Copied, Copies};
-use self::state::{ScopeKey, Slot, State};
+use self::state::{Lent, ScopeKey, Slot, State};
 use super::UnitVector;
 use super::rounded::{Fit, Rounded};
 
@@ -66,8 +66,7 @@ pub struct Copy {
     groups: Vec<Arc<Group>>,
     places: HashMap<Uuid, usize>,
     skipped: HashSet<Uuid>,
-    /// Searches that use its groups share this. It is the most that one of them can hold.
-    in_use: Arc<AtomicUsize>,
+    lent: Lent,
 }
 
 impl Copy {
@@ -84,16 +83,12 @@ impl Copy {
         self.places.len()
     }
 
-    /// Notes that a search holds all that is in the copy now.
-    fn lend(&self) -> Arc<AtomicUsize> {
-        self.in_use.store(self.held().max(self.bytes()), Ordering::Relaxed);
-        Arc::clone(&self.in_use)
-    }
-
-    /// What searches may hold. That can be more than is left of the copy.
-    fn held(&self) -> usize {
-        let is_lent = Arc::strong_count(&self.in_use) > 1;
-        if is_lent { self.in_use.load(Ordering::Relaxed) } else { 0 }
+    /// Notes that a search holds all that is in the copy now, until this is dropped.
+    fn lend(&mut self) -> Arc<()> {
+        let search = Arc::default();
+        self.lent.0.retain(|(search, _)| search.strong_count() > 0);
+        self.lent.0.push((Arc::downgrade(&search), self.bytes()));
+        search
     }
 
     /// Also those without a vector.
@@ -179,7 +174,7 @@ pub struct View {
     /// Events that a write is changing now. The copy has that already, but the store may not,
     /// so only the store can tell what they are like.
     pub changing: Vec<Uuid>,
-    _in_use: Arc<AtomicUsize>,
+    _in_use: Arc<()>,
 }
 
 impl View {
@@ -214,7 +209,7 @@ pub struct Load<'a> {
     scope: ScopeKey,
     number: u64,
     /// Its memory is taken until this is gone, also if the slot is not there any more.
-    _in_use: Arc<AtomicUsize>,
+    _in_use: Arc<()>,
 }
 
 impl Load<'_> {

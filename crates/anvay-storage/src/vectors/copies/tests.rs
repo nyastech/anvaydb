@@ -141,8 +141,11 @@ fn v06b_03_what_a_search_holds_counts_after_most_of_it_was_removed() {
         write(&cache, 0..removed, true);
         assert_eq!(cache.totals(), Copied { scopes, bytes: limits.bytes, ..Copied::default() });
         assert!(cache.start(b"other", [10, 0], 8).is_none());
+        // One that begins now holds only what is left.
+        let later = cache.view(b"scope", || ());
         drop(search);
         assert_eq!(cache.totals().bytes, scopes * size(12, 0, 8));
+        drop(later);
         cache.clear();
     }
 }

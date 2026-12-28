@@ -1,13 +1,23 @@
 //! Which copies there are, and the memory they take.
 
 use std::collections::HashMap;
-use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Weak};
+use std::sync::Weak;
 use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
 use super::{Change, Copy};
+
+/// Who uses a copy, and how much of it each can hold. They share it, so the most counts.
+#[derive(Default)]
+pub struct Lent(pub Vec<(Weak<()>, usize)>);
+
+impl Lent {
+    pub fn bytes(&self) -> usize {
+        let used = self.0.iter().filter(|(user, _)| user.strong_count() > 0);
+        used.map(|(_, bytes)| *bytes).max().unwrap_or(0)
+    }
+}
 
 pub enum Slot {
     /// Being read, with the memory that it will take and that the changes meanwhile do. These
@@ -17,7 +27,7 @@ pub enum Slot {
         copy: usize,
         queued: usize,
         changes: Vec<Change>,
-        in_use: Weak<AtomicUsize>,
+        in_use: Weak<()>,
     },
     Ready(Copy, Instant),
 }
@@ -37,7 +47,7 @@ pub struct State {
     /// later.
     pub writing: HashMap<Vec<u8>, Vec<Uuid>>,
     /// The memory of copies that are gone, as long as a search or a load still uses it.
-    pub leaving: Vec<(Weak<AtomicUsize>, usize)>,
+    pub leaving: Vec<Lent>,
     /// The number of the last copy that was begun.
     pub loads: u64,
 }
@@ -52,21 +62,21 @@ impl State {
     }
 
     pub fn leaving(&mut self) -> usize {
-        self.leaving.retain(|(in_use, _)| in_use.strong_count() > 0);
+        self.leaving.retain(|lent| lent.bytes() > 0);
         // Also what was removed from copies that are still there.
         let removed = self.slots.values().map(|slot| match slot {
-            Slot::Ready(copy, _) => copy.held().saturating_sub(copy.bytes()),
+            Slot::Ready(copy, _) => copy.lent.bytes().saturating_sub(copy.bytes()),
             Slot::Loading { .. } => 0,
         });
-        removed.chain(self.leaving.iter().map(|(_, bytes)| *bytes)).sum()
+        removed.chain(self.leaving.iter().map(Lent::bytes)).sum()
     }
 
     /// Drops all of these.
     pub fn drop_slots(&mut self, is_dropped: impl Fn(&ScopeKey, &Slot) -> bool) {
         for (_, slot) in self.slots.extract_if(|key, slot| is_dropped(key, slot)) {
             self.leaving.push(match slot {
-                Slot::Ready(copy, _) => (Arc::downgrade(&copy.in_use), copy.held()),
-                Slot::Loading { copy, queued, in_use, .. } => (in_use, copy + queued),
+                Slot::Ready(copy, _) => copy.lent,
+                Slot::Loading { copy, queued, in_use, .. } => Lent(vec![(in_use, copy + queued)]),
             });
         }
     }
