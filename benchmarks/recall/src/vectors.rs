@@ -171,7 +171,10 @@ pub async fn peak_memory(
     server.wait_searchable().await?;
     let workspace = *workspaces.first().ok_or("no workspace")?;
     for each in workspaces {
-        server.ask(*each, "a").await?.ok_or("a recall failed")?;
+        let answer = server.ask(*each, "a").await?.ok_or("a recall failed")?;
+        if answer.semantic != "ok" {
+            return Err(format!("the vectors were not used: {}", answer.semantic).into());
+        }
     }
     let shared = Arc::clone(&server);
     paced(count, 1_000, move |index, _| {

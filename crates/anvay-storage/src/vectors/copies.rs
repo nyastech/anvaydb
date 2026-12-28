@@ -1,6 +1,8 @@
 //! Small copies of the vectors of large scopes, in memory only. They tell which vectors can
 //! be among the nearest, so that a search has to read only those.
 
+mod limits;
+
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -8,11 +10,12 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+pub use self::limits::{Copied, Copies};
 use super::UnitVector;
 use super::rounded::{Fit, Rounded};
 
 /// Vectors that are kept together. A change copies them if a search is using them.
-const TOGETHER: usize = 128;
+pub const TOGETHER: usize = 128;
 /// Groups grow by so many vectors. Otherwise they could take twice the memory they need.
 const GROWTH: usize = 16;
 /// What an entry takes beside its numbers: its ID, twice, and what is known about it, with the
@@ -20,29 +23,6 @@ const GROWTH: usize = 16;
 const BESIDE: usize = 96;
 /// What an event without a vector takes.
 const SKIPPED: usize = 40;
-
-/// How much memory to use for searching large scopes faster.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Copies {
-    /// For all scopes together.
-    pub bytes: usize,
-    /// Scopes with fewer vectors get no copy. Comparing with all of them is fast enough.
-    pub smallest: usize,
-    /// A copy that was used this recently does not make room for a new one. Otherwise two
-    /// scopes that do not fit together would be copied again and again.
-    pub keep: Duration,
-}
-
-/// What the copies hold now, and how often they were used since the start.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Copied {
-    pub scopes: usize,
-    pub bytes: usize,
-    /// Searches that read only some of the vectors.
-    pub searches: u64,
-    /// Searches that had a copy but still compared with all vectors.
-    pub declined: u64,
-}
 
 /// What a copy knows about one vector.
 #[derive(Debug, Clone, Copy)]
@@ -293,6 +273,14 @@ pub struct Load<'a> {
 }
 
 impl Load<'_> {
+    /// Whether the copy still has its room. Another may take that if not, so whoever reads
+    /// the vectors has to stop.
+    pub fn is_wanted(&self) -> bool {
+        let is_this =
+            |slot: &Slot| matches!(slot, Slot::Loading { number, .. } if *number == self.number);
+        self.cache.state().slots.get(&self.scope).is_some_and(is_this)
+    }
+
     pub fn finish(self, mut copy: Copy) {
         let mut state = self.cache.state();
         // It is gone if the set was dropped or a write has failed meanwhile.

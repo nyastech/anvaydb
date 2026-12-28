@@ -8,7 +8,7 @@ use anvay_core::ScopePath;
 use rocksdb::{DBPinnableSlice, Direction, IteratorMode, ReadOptions, Snapshot};
 use uuid::Uuid;
 
-use super::copies::{Copied, Copy, View};
+use super::copies::{Copied, Copy, TOGETHER, View};
 use super::rounded::{Rounded, average};
 use super::{NUMBER_BYTES, Near, Nearest, SEQUENCE_BYTES, UnitVector, VectorSet, end_of};
 use crate::keys::VECTORS;
@@ -157,7 +157,7 @@ impl Store {
             } else {
                 copy.put(event_id, sequence, &numbers(vector));
             }
-            true
+            !copy.len().is_multiple_of(TOGETHER) || load.is_wanted()
         });
         // The search itself has succeeded, and the next one reports it if it cannot.
         if center.and(read).is_ok() {

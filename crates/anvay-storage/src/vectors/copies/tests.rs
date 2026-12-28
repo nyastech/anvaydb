@@ -72,8 +72,10 @@ fn v06b_03_changes_during_a_load_count_and_a_scope_that_shrinks_gets_no_copy() {
     let before = cache.totals().bytes;
     write(&cache, 10..12, false);
     assert!(cache.totals().bytes > before);
+    assert!(load.is_wanted());
     write(&cache, 12..40, false);
     assert_eq!(cache.totals().bytes, 0, "it does not fit");
+    assert!(!load.is_wanted());
     load.finish(read());
     assert_eq!(cache.totals().scopes, 0);
 }
