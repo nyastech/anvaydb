@@ -20,7 +20,7 @@ use crate::server::{Server, paced};
 use crate::{Args, Result, SEED, Times, copy_to_disk, largest, median};
 
 /// What a recall with the default limit asks for.
-const LIMIT: usize = 30;
+pub const LIMIT: usize = 30;
 /// As many as one step of the server stores.
 const BATCH: usize = 64;
 /// The reference uses 64-bit numbers, so it rounds differently.
@@ -49,7 +49,7 @@ pub struct Measurement {
 }
 
 /// The workspace, ID and vector of an event.
-type Event = (usize, Uuid, Vec<f32>);
+pub type Event = (usize, Uuid, Vec<f32>);
 
 /// Captures the events, and makes their vectors but does not store them.
 pub fn fill(dir: &Path, events: usize, embedder: &Embedder) -> Result<Vec<Event>> {
@@ -89,7 +89,7 @@ pub fn store_all(store: &Store, space: &VectorSpace, events: &[Event]) -> Result
     Ok(set)
 }
 
-fn login(store: &Store, tenant: usize) -> Result<Identity> {
+pub fn login(store: &Store, tenant: usize) -> Result<Identity> {
     Ok(store.authenticate(&data::token(tenant), anvay_core::Timestamp::from_micros(0))?)
 }
 
@@ -101,7 +101,7 @@ fn cosine(left: &[f32], right: &[f32]) -> f64 {
 }
 
 /// Whether `found` is what comparing with every vector gives.
-fn is_exact(own: &[&Event], query: &[f32], found: &[Uuid]) -> bool {
+pub fn is_exact(own: &[&Event], query: &[f32], found: &[Uuid]) -> bool {
     let mut all: Vec<(f64, Uuid)> =
         own.iter().map(|(_, id, vector)| (cosine(query, vector), *id)).collect();
     all.retain(|(cosine, _)| *cosine > 0.0);
@@ -163,7 +163,7 @@ fn folder_bytes(dir: &Path) -> Result<u64> {
 }
 
 /// Recalls of the largest workspace, as fast as a few clients can.
-async fn peak_memory(args: &Args, dir: &Path, workspace: usize, count: usize) -> Result<u64> {
+pub async fn peak_memory(args: &Args, dir: &Path, workspace: usize, count: usize) -> Result<u64> {
     let url = provider::start(Duration::ZERO).await?;
     let server = Arc::new(Server::start_with(&args.server, dir, Some(&url))?);
     server.wait_searchable().await?;

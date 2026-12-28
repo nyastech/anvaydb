@@ -1,0 +1,44 @@
+seed = 20261224
+# Vectors in each scope. All are in one store.
+copied_scopes = [100000, 30000, 10000, 3000, 1000, 300]
+# Smaller ones get no copy.
+smallest_copy = 1000
+# How similar any two texts are.
+shapes = ["apart", "close"]
+runs_per_shape = 2
+queries_per_scope = 300
+# The independent search checks one query in so many.
+checked_one_in = 10
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "copy_runs"
+min = 4
+
+[[gate]]
+metric = "copy_largest_scope"
+min = 100000
+
+[[gate]]
+metric = "copy_mismatches"
+max = 0
+
+[[gate]]
+metric = "copy_query_p95_ms"
+max = 50
+
+[[gate]]
+metric = "copy_slower_groups"
+max = 0
+
+[[gate]]
+metric = "copy_first_search_ms"
+max = 3000
+
+[[gate]]
+metric = "copy_declined_share"
+max = 0.05
+
+[[gate]]
+metric = "copy_peak_rss_mib"
+max = 1024

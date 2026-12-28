@@ -46,9 +46,9 @@ impl Random {
     /// differ by less than a copy can tell, and some have one very large number.
     fn vector(&mut self) -> Vec<f32> {
         let mut center = Self(1 + self.below(3) as u64);
-        let own = [0.0, 1e-5, 1e-3, 0.3, 3.0][self.below(5)];
+        let own: f32 = [0.0, 1e-5, 1e-3, 0.3, 3.0][self.below(5)];
         let mut vector: Vec<_> =
-            (0..DIMENSION).map(|_| center.number() + own * self.number()).collect();
+            (0..DIMENSION).map(|_| own.mul_add(self.number(), center.number())).collect();
         if self.below(10) == 0 {
             vector[7] = 40.0;
         }
@@ -127,7 +127,7 @@ fn v06b_01_a_copy_that_follows_changes_gives_the_same_results_as_all_vectors() {
     let dir = tempdir().unwrap();
     let (mut random, mut present) = (Random(77), Vec::new());
     let [mut searches, mut declined] = [0; 2];
-    tenant_with_access(&open(dir.path(), None), "token");
+    tenant_with_access(&support::open(dir.path()), "token");
     for round in 0..8 {
         let store = open(dir.path(), Some(ENOUGH));
         let caller = login(&store, "token");

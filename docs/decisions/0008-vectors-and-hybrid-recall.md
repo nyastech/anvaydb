@@ -67,8 +67,8 @@ Status: accepted for phase 4.
   model refuses count as handled, so their old vectors are deleted too.
 
 ## Searching
-- Search is exact: it compares the query with every vector of the scope. An
-  approximate index comes in phase 8, measured against this one.
+- Search is exact: it compares the query with every vector of the scope. Large
+  scopes get a copy in memory that makes this faster, see decision 0016.
 - Results are ordered by cosine similarity, then the highest event ID. Only
   similarities above a minimum count, 0 unless the operator sets one.
 - Both searches give up to the limit plus 20 candidates. They are merged by

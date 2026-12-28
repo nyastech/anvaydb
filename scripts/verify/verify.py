@@ -905,6 +905,49 @@ def nearest_rank(values: list, percent: int) -> float:
     return sorted(values)[math.ceil(len(values) * percent / 100) - 1]
 
 
+def problem_in_copies(workload: dict, run: dict) -> str | None:
+    """Every scope of the workload must have been searched with and without a copy."""
+    name, groups = f"run {run['run']} of {run['shape']}", run["groups"]
+    if [group["vectors"] for group in groups] != workload["copied_scopes"]:
+        return f"{name} did not measure the workload"
+    queries = workload["queries_per_scope"]
+    for group in groups:
+        if group["queries"] != queries or group["checked"] * workload["checked_one_in"] != queries:
+            return f"{name} did not ask every query"
+        counts = [group[count] for count in ("mismatches", "wrong", "declined")]
+        if not all(type(count) is int and 0 <= count <= queries for count in counts):
+            return f"{name} holds an unusable count"
+        times = [group["first_ms"], *(group[way][part] for way in ("with", "without") for part in ("p50", "p95", "p99"))]
+        if not all(is_time(time) for time in times):
+            return f"{name} holds an unusable time"
+    return None if is_count(run["copied_bytes"]) and is_count(run["peak_rss_kib"]) else f"{name} holds an unusable size"
+
+
+def check_copies(workload: dict, runs: list, graphs: list, metrics: dict) -> list[str]:
+    each = [(shape, run) for shape in workload["shapes"] for run in range(workload["runs_per_shape"])]
+    if [(run["shape"], run["run"]) for run in runs] != each:
+        return ["raw report does not hold each run exactly once"]
+    for run in runs:
+        if problem := problem_in_copies(workload, run):
+            return [problem]
+    compared = [(graph["shape"], graph["vectors"]) for graph in graphs]
+    if compared != [(shape, size) for shape in workload["shapes"] for size in workload["copied_scopes"]]:
+        return ["raw report does not compare every scope with a graph"]
+    groups = [group for run in runs for group in run["groups"]]
+    copied = [group for group in groups if group["vectors"] >= workload["smallest_copy"]]
+    most = max(workload["copied_scopes"])
+    return unlike(metrics, {
+        "copy_runs": len(runs),
+        "copy_largest_scope": most,
+        "copy_mismatches": sum(group["mismatches"] + group["wrong"] for group in groups),
+        "copy_query_p95_ms": max(group["with"]["p95"] for group in groups if group["vectors"] == most),
+        "copy_slower_groups": sum(group["with"]["p95"] >= group["without"]["p95"] for group in copied),
+        "copy_first_search_ms": max(group["first_ms"] for group in copied),
+        "copy_declined_share": sum(group["declined"] for group in copied) / sum(group["queries"] for group in copied),
+        "copy_peak_rss_mib": max(run["peak_rss_kib"] for run in runs) / 1024,
+    })
+
+
 def check_raw(
     ref: str, folder: str, names: list[str], workload: dict, metrics: dict, baseline: str | None
 ) -> list[str]:
@@ -915,6 +958,7 @@ def check_raw(
     facts, changes, erasures, model = [], [], [], []
     beliefs, decided, answers, restores = [], [], [], []
     transfers, histories, builds, scales = [], [], [], []
+    copies, graphs = [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -945,6 +989,8 @@ def check_raw(
         transfers += report.get("transfers", [])
         builds += report.get("builds", [])
         scales += [report["scale"]] if report.get("scale") else []
+        copies += report.get("copies", [])
+        graphs += report.get("graphs", [])
         histories += report.get("histories", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
@@ -976,6 +1022,8 @@ def check_raw(
         return check_backlogs(workload, backlogs, metrics)
     if "scale_events" in workload:
         return check_scale(workload, builds, scales, metrics)
+    if "copied_scopes" in workload:
+        return check_copies(workload, copies, graphs, metrics)
     if "profiles" in workload:
         return check_index(workload, index, metrics)
     if "events_per_run" in workload:

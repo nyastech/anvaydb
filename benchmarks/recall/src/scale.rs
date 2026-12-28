@@ -144,7 +144,9 @@ async fn finds(server: &Server, event: &Captured, word: &str) -> Result<(usize, 
     let found = server.recall(event.workspace, word).await?.ok_or("a recall was not answered")?;
     let id = event.id.to_string();
     let is_it = |found: &&Value| found.get("id").and_then(Value::as_str) == Some(&id);
-    let times = found.iter().filter(is_it).count();
+    // What says that it is from elsewhere counts as another.
+    let foreign = judge(&found, event.workspace).1;
+    let times = found.iter().filter(is_it).count().saturating_sub(foreign);
     Ok((times, found.len() - times))
 }
 
