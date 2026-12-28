@@ -1,0 +1,46 @@
+seed = 20261228
+clean_installs = 5
+restarts_per_install = 1
+network_after_dependency_fetch = false
+container_starts = 5
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "clean_install_failures"
+max = 0
+
+[[gate]]
+metric = "clean_install_runs"
+min = 5
+
+[[gate]]
+metric = "restarts"
+min = 5
+
+[[gate]]
+metric = "reused_compiled_dependencies"
+max = 0
+
+[[gate]]
+metric = "startup_ms"
+max = 5000
+
+[[gate]]
+metric = "idle_rss_mib"
+max = 256
+
+[[gate]]
+metric = "container_starts"
+min = 5
+
+[[gate]]
+metric = "container_ready_ms"
+max = 5000
+
+[[gate]]
+metric = "container_idle_rss_mib"
+max = 256
+
+[[gate]]
+metric = "image_bytes"
+max = 104857600

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """V09a-13 and V09a-14: builds the image and runs the documented container
-example on it. Also measures clean starts, and runs V11 of `disks.py` and V12a of `transfers.py`. Writes JUnit and metrics for the
-evidence record. Every container, volume and image it makes is removed again."""
+example on it. Also measures clean starts, and runs V01b of `guide.py`,
+V11 of `disks.py` and V12a of `transfers.py`. Writes JUnit and metrics for the evidence record. Every container, volume and image it makes is removed again."""
 
 import argparse
 import json
@@ -19,6 +19,8 @@ from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 import disks
+import guide
+import test_release
 import transfers
 
 CHECKOUT = Path(__file__).resolve().parents[2]
@@ -247,18 +249,24 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--starts", type=int, default=5)
+    parser.add_argument("--image", help="test this one, which is there already, and keep it")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     # So that a run that is stopped also removes what it made.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
     lab = Lab()
+    if args.image:
+        lab.image = args.image
     failures, cases, starts = 0, [], []
     try:
-        lab.build()
+        if not args.image:
+            lab.build()
         size = int(lab.run("image", "inspect", "-f", "{{.Size}}", lab.image).stdout)
         for name, case in (
             ("v09a_13_the_documented_container_example_works", documented_example),
             ("v09a_14_the_container_is_safe_by_default", safe_defaults),
+            *guide.CASES,
+            *test_release.CASES,
             *disks.CASES,
             *transfers.CASES,
         ):
@@ -276,7 +284,7 @@ def main() -> int:
             cases.append(f'<testcase classname="container" name="{name}" time="{seconds:.3f}">{failure}</testcase>')
         starts = [clean_start(lab) for _ in range(args.starts)]
     finally:
-        lab.clean()
+        lab.clear() if args.image else lab.clean()
     suite = f'<testsuite name="container" tests="{len(cases)}" failures="{failures}">{"".join(cases)}</testsuite>'
     (args.output / "tests.xml").write_text(f"<testsuites>{suite}</testsuites>\n")
     metrics = {

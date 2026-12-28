@@ -15,7 +15,10 @@ without migration.
 
 ## Try it
 
-With Docker:
+[docs/install.md](docs/install.md) installs a released version, step by step. There is none yet: the first
+will be 0.1.0-alpha.1.
+
+To build it yourself with Docker:
 
 ```bash
 export ANVAY_DEMO_TOKEN="$(openssl rand -hex 32)"

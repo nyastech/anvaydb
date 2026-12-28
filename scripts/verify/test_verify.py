@@ -321,6 +321,16 @@ class GateTest(unittest.TestCase):
             with self.subTest(change):
                 self.assertIn(problem, check([changed, runs[1]])[0])
 
+    def test_container_starts_must_support_their_metrics(self):
+        workload = {"container_starts": 2}
+        starts = [{"ready_ms": 5.0, "idle_rss_mib": 20.0}, {"ready_ms": 7.0, "idle_rss_mib": 19.0}]
+        metrics = {"container_starts": 2, "container_ready_ms": 7.0, "container_idle_rss_mib": 20.0}
+        self.assertEqual(verify.check_containers(workload, starts, metrics), [])
+        for name in metrics:
+            self.assertTrue(verify.check_containers(workload, starts, metrics | {name: 1}), name)
+        self.assertTrue(verify.check_containers(workload, starts[:1], metrics))
+        self.assertTrue(verify.check_containers(workload, [starts[0], starts[1] | {"ready_ms": 0}], metrics))
+
     def test_scale_reports_must_support_their_metrics(self):
         workload = {
             "index_builds": 2, "scale_events": 100, "queries_per_build": 5, "steady_seconds": 10,

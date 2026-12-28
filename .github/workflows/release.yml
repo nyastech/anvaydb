@@ -1,0 +1,104 @@
+# Runs only for a version tag, which only a maintainer pushes. Each image is tested before it
+# gets the name of the version. The release itself stays a draft until a maintainer publishes it.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/nyastech/anvaydb
+
+jobs:
+  image:
+    name: Image (${{ matrix.arch }})
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the tag
+        run: |
+          python3 scripts/release/files.py --tag "${GITHUB_REF_NAME}"
+          # Only what was merged, and so has passed the gate, is released.
+          git merge-base --is-ancestor "${GITHUB_SHA}" origin/main
+          ./bolt verify --merged
+      - name: Build
+        run: |
+          docker build --build-arg VERSION="${GITHUB_REF_NAME#v}" --build-arg REVISION="${GITHUB_SHA}" \
+            -t "${IMAGE}:build-${GITHUB_SHA}-${{ matrix.arch }}" .
+      - name: Test exactly this image
+        run: ./bolt container --image "${IMAGE}:build-${GITHUB_SHA}-${{ matrix.arch }}"
+      - name: Push
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin <<<"${TOKEN}"
+          docker push "${IMAGE}:build-${GITHUB_SHA}-${{ matrix.arch }}"
+
+  publish:
+    name: Sign and draft the release
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.1.7
+      - run: rustup toolchain install
+      - name: Join both images under the version
+        id: join
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin <<<"${TOKEN}"
+          name="${IMAGE}:${GITHUB_REF_NAME#v}"
+          # A version is never replaced.
+          if docker buildx imagetools inspect "${name}" >/dev/null 2>&1; then
+            echo "${name} exists already" >&2
+            exit 1
+          fi
+          docker buildx imagetools create -t "${name}" \
+            "${IMAGE}:build-${GITHUB_SHA}-amd64" "${IMAGE}:build-${GITHUB_SHA}-arm64"
+          digest="$(docker buildx imagetools inspect "${name}" --format '{{.Manifest.Digest}}')"
+          echo "digest=${digest}" >>"${GITHUB_OUTPUT}"
+      - name: Make the files of the release
+        run: |
+          python3 scripts/release/files.py --tag "${GITHUB_REF_NAME}" \
+            --digest "${{ steps.join.outputs.digest }}" --output release
+      - name: Sign the image and the checksums
+        run: |
+          cosign sign --yes --recursive "${IMAGE}@${{ steps.join.outputs.digest }}"
+          cosign sign-blob --yes --bundle release/SHA256SUMS.sigstore.json release/SHA256SUMS
+      - name: Check the signature as the guide says
+        run: python3 scripts/verify/guide.py --signature
+      - name: Draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" release/* --draft --prerelease --verify-tag \
+            --title "AnvayDB ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md

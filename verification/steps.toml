@@ -116,3 +116,9 @@ id = "V06b"
 parent = "V06"
 phase = 8
 title = "Faster search among many vectors"
+
+[[step]]
+id = "V01b"
+parent = "V01"
+phase = 8
+title = "Release files and the install guide"

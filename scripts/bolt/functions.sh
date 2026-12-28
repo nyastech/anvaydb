@@ -53,7 +53,7 @@ check_static() {
     pids+=("$!")
     cargo deny --log-level error check &
     pids+=("$!")
-    (cd scripts/verify && python3 -m unittest -q test_verify) &
+    (cd scripts/verify && python3 -m unittest -q test_verify test_release) &
     pids+=("$!")
     for pid in "${pids[@]}"; do
         wait "${pid}" || failed=1
