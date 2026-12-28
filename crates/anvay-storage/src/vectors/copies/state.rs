@@ -76,7 +76,8 @@ impl State {
         for (_, slot) in self.slots.extract_if(|key, slot| is_dropped(key, slot)) {
             self.leaving.push(match slot {
                 Slot::Ready(copy, _) => copy.lent,
-                Slot::Loading { copy, queued, in_use, .. } => Lent(vec![(in_use, copy + queued)]),
+                // The changes are gone with it.
+                Slot::Loading { copy, in_use, .. } => Lent(vec![(in_use, copy)]),
             });
         }
     }

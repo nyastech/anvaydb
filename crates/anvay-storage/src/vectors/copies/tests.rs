@@ -75,8 +75,8 @@ fn v06b_03_changes_during_a_load_count_and_a_scope_that_shrinks_gets_no_copy() {
     assert!(load.has_room(&read()));
     write(&cache, 12..40, false);
     assert!(!load.has_room(&read()), "it does not fit");
-    // Whoever reads it still has the memory until then.
-    assert!(cache.totals().bytes > 0);
+    // Whoever reads it still has the memory until then, but the changes are gone.
+    assert_eq!(cache.totals().bytes, before);
     load.finish(read());
     assert_eq!((cache.totals().scopes, cache.totals().bytes), (0, 0));
 }
