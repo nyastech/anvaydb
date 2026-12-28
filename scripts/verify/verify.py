@@ -418,6 +418,15 @@ def check_index(workload: dict, runs: list, metrics: dict) -> list[str]:
     })
 
 
+def problem_in_times(name: str, kind: dict) -> str | None:
+    times, summary = kind["all_ms"], kind["times"]
+    if kind["count"] != len(times) or not times or not all(is_time(time) for time in times):
+        return f"the {name} holds unusable times"
+    if any(nearest_rank(times, share) != summary[f"p{share}"] for share in (50, 95, 99)):
+        return f"the times of the {name} do not support its summary"
+    return None
+
+
 def problem_in_load(name: str, load: dict, seconds: int, per_second: int) -> str | None:
     """Every request must have been sent, and its times must support the summary."""
     if load["seconds"] != seconds or load["requests_per_second"] != per_second:
@@ -426,11 +435,8 @@ def problem_in_load(name: str, load: dict, seconds: int, per_second: int) -> str
         return f"the {name} load holds an unusable count"
     kinds = [load[kind] for kind in ("recall", "batch", "capture", "visible")]
     for kind in kinds:
-        times, summary = kind["all_ms"], kind["times"]
-        if kind["count"] != len(times) or not times or not all(is_time(time) for time in times):
-            return f"the {name} load holds unusable times"
-        if any(nearest_rank(times, share) != summary[f"p{share}"] for share in (50, 95, 99)):
-            return f"the times of the {name} load do not support its summary"
+        if problem := problem_in_times(f"{name} load", kind):
+            return problem
     sent = seconds * per_second
     recalls, batches, captures, visible = (kind["count"] for kind in kinds)
     if recalls + batches + captures + load["failed"] != sent:
@@ -461,10 +467,13 @@ def check_scale(workload: dict, builds: list, scales: list, metrics: dict) -> li
         return ["not every acknowledged event was looked up"]
     if scale["looked_for"] != sum(load["visible"]["count"] + load["never_visible"] for load in (steady, burst)):
         return ["not every followed event was searched for"]
-    if len(scale["starts"]) != workload["cold_starts"] or not all(
-        is_time(start["searchable_s"]) and len(start["first"]["all_ms"]) == 100 for start in scale["starts"]
-    ):
+    if len(scale["starts"]) != workload["cold_starts"]:
         return ["raw report does not hold every start"]
+    for start in scale["starts"]:
+        if problem := problem_in_times("cold start", start["first"]):
+            return [problem]
+        if start["first"]["count"] != 100 or not is_time(start["searchable_s"]) or type(start["unauthorized"]) is not int:
+            return ["a cold start was not measured"]
     if not all(is_count(scale[name]) for name in ("store_bytes_before", "store_bytes_after", "peak_rss_kib")):
         return ["raw report holds an unusable size"]
     p99 = lambda load: nearest_rank(load["recall"]["all_ms"] + load["batch"]["all_ms"], 99)
@@ -476,7 +485,7 @@ def check_scale(workload: dict, builds: list, scales: list, metrics: dict) -> li
         "capture_p95_ms": steady["capture"]["times"]["p95"],
         "visible_p95_ms": steady["visible"]["times"]["p95"],
         "failed_requests": sum(load["failed"] + load["never_visible"] for load in (steady, burst)),
-        "unauthorized_results": steady["unauthorized"] + burst["unauthorized"],
+        "unauthorized_results": sum(part["unauthorized"] for part in (steady, burst, *scale["starts"])),
         "lost_events": scale["lost"],
         "wrongly_found": scale["wrongly_found"],
         "cold_start_s": max(start["searchable_s"] for start in scale["starts"]),

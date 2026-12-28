@@ -98,6 +98,8 @@ struct Start {
     searchable_s: f64,
     /// The first recalls after that, in order.
     first: Requests,
+    /// Results of all these recalls from another workspace or tenant.
+    unauthorized: usize,
 }
 
 #[derive(Serialize)]
@@ -306,21 +308,23 @@ async fn start(args: &Args, dir: &Path, seed: u64) -> Result<(Server, Start)> {
     let server = Server::start(&args.server, dir)?;
     server.wait_searchable().await?;
     // Only this has to read events. Most workspaces and texts have the first word.
-    let found = server.recall(0, &data::word(0)).await?;
-    if found.is_none_or(|events| events.is_empty()) {
+    let found = server.recall(0, &data::word(0)).await?.unwrap_or_default();
+    if found.is_empty() {
         return Err("nothing was found after a start".into());
     }
     let searchable_s = started.elapsed().as_secs_f64();
     let mut random = Random::new(seed);
+    let mut unauthorized = judge(&found, 0).1;
     let mut times = Vec::new();
     for _ in 0..100 {
         let workspace = random.skewed(WORKSPACES);
         let query = data::words(&mut random, 3);
         let asked = Instant::now();
-        server.recall(workspace, &query).await?.ok_or("a recall after a start failed")?;
+        let found = server.recall(workspace, &query).await?;
         times.push(asked.elapsed());
+        unauthorized += judge(&found.ok_or("a recall after a start failed")?, workspace).1;
     }
-    Ok((server, Start { searchable_s, first: Requests::of(times) }))
+    Ok((server, Start { searchable_s, first: Requests::of(times), unauthorized }))
 }
 
 /// How many of the events are lost, how many were searched for, and how many of those were not
@@ -423,7 +427,8 @@ pub fn metrics(report: &Report) -> Value {
         "capture_p95_ms": scale.steady.capture.times.p95,
         "visible_p95_ms": scale.steady.visible.times.p95,
         "failed_requests": loads.map(|load| load.failed + load.never_visible).iter().sum::<usize>(),
-        "unauthorized_results": loads.map(|load| load.unauthorized).iter().sum::<usize>(),
+        "unauthorized_results": loads.map(|load| load.unauthorized).iter().sum::<usize>()
+            + scale.starts.iter().map(|start| start.unauthorized).sum::<usize>(),
         "lost_events": scale.lost,
         "wrongly_found": scale.wrongly_found,
         "cold_start_s": largest(scale.starts.iter().map(|start| start.searchable_s)),

@@ -291,7 +291,7 @@ class GateTest(unittest.TestCase):
             "server_cpu_s": 0.5,
         }
         burst = load | {"seconds": 5, "requests_per_second": 50}
-        start = lambda seconds: {"searchable_s": seconds, "first": kind(100, 9.0)}
+        start = lambda seconds: {"searchable_s": seconds, "first": kind(100, 9.0), "unauthorized": 0}
         scale = {
             "events": 100, "steady": load, "burst": burst, "starts": [start(0.5), start(0.7)],
             "captured": 100, "lost": 0, "looked_for": 10, "wrongly_found": 0, "store_bytes_before": 9,
@@ -324,6 +324,9 @@ class GateTest(unittest.TestCase):
             ({"captured": 99}, "looked up"),
             ({"looked_for": 9}, "searched for"),
             ({"starts": [start(0.7)]}, "every start"),
+            ({"starts": [start(0.7), start(0.5) | {"first": kind(99, 9.0)}]}, "not measured"),
+            ({"starts": [start(0.7), start(0.5) | {"first": kind(100, None)}]}, "unusable times"),
+            ({"starts": [start(0.7), start(0.5) | {"unauthorized": 1}]}, "unauthorized_results"),
             ({"steady": load | {"visible": kind(4, 600.0), "never_visible": 1}}, "failed_requests"),
             ({"lost": 1}, "lost_events"),
             ({"peak_rss_kib": 0}, "unusable size"),

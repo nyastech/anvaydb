@@ -61,8 +61,10 @@ impl<'a> Target<'a> {
     pub fn create(&mut self, name: &str) -> io::Result<File> {
         let path = self.path.join(name);
         let file = OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path)?;
-        self.made.push((path, file.try_clone()?));
-        Ok(file)
+        // Known before anything can fail, or nothing would remove it.
+        let other = file.try_clone();
+        self.made.push((path, file));
+        other
     }
 
     /// Removes what was made, the last first, and nothing that somebody else has put there. If
