@@ -305,6 +305,7 @@ async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
     let ServeOptions { backup_interval, forget_backups, .. } = options;
     let places = places.places(&data_dir).await?;
     // Checked before the store opens, so a refused start changes no files.
+    let copies = embedding.copies();
     let (provider, suggester) = (embedding.provider()?, suggestion.suggester()?);
     let demo_token = demo_token(profile)?;
     // Bound first, so a busy address changes neither the store nor its access.
@@ -313,9 +314,8 @@ async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
         Some(address) => Some(TcpListener::bind(address).await?),
         None => None,
     };
-    let store =
-        Store::open(&data_dir, Options { vectors: provider.is_some(), ..Options::default() })?;
-    let store = Arc::new(store);
+    let options = Options { vectors: provider.is_some(), copies, ..Options::default() };
+    let store = Arc::new(Store::open(&data_dir, options)?);
     // Before anything is changed here, since another copy of the store may be the one to use.
     let backups = backups(&store, places, backup_interval, &keep, forget_backups).await?;
     set_demo_access(&store, demo_token.as_deref())?;

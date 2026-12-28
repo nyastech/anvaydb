@@ -1,0 +1,198 @@
+//! Exact search among the vectors of one scope. See
+//! `docs/decisions/0016-faster-vector-search.md`.
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+use anvay_core::ScopePath;
+use rocksdb::{Direction, IteratorMode, ReadOptions};
+use uuid::Uuid;
+
+use super::copies::{Copied, Copy, Entry, Rounded, View};
+use super::{NUMBER_BYTES, Near, Nearest, SEQUENCE_BYTES, UnitVector, VectorSet, end_of};
+use crate::keys::VECTORS;
+use crate::{Store, StoreError};
+
+/// Scans run in order, so reading ahead saves waiting for the disk.
+const READ_AHEAD: usize = 1024 * 1024;
+/// Vectors read at once. Few searches need more than two times this.
+const READ_TOGETHER: usize = 32;
+/// Reading one vector costs as much as comparing with about eight in a row. A search that
+/// would need more than its share compares with all of them.
+const SHARE: usize = 8;
+const MOST_READ: usize = 1_024;
+
+/// The best so far, at most `limit`.
+struct Best {
+    heap: BinaryHeap<Reverse<Near>>,
+    limit: usize,
+    minimum: f32,
+}
+
+impl Best {
+    fn new(limit: usize, minimum: f32) -> Self {
+        Self { heap: BinaryHeap::with_capacity(limit + 1), limit, minimum }
+    }
+
+    fn add(&mut self, near: Near) {
+        if near.similarity > self.minimum {
+            self.heap.push(Reverse(near));
+            if self.heap.len() > self.limit {
+                self.heap.pop();
+            }
+        }
+    }
+
+    /// Whether nothing with at most this similarity can still get in. An equal one can, if
+    /// its ID is higher.
+    fn is_closed_to(&self, similarity: f32) -> bool {
+        self.heap.len() == self.limit
+            && self.heap.peek().is_none_or(|Reverse(worst)| similarity < worst.similarity)
+    }
+
+    fn into_nearest(self, skipped: bool) -> Nearest {
+        let found = self.heap.into_sorted_vec().into_iter().map(|Reverse(near)| near).collect();
+        Nearest { found, skipped }
+    }
+}
+
+/// The change number of a stored vector and its numbers, which are empty if it was skipped.
+fn split(value: &[u8], dimension: usize) -> Result<(u64, &[u8]), StoreError> {
+    let (sequence, vector) =
+        value.split_first_chunk::<SEQUENCE_BYTES>().ok_or(StoreError::Corrupt)?;
+    if !vector.is_empty() && vector.len() != dimension * NUMBER_BYTES {
+        return Err(StoreError::Corrupt);
+    }
+    Ok((u64::from_le_bytes(*sequence), vector))
+}
+
+impl Store {
+    /// Compares the query with every vector of exactly this scope, and returns up
+    /// to `limit` that are more similar than `minimum`. It checks no access.
+    ///
+    /// # Errors
+    /// Fails if the query has another dimension, or a vector cannot be read.
+    pub fn nearest(
+        &self, set: &VectorSet, tenant: Uuid, scope: &ScopePath, query: &UnitVector, limit: usize,
+        minimum: f32,
+    ) -> Result<Nearest, StoreError> {
+        let dimension = set.space.dimension;
+        if query.dimension() != dimension {
+            return Err(StoreError::Inconsistent("the query has another dimension"));
+        }
+        let prefix = set.scope_key(tenant, scope).into_bytes();
+        let best = || Best::new(limit, minimum);
+        if let Some(view) = self.copies.view(&prefix) {
+            let nearest = self.nearest_by_copy(&prefix, &view, query, best())?;
+            self.copies.count(nearest.is_some());
+            if let Some(nearest) = nearest {
+                return Ok(nearest);
+            }
+        }
+        let (mut best, mut skipped, mut count) = (best(), false, 0);
+        self.each_vector(&prefix, dimension, |event_id, sequence, vector| {
+            if vector.is_empty() {
+                skipped = true;
+            } else {
+                count += 1;
+                best.add(Near { event_id, sequence, similarity: query.similarity(vector) });
+            }
+        })?;
+        self.copy_scope(&prefix, count, dimension);
+        Ok(best.into_nearest(skipped))
+    }
+
+    /// How the copies of large scopes are used.
+    #[must_use]
+    pub fn copied_vectors(&self) -> Copied {
+        self.copies.totals()
+    }
+
+    fn each_vector(
+        &self, prefix: &[u8], dimension: usize, mut each: impl FnMut(Uuid, u64, &[u8]),
+    ) -> Result<(), StoreError> {
+        let mut options = ReadOptions::default();
+        // A large scope would push everything else out of the cache.
+        options.fill_cache(false);
+        options.set_readahead_size(READ_AHEAD);
+        options.set_iterate_upper_bound(end_of(prefix.to_vec()));
+        let mode = IteratorMode::From(prefix, Direction::Forward);
+        for entry in self.db.iterator_cf_opt(self.family(VECTORS)?, options, mode) {
+            let (key, value) = entry?;
+            let id = key.strip_prefix(prefix).ok_or(StoreError::Corrupt)?;
+            let event_id = Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)?;
+            let (sequence, vector) = split(&value, dimension)?;
+            each(event_id, sequence, vector);
+        }
+        Ok(())
+    }
+
+    /// Copies a scope for the next searches, if it is large and there is room.
+    fn copy_scope(&self, prefix: &[u8], count: usize, dimension: usize) {
+        let Some(load) = self.copies.start(prefix, count, dimension) else { return };
+        let mut copy = Copy::new(dimension);
+        let mut numbers = Vec::with_capacity(dimension);
+        let read = self.each_vector(prefix, dimension, |event_id, sequence, vector| {
+            if vector.is_empty() {
+                copy.skip(event_id);
+                return;
+            }
+            let (stored, _) = vector.as_chunks::<NUMBER_BYTES>();
+            numbers.clear();
+            numbers.extend(stored.iter().map(|number| f32::from_le_bytes(*number)));
+            copy.put(event_id, sequence, &numbers);
+        });
+        // The search itself has succeeded, and the next one reports it if it cannot.
+        self.copies.finish(prefix, load, read.is_ok().then_some(copy));
+    }
+
+    /// The same result as comparing with every vector, but read are only those that can be
+    /// in it. Returns nothing if the copy cannot tell.
+    fn nearest_by_copy(
+        &self, prefix: &[u8], view: &View, query: &UnitVector, mut best: Best,
+    ) -> Result<Option<Nearest>, StoreError> {
+        let mut possible = view.possible(&Rounded::new(query), best.minimum);
+        let most = (view.len() / SHARE).min(MOST_READ);
+        // The highest bound first, so that the search can end early.
+        let mut beyond = None;
+        if most < possible.len() {
+            let (_, next, _) = possible.select_nth_unstable_by(most, |a, b| b.0.total_cmp(&a.0));
+            beyond = Some(next.0);
+            possible.truncate(most);
+        }
+        possible.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+        for together in possible.chunks(READ_TOGETHER) {
+            if together.first().is_some_and(|(most, _)| best.is_closed_to(*most)) {
+                return Ok(Some(best.into_nearest(view.skipped)));
+            }
+            if !self.compare(prefix, together, query, &mut best)? {
+                return Ok(None);
+            }
+        }
+        let is_complete = beyond.is_none_or(|most| best.is_closed_to(most));
+        Ok(is_complete.then(|| best.into_nearest(view.skipped)))
+    }
+
+    /// Reads these vectors and compares them. Returns false if one is not what the copy was
+    /// made from, because it has just changed.
+    fn compare(
+        &self, prefix: &[u8], entries: &[(f32, Entry)], query: &UnitVector, best: &mut Best,
+    ) -> Result<bool, StoreError> {
+        let key = |(_, entry): &(f32, Entry)| [prefix, entry.event_id.as_bytes()].concat();
+        let keys: Vec<_> = entries.iter().map(key).collect();
+        let mut options = ReadOptions::default();
+        options.fill_cache(false);
+        let family = self.family(VECTORS)?;
+        let values = self.db.batched_multi_get_cf_opt(family, &keys, false, &options);
+        for ((_, entry), value) in entries.iter().zip(values) {
+            let Some(value) = value? else { return Ok(false) };
+            let (sequence, vector) = split(&value, query.dimension())?;
+            if sequence != entry.sequence || vector.is_empty() {
+                return Ok(false);
+            }
+            let similarity = query.similarity(vector);
+            best.add(Near { event_id: entry.event_id, sequence, similarity });
+        }
+        Ok(true)
+    }
+}
