@@ -923,6 +923,8 @@ def problem_in_copies(workload: dict, run: dict) -> str | None:
         times = [group["first_ms"], *(group[way][part] for way in ("with", "without") for part in ("p50", "p95", "p99"))]
         if not all(is_time(time) for time in times):
             return f"{name} holds an unusable time"
+        if any(not group[way]["p50"] <= group[way]["p95"] <= group[way]["p99"] for way in ("with", "without")):
+            return f"{name} holds contradictory times"
     return None if is_count(run["copied_bytes"]) and is_count(run["peak_rss_kib"]) else f"{name} holds an unusable size"
 
 

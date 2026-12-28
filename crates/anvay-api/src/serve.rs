@@ -9,7 +9,7 @@ use axum::Router;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 use crate::backups::{self, Backups};
 use crate::indexer::Indexer;
@@ -19,6 +19,9 @@ use crate::{Limits, Models, embedder, metrics};
 
 /// How long open requests may take to finish once the server is told to stop.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long jobs may take to end after an error. Each has a limit of its own, but not for a
+/// disk that hangs.
+const AFTER_ERROR: Duration = Duration::from_secs(10);
 
 /// How a server processes jobs and what it allows its clients.
 pub struct Config<P> {
@@ -89,6 +92,26 @@ fn stop_with(
     (stop_all, stopped)
 }
 
+/// Both stop together, so jobs do not wait for slow clients. After an error, the jobs are waited
+/// for too: `RocksDB` aborts if a thread still closes the store while the process exits. But a
+/// disk that hangs must not keep a server that was replaced from ending.
+async fn stop_together<T, E>(
+    work: impl Future<Output = Result<T, E>> + Unpin, mut jobs: impl Future<Output = ()> + Unpin,
+    after_error: Duration,
+) -> Result<T, E> {
+    let mut work = work;
+    let ended = tokio::select! {
+        ended = &mut work => ended,
+        () = &mut jobs => return work.await,
+    };
+    if ended.is_ok() {
+        jobs.await;
+    } else if timeout(after_error, jobs).await.is_err() {
+        tracing::warn!("stopped after an error while jobs still used the store");
+    }
+    ended
+}
+
 async fn until_stopped(
     listener: TcpListener, app: Router, stopped: watch::Receiver<bool>,
 ) -> std::io::Result<()> {
@@ -138,9 +161,36 @@ pub async fn serve<P: Processor>(
         let _ = stop_all.send(true);
         ended
     };
-    // Both stop together, so jobs do not wait for slow clients. After an error, the jobs are
-    // waited for too: RocksDB aborts if a thread still closes the store while the process exits.
-    let (ended, ()) = tokio::join!(Box::pin(work), Box::pin(jobs));
+    let ended = stop_together(Box::pin(work), Box::pin(jobs), AFTER_ERROR).await;
     metrics_server.iter().for_each(JoinHandle::abort);
     ended.map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::future::{pending, ready};
+
+    use super::*;
+
+    const SOON: Duration = Duration::from_millis(50);
+
+    #[tokio::test(start_paused = true)]
+    async fn v10b_11_jobs_that_hang_delay_only_an_orderly_end() {
+        let end = |work: Result<(), ()>| stop_together(ready(work), Box::pin(pending()), SOON);
+        assert_eq!(timeout(2 * SOON, end(Err(()))).await, Ok(Err(())));
+        assert!(timeout(2 * SOON, end(Ok(()))).await.is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn v10b_11_jobs_and_requests_are_both_waited_for() {
+        for (work, jobs) in [(1, 2), (2, 1)] {
+            let work = Box::pin(async move {
+                sleep(work * SOON).await;
+                Err::<(), _>(())
+            });
+            let start = tokio::time::Instant::now();
+            let ended = stop_together(work, Box::pin(sleep(jobs * SOON)), 2 * SOON).await;
+            assert_eq!((ended, start.elapsed() / 2), (Err(()), SOON));
+        }
+    }
 }

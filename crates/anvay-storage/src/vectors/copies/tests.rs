@@ -74,10 +74,11 @@ fn v06b_03_changes_during_a_load_count_and_a_scope_that_shrinks_gets_no_copy() {
     assert!(cache.totals().bytes > before);
     assert!(load.has_room(&read()));
     write(&cache, 12..40, false);
-    assert_eq!(cache.totals().bytes, 0, "it does not fit");
-    assert!(!load.has_room(&read()));
+    assert!(!load.has_room(&read()), "it does not fit");
+    // Whoever reads it still has the memory until then.
+    assert!(cache.totals().bytes > 0);
     load.finish(read());
-    assert_eq!(cache.totals().scopes, 0);
+    assert_eq!((cache.totals().scopes, cache.totals().bytes), (0, 0));
 }
 
 #[test]
@@ -93,5 +94,35 @@ fn v06b_03_a_copy_that_grows_while_it_is_read_needs_room_for_that() {
     assert_eq!(cache.totals().bytes, limits.bytes);
     copy.skip(Uuid::from_u128(20));
     assert!(!load.has_room(&copy));
+    drop(load);
     assert_eq!(cache.totals().bytes, 0);
+}
+
+#[test]
+fn v06b_03_a_copy_that_grows_does_not_take_the_room_of_waiting_changes() {
+    let limits = Copies { bytes: size(20, 0, 8), smallest: 10, keep: Duration::ZERO };
+    let cache = Cache::new(Some(limits));
+    let load = cache.start(b"scope", [10, 0], 8).unwrap();
+    write(&cache, 30..31, false);
+    let mut copy = Copy::new(vec![0.0; 8]);
+    (0..20).for_each(|id| copy.put(Uuid::from_u128(id), 1, &[0.5; 8]));
+    assert!(!load.has_room(&copy));
+}
+
+#[test]
+fn v06b_03_a_copy_that_is_gone_keeps_its_room_while_a_search_uses_it() {
+    let limits = Copies { bytes: size(10, 0, 8), smallest: 10, keep: Duration::ZERO };
+    let cache = Cache::new(Some(limits));
+    let mut copy = Copy::new(vec![0.0; 8]);
+    (0..10).for_each(|id| copy.put(Uuid::from_u128(id), 1, &[0.5; 8]));
+    cache.start(b"scope", [10, 0], 8).unwrap().finish(copy);
+    let search = cache.view(b"scope", || ()).unwrap();
+    // One more does not fit, so this copy goes.
+    write(&cache, 10..11, false);
+    assert_eq!(cache.totals().scopes, 0);
+    assert!(cache.totals().bytes > 0);
+    assert!(cache.start(b"other", [10, 0], 8).is_none());
+    drop(search);
+    assert_eq!(cache.totals().bytes, 0);
+    assert!(cache.start(b"other", [10, 0], 8).is_some());
 }

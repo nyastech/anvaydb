@@ -64,6 +64,8 @@ fn search_during_a_write(is_removal: bool) {
     let update = VectorUpdate { event_id: id, embedded };
     held.is_next.store(true, Ordering::Release);
     thread::scope(|threads| {
+        // Gone if this panics, or the write would wait for good.
+        let held = held;
         let write =
             threads.spawn(|| store.store_vectors(&set, caller.tenant(), sequence, &[update]));
         held.arrival.recv().unwrap();
@@ -151,6 +153,8 @@ fn search_with_a_copy_during_a_write(point: FaultPoint) {
     let copied = store.copied_vectors();
     held.is_next.store(true, Ordering::Release);
     thread::scope(|threads| {
+        // Gone if this panics, or the write would wait for good.
+        let held = held;
         let write =
             threads.spawn(|| store.store_vectors(&set, caller.tenant(), sequence, &updates));
         held.arrival.recv().unwrap();

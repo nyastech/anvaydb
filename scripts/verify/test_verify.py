@@ -313,6 +313,8 @@ class GateTest(unittest.TestCase):
             ({"answered": 0}, "did not use the copies"),
             ({"with": times(5.0)}, "copy_query_p95_ms"),
             ({"with": times(-1.0)}, "unusable time"),
+            ({"with": times(0.5)}, "contradictory times"),
+            ({"without": times(10.0)}, "contradictory times"),
             ({"first_ms": 9.0}, "copy_first_search_ms"),
         ):
             changed = runs[0] | {"groups": [group(200) | change, group(10)]}

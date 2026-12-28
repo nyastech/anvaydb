@@ -3,6 +3,7 @@
 
 mod change;
 mod limits;
+mod state;
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -13,6 +14,7 @@ use uuid::Uuid;
 
 pub use self::change::Change;
 pub use self::limits::{Copied, Copies};
+use self::state::{ScopeKey, Slot, State};
 use super::UnitVector;
 use super::rounded::{Fit, Rounded};
 
@@ -64,6 +66,8 @@ pub struct Copy {
     groups: Vec<Arc<Group>>,
     places: HashMap<Uuid, usize>,
     skipped: HashSet<Uuid>,
+    /// Searches that use its groups share this.
+    in_use: Arc<()>,
 }
 
 impl Copy {
@@ -163,6 +167,7 @@ pub struct View {
     /// Events that a write is changing now. The copy has that already, but the store may not,
     /// so only the store can tell what they are like.
     pub changing: Vec<Uuid>,
+    _in_use: Arc<()>,
 }
 
 impl View {
@@ -191,73 +196,13 @@ impl View {
     }
 }
 
-enum Slot {
-    /// Being read, with the memory that it will take and that the changes meanwhile do. These
-    /// are made afterwards.
-    Loading {
-        number: u64,
-        bytes: usize,
-        changes: Vec<Change>,
-    },
-    Ready(Copy, Instant),
-}
-
-/// The part of a key that is the same for all vectors of a scope.
-type ScopeKey = Vec<u8>;
-
-#[derive(Default)]
-struct State {
-    slots: HashMap<ScopeKey, Slot>,
-    /// Changes of the write that is being prepared.
-    pending: Vec<(ScopeKey, Change)>,
-    /// Sets that it drops, as the start of their keys.
-    dropped: Vec<Vec<u8>>,
-    /// Scopes that the present write changes, with the events, and sets that it drops, until it
-    /// has ended. A copy that is begun meanwhile may lack the change, and nothing would add it
-    /// later.
-    writing: HashMap<Vec<u8>, Vec<Uuid>>,
-    /// The number of the last copy that was begun.
-    loads: u64,
-}
-
-impl State {
-    fn bytes(&self) -> usize {
-        let size = |slot: &Slot| match slot {
-            Slot::Ready(copy, _) => copy.bytes(),
-            Slot::Loading { bytes, .. } => *bytes,
-        };
-        self.slots.values().map(size).sum()
-    }
-
-    /// Drops the copies that were not used for the longest time, but none used in the last
-    /// `idle`, until at most `bytes` are left. If that is not possible, it drops none and
-    /// returns false.
-    fn shrink_to(&mut self, bytes: usize, idle: Duration) -> bool {
-        let kept = self.slots.values().map(|slot| match slot {
-            Slot::Ready(copy, used) if used.elapsed() < idle => copy.bytes(),
-            Slot::Ready(..) => 0,
-            Slot::Loading { bytes, .. } => *bytes,
-        });
-        if kept.sum::<usize>() > bytes {
-            return false;
-        }
-        while self.bytes() > bytes {
-            let ready = self.slots.iter().filter_map(|(key, slot)| match slot {
-                Slot::Ready(_, used) if used.elapsed() >= idle => Some((*used, key)),
-                _ => None,
-            });
-            let Some(key) = ready.min().map(|(_, key)| key.clone()) else { return false };
-            self.slots.remove(&key);
-        }
-        true
-    }
-}
-
 /// The right to copy a scope. Without [`Self::finish`], there will be no copy.
 pub struct Load<'a> {
     cache: &'a Cache,
     scope: ScopeKey,
     number: u64,
+    /// Its memory is taken until this is gone, also if the slot is not there any more.
+    _in_use: Arc<()>,
 }
 
 impl Load<'_> {
@@ -266,8 +211,8 @@ impl Load<'_> {
     /// has to stop.
     pub fn has_room(&self, copy: &Copy) -> bool {
         let mut state = self.cache.state();
-        if let Some(bytes) = self.room(&mut state) {
-            *bytes = copy.bytes().max(*bytes);
+        if let Some(room) = self.room(&mut state) {
+            *room = copy.bytes().max(*room);
         }
         self.cache.limit(&mut state);
         self.room(&mut state).is_some()
@@ -275,7 +220,7 @@ impl Load<'_> {
 
     fn room<'a>(&self, state: &'a mut State) -> Option<&'a mut usize> {
         match state.slots.get_mut(&self.scope) {
-            Some(Slot::Loading { number, bytes, .. }) if *number == self.number => Some(bytes),
+            Some(Slot::Loading { number, copy, .. }) if *number == self.number => Some(copy),
             _ => None,
         }
     }
@@ -349,7 +294,9 @@ impl Cache {
         // The store tells about the others.
         let skipped = copy.skipped.iter().any(|event_id| !changing.contains(event_id));
         let (center, groups) = (Arc::clone(&copy.center), copy.groups.clone());
-        let view = View { dimension: copy.dimension, center, groups, skipped, changing };
+        let in_use = Arc::clone(&copy.in_use);
+        let view =
+            View { dimension: copy.dimension, center, groups, skipped, changing, _in_use: in_use };
         let snapshot = snapshot();
         drop(state);
         Some((view, snapshot))
@@ -373,15 +320,19 @@ impl Cache {
         if is_loading || is_written || state.slots.contains_key(scope) {
             return None;
         }
-        if !state.shrink_to(limits.bytes - bytes, limits.keep) {
+        // The next search tries again.
+        let free = (limits.bytes - bytes).checked_sub(state.leaving())?;
+        if !state.shrink_to(free, limits.keep) {
             return None;
         }
         state.loads += 1;
         let number = state.loads;
-        let slot = Slot::Loading { number, bytes, changes: Vec::new() };
+        let in_use = Arc::new(());
+        let (changes, weak) = (Vec::new(), Arc::downgrade(&in_use));
+        let slot = Slot::Loading { number, copy: bytes, queued: 0, changes, in_use: weak };
         state.slots.insert(scope.to_vec(), slot);
         drop(state);
-        Some(Load { cache: self, scope: scope.to_vec(), number })
+        Some(Load { cache: self, scope: scope.to_vec(), number, _in_use: in_use })
     }
 
     /// Drops what is too small or does not fit any more.
@@ -389,10 +340,10 @@ impl Cache {
         let Some(limits) = self.limits else { return };
         // What little is left of one is not worth its center and tables, which are not counted.
         let least = limits.smallest.div_ceil(2);
-        state.slots.retain(|_, slot| !matches!(slot, Slot::Ready(copy, _) if copy.len() < least));
+        state.drop_slots(|_, slot| matches!(slot, Slot::Ready(copy, _) if copy.len() < least));
         if !state.shrink_to(limits.bytes, Duration::ZERO) {
             // Too much has changed while a copy is being read. A later search tries again.
-            state.slots.retain(|_, slot| matches!(slot, Slot::Ready(..)));
+            state.drop_slots(|_, slot| matches!(slot, Slot::Loading { .. }));
             state.shrink_to(limits.bytes, Duration::ZERO);
         }
     }
@@ -429,7 +380,7 @@ impl Cache {
         let (pending, dropped) =
             (std::mem::take(&mut state.pending), std::mem::take(&mut state.dropped));
         for set in dropped {
-            state.slots.retain(|scope, _| !scope.starts_with(&set));
+            state.drop_slots(|scope, _| scope.starts_with(&set));
             state.writing.insert(set, Vec::new());
         }
         if pending.is_empty() {
@@ -438,8 +389,8 @@ impl Cache {
         for (scope, change) in pending {
             let event_id = change.event_id();
             match state.slots.get_mut(&scope) {
-                Some(Slot::Loading { bytes, changes, .. }) => {
-                    *bytes += change.bytes();
+                Some(Slot::Loading { queued, changes, .. }) => {
+                    *queued += change.bytes();
                     changes.push(change);
                 }
                 Some(Slot::Ready(copy, _)) => copy.change(change),
@@ -462,7 +413,9 @@ impl Cache {
     pub fn clear(&self) {
         let mut state = self.state();
         // Counted on, or a copy that was begun before could pass as a later one.
-        *state = State { loads: state.loads, ..State::default() };
+        state.drop_slots(|_, _| true);
+        let leaving = std::mem::take(&mut state.leaving);
+        *state = State { loads: state.loads, leaving, ..State::default() };
     }
 
     pub fn count(&self, is_answered: bool) {
@@ -471,11 +424,11 @@ impl Cache {
     }
 
     pub fn totals(&self) -> Copied {
-        let state = self.state();
+        let mut state = self.state();
         let is_ready = |slot: &&Slot| matches!(slot, Slot::Ready(..));
         Copied {
             scopes: state.slots.values().filter(is_ready).count(),
-            bytes: state.bytes(),
+            bytes: state.bytes() + state.leaving(),
             searches: self.searches.load(Ordering::Relaxed),
             declined: self.declined.load(Ordering::Relaxed),
         }
