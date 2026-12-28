@@ -53,6 +53,9 @@ takes about 40 ms for 15,000 vectors of 1,536 dimensions, and grows with their n
   one, but none that was used within a minute. A scope that does not fit is searched without.
 - A copy that shrinks to less than half of that goes too.
 - If copies grow beyond the limit, the one that was not used for the longest time goes at once.
+- A copy that is gone still counts while a search uses it, so no new one is begun in its place. **Copies that grow at
+  that moment can exceed the limit until the search ends.** So can the 128 vectors around a change that a search still
+  uses.
 - Room is made before a copy is, and only one is made at a time. Vectors that change meanwhile count too,
   and if they do not fit, there is no copy yet.
 

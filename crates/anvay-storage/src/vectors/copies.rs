@@ -322,7 +322,10 @@ impl Cache {
         }
         // The next search tries again.
         let free = (limits.bytes - bytes).checked_sub(state.leaving())?;
-        if !state.shrink_to(free, limits.keep) {
+        // What it drops may still be used by a search, and then does not make room yet.
+        if !state.shrink_to(free, limits.keep)
+            || state.bytes() + state.leaving() + bytes > limits.bytes
+        {
             return None;
         }
         state.loads += 1;

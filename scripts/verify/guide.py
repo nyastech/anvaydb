@@ -114,7 +114,8 @@ CASES = (
 
 
 if __name__ == "__main__":
-    # For the release, once the image is signed.
-    if sys.argv[1:] != ["--signature"]:
-        sys.exit("usage: guide.py --signature")
-    subprocess.run(["bash", "-euo", "pipefail", "-c", commands(GUIDE.read_text())[SIGNATURE]], check=True)
+    # For the release: every step, with the published image and without any login.
+    if sys.argv[1:] != ["--published"]:
+        sys.exit("usage: guide.py --published")
+    check_output(run(["docker"], commands(GUIDE.read_text())))
+    print("[OK] the guide works")

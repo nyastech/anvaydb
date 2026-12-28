@@ -15,8 +15,8 @@ without migration.
 
 ## Try it
 
-[docs/install.md](docs/install.md) installs a released version, step by step. There is none yet: the first
-will be 0.1.0-alpha.1.
+[docs/install.md](docs/install.md) installs a version from the
+[releases](https://github.com/nyastech/anvaydb/releases), step by step.
 
 To build it yourself with Docker:
 

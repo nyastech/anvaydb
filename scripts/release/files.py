@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Makes the files of a release: what the server is made of (CycloneDX), how to start its
-image, and their checksums. Needs no network. The same commit always gives the same files."""
+image, and their checksums. Cargo may have to
+download the packages first. The same commit and image always gives the same files."""
 
 import argparse
 import hashlib
@@ -16,7 +17,9 @@ SERVER = "anvay-api"
 IMAGE = "ghcr.io/nyastech/anvaydb"
 TARGETS = {"amd64": "x86_64-unknown-linux-gnu", "arm64": "aarch64-unknown-linux-gnu"}
 # Libraries in other languages, which these packages bring and compile.
-BUNDLED = {"librocksdb-sys": "rocksdb", "zstd-sys": "zstd", "lz4-sys": "lz4", "libz-sys": "zlib", "bzip2-sys": "bzip2"}
+BUNDLED = {"aws-lc-sys": "aws-lc", "librocksdb-sys": "rocksdb", "lz4-sys": "lz4", "zstd-sys": "zstd"}
+# These use `links` only so that there is one version of them.
+ONLY_RUST = {"aws-lc-rs", "rayon-core"}
 
 
 def workspace_version(root: Path = ROOT) -> str:
@@ -59,13 +62,23 @@ def linked(meta: dict, parts: set[tuple[str, str]]) -> dict[str, list[str]]:
     }
 
 
-def bundled(name: str, version: str) -> dict | None:
-    """`0.19.0+11.8.1` and `2.0.16+zstd.1.5.7` name the version of what is inside."""
-    if name not in BUNDLED or not (inside := re.search(r"\+(?:[a-z]+\.)?(\d+(?:\.\d+)+)$", version)):
+def bundled(package: dict) -> dict | None:
+    """The library in another language that this package compiles. Each package that links one
+    has to say so in `links`, so a new one cannot be missed."""
+    name, version = package["name"], package["version"]
+    if package["links"] is None or name in ONLY_RUST:
         return None
-    library = BUNDLED[name]
-    ref = f"pkg:generic/{library}@{inside[1]}"
-    return {"type": "library", "bom-ref": ref, "name": library, "version": inside[1], "purl": ref}
+    if name == "aws-lc-sys":
+        # Its own version says nothing about the library.
+        header = Path(package["manifest_path"]).parent / "aws-lc/include/openssl/base.h"
+        inside = re.search(r'AWSLC_VERSION_NUMBER_STRING\s+"([\d.]+)"', header.read_text())
+    else:
+        # `0.19.0+11.8.1`, `2.2.1+zstd.1.6.0` and `1.11.1+lz4-1.10.0`.
+        inside = re.search(r"\+(?:[a-z0-9]+[.-])?(\d+\.\d+\.\d+)$", version)
+    if name not in BUNDLED or not inside:
+        raise SystemExit(f"[ERROR] it is not known which library {name} {version} brings")
+    ref = f"pkg:generic/{BUNDLED[name]}@{inside[1]}"
+    return {"type": "library", "bom-ref": ref, "name": BUNDLED[name], "version": inside[1], "purl": ref}
 
 
 def sbom(target: str, sums: dict, base: str) -> dict:
@@ -82,7 +95,7 @@ def sbom(target: str, sums: dict, base: str) -> dict:
         if checksum := sums.get((name, version)):
             component["hashes"] = [{"alg": "SHA-256", "content": checksum}]
         needs = [ref(use) for use in uses]
-        if inside := bundled(name, version):
+        if inside := bundled(package):
             components.append(inside)
             needs.append(inside["bom-ref"])
         dependencies.append({"ref": ref(each), "dependsOn": sorted(needs)})

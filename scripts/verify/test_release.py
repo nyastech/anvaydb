@@ -25,7 +25,8 @@ class Release(unittest.TestCase):
             self.assertLessEqual({files.SERVER, "anvay-storage", "librocksdb-sys", "tokio", "tantivy"}, names)
             # Only tests, builds and benchmarks use these.
             self.assertFalse(names & {"bindgen", "quinn", "serde_derive", "hnsw_rs", "recall-bench"})
-            self.assertIn("rocksdb", {part["name"] for part in parts if part.get("purl", "").startswith("pkg:generic/")})
+            native = {part["name"] for part in parts if part.get("purl", "").startswith("pkg:generic/")}
+            self.assertEqual(native, {"aws-lc", "lz4", "rocksdb", "zstd"})
             self.assertEqual([part["bom-ref"] for part in parts if part["type"] == "container"], [base])
             for part in parts:
                 if checksum := lock.get((part["name"], part["version"])):
@@ -34,6 +35,12 @@ class Release(unittest.TestCase):
             self.assertEqual(len(refs), len(parts))
             for dependency in listed["dependencies"]:
                 self.assertLessEqual({dependency["ref"], *dependency["dependsOn"]}, refs)
+
+    def test_a_library_that_is_not_known_is_an_error(self):
+        package = {"name": "libz-sys", "version": "1.1.33", "links": "z", "manifest_path": "x"}
+        for changed in (package, package | {"name": "lz4-sys", "version": "1.11.1", "links": "lz4"}):
+            self.assertRaises(SystemExit, files.bundled, changed)
+        self.assertIsNone(files.bundled(package | {"links": None}))
 
     def test_v01b_03_a_release_has_the_version_of_its_tag(self):
         version = files.workspace_version()
@@ -69,7 +76,7 @@ class Release(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertIn("/.github/workflows/release.yml@refs/tags/v", steps[guide.SIGNATURE])
         self.assertIn(guide.tag(), steps[guide.SIGNATURE])
-        self.assertIn("guide.py --signature", workflow)
+        self.assertIn("guide.py --published", workflow)
         self.assertIn(f"IMAGE: {files.IMAGE}\n", workflow)
 
 

@@ -50,7 +50,16 @@ jobs:
           TOKEN: ${{ github.token }}
         run: |
           docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin <<<"${TOKEN}"
-          docker push "${IMAGE}:build-${GITHUB_SHA}-${{ matrix.arch }}"
+          name="${IMAGE}:build-${GITHUB_SHA}-${{ matrix.arch }}"
+          docker push "${name}"
+          docker inspect --format '{{index .RepoDigests 0}}' "${name}" >"${{ matrix.arch }}.txt"
+          grep -Ex "${IMAGE}@sha256:[0-9a-f]{64}" "${{ matrix.arch }}.txt"
+      # The tag could be moved to another image. What was tested is known by its digest.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.arch }}
+          path: ${{ matrix.arch }}.txt
+          if-no-files-found: error
 
   publish:
     name: Sign and draft the release
@@ -69,22 +78,22 @@ jobs:
         with:
           cosign-release: v3.1.7
       - run: rustup toolchain install
-      - name: Join both images under the version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          merge-multiple: true
+          path: images
+      - name: Join both images
         id: join
         env:
           TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin <<<"${TOKEN}"
-          name="${IMAGE}:${GITHUB_REF_NAME#v}"
-          # A version is never replaced.
-          if docker buildx imagetools inspect "${name}" >/dev/null 2>&1; then
-            echo "${name} exists already" >&2
-            exit 1
-          fi
-          docker buildx imagetools create -t "${name}" \
-            "${IMAGE}:build-${GITHUB_SHA}-amd64" "${IMAGE}:build-${GITHUB_SHA}-arm64"
-          digest="$(docker buildx imagetools inspect "${name}" --format '{{.Manifest.Digest}}')"
+          joined="${IMAGE}:build-${GITHUB_SHA}"
+          docker buildx imagetools create -t "${joined}" "$(cat images/amd64.txt)" "$(cat images/arm64.txt)"
+          digest="$(docker buildx imagetools inspect "${joined}" --format '{{with .Manifest}}{{.Digest}}{{end}}')"
+          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
           echo "digest=${digest}" >>"${GITHUB_OUTPUT}"
       - name: Make the files of the release
         run: |
@@ -94,11 +103,45 @@ jobs:
         run: |
           cosign sign --yes --recursive "${IMAGE}@${{ steps.join.outputs.digest }}"
           cosign sign-blob --yes --bundle release/SHA256SUMS.sigstore.json release/SHA256SUMS
-      - name: Check the signature as the guide says
-        run: python3 scripts/verify/guide.py --signature
+      # After all that can fail, so that this job can run again.
+      - name: Give the image its version
+        env:
+          DIGEST: ${{ steps.join.outputs.digest }}
+        run: |
+          set -euo pipefail
+          name="${IMAGE}:${GITHUB_REF_NAME#v}"
+          show() { docker buildx imagetools inspect "${name}" --format '{{with .Manifest}}{{.Digest}}{{end}}' 2>&1; }
+          # A version is never replaced. Any other error is not taken for a missing one.
+          if present="$(show)"; then
+            [[ "${present}" == "${DIGEST}" ]] || { echo "${name} is another image: ${present}" >&2; exit 1; }
+          elif [[ "${present}" == *"not found"* ]]; then
+            docker buildx imagetools create -t "${name}" "${IMAGE}@${DIGEST}"
+            [[ "$(show)" == "${DIGEST}" ]]
+          else
+            echo "${present}" >&2
+            exit 1
+          fi
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" release/* --draft --prerelease --verify-tag \
-            --title "AnvayDB ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
+          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+            gh release upload "${GITHUB_REF_NAME}" release/* --clobber
+          else
+            gh release create "${GITHUB_REF_NAME}" release/* --draft --prerelease --verify-tag \
+              --title "AnvayDB ${GITHUB_REF_NAME#v}" --notes-file docs/release-notes.md
+          fi
+
+  # Fails for the first version until the package is public: docs/releasing.md.
+  guide:
+    name: Follow the guide without a login
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - run: python3 scripts/verify/guide.py --published
