@@ -425,7 +425,7 @@ pub fn metrics(report: &Report) -> Value {
         "recall_p99_ms": p99(&scale.steady),
         "burst_p99_ms": p99(&scale.burst),
         "capture_p95_ms": scale.steady.capture.times.p95,
-        "visible_p95_ms": scale.steady.visible.times.p95,
+        "visible_p95_ms": largest(loads.map(|load| load.visible.times.p95).into_iter()),
         "failed_requests": loads.map(|load| load.failed + load.never_visible).iter().sum::<usize>(),
         "unauthorized_results": loads.map(|load| load.unauthorized).iter().sum::<usize>()
             + scale.starts.iter().map(|start| start.unauthorized).sum::<usize>(),

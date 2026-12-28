@@ -10,7 +10,7 @@ budgets of the source plan. It has none for rebuilds, starts and memory, so thes
 - For 30 minutes, 20 recalls and 5 captures per second from 16 clients: recall p95 of one scope is at most 100 ms and
   of seven scopes at most 250 ms, p99 of both together at most 1.2 s, and capture p95 at most 20 ms.
 - For five more minutes at twice that rate, p99 of recalls is at most 1.2 s.
-- An event can be found at most 5 s after its capture was due, at p95.
+- An event can be found at most 5 s after its capture was due, at p95 of each load.
 - No request fails, and none returns anything from outside its scopes. After the server is killed, every
   acknowledged event is there, and each that is looked for by its own word is found exactly once.
 - After each of five cold starts, a recall has found something within 60 s. "Cold" means that the files of the store

@@ -327,6 +327,8 @@ class GateTest(unittest.TestCase):
             ({"starts": [start(0.7), start(0.5) | {"first": kind(99, 9.0)}]}, "not measured"),
             ({"starts": [start(0.7), start(0.5) | {"first": kind(100, None)}]}, "unusable times"),
             ({"starts": [start(0.7), start(0.5) | {"unauthorized": 1}]}, "unauthorized_results"),
+            ({"starts": [start(0.7), start(0.5) | {"unauthorized": -1}]}, "not measured"),
+            ({"burst": burst | {"visible": kind(5, 700.0)}}, "visible_p95_ms"),
             ({"steady": load | {"visible": kind(4, 600.0), "never_visible": 1}}, "failed_requests"),
             ({"lost": 1}, "lost_events"),
             ({"peak_rss_kib": 0}, "unusable size"),

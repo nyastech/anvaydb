@@ -472,7 +472,9 @@ def check_scale(workload: dict, builds: list, scales: list, metrics: dict) -> li
     for start in scale["starts"]:
         if problem := problem_in_times("cold start", start["first"]):
             return [problem]
-        if start["first"]["count"] != 100 or not is_time(start["searchable_s"]) or type(start["unauthorized"]) is not int:
+        # A negative count could hide what another start has returned.
+        is_counted = type(start["unauthorized"]) is int and start["unauthorized"] >= 0
+        if start["first"]["count"] != 100 or not is_time(start["searchable_s"]) or not is_counted:
             return ["a cold start was not measured"]
     if not all(is_count(scale[name]) for name in ("store_bytes_before", "store_bytes_after", "peak_rss_kib")):
         return ["raw report holds an unusable size"]
@@ -483,7 +485,7 @@ def check_scale(workload: dict, builds: list, scales: list, metrics: dict) -> li
         "recall_p99_ms": p99(steady),
         "burst_p99_ms": p99(burst),
         "capture_p95_ms": steady["capture"]["times"]["p95"],
-        "visible_p95_ms": steady["visible"]["times"]["p95"],
+        "visible_p95_ms": max(load["visible"]["times"]["p95"] for load in (steady, burst)),
         "failed_requests": sum(load["failed"] + load["never_visible"] for load in (steady, burst)),
         "unauthorized_results": sum(part["unauthorized"] for part in (steady, burst, *scale["starts"])),
         "lost_events": scale["lost"],
