@@ -90,13 +90,15 @@ async fn found(server: &Server, token: &str) -> Value {
         let reply = reply.unwrap();
         if reply.status() == 200 {
             let layers = reply.json::<Value>().await.unwrap()["layers"].take();
-            if layers["events"].as_array().is_some_and(|events| events.len() == 2) {
+            let count = |layer: &str| layers[layer].as_array().map_or(0, Vec::len);
+            // The fact came last, so the index may have the events before it.
+            if (count("events"), count("facts")) == (2, 1) {
                 return layers;
             }
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    unreachable!("the search never found both")
+    unreachable!("the search never found all three")
 }
 
 async fn seen(server: &Server, token: &str, event: &str) -> (u16, String) {
