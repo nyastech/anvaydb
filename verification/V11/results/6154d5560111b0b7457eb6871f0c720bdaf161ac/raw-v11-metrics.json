@@ -1,0 +1,180 @@
+{
+  "error": null,
+  "full": true,
+  "metrics": {
+    "checkpoint_age_max_h": 23.000233602544444,
+    "erased_returned": 0,
+    "peak_disk_ratio_max": 2.0991219963031424,
+    "record_mismatches": 0,
+    "recovery_max_s": 24.43662663,
+    "reserved_disk_max_mib": 78.3828125,
+    "restore_runs": 5
+  },
+  "restores": [
+    {
+      "backup_s": 0.798750678,
+      "checkpoint_bytes": 35454976,
+      "different": 0,
+      "disk": {
+        "all": 145747968,
+        "reserved": 78008320,
+        "written": 74424320
+      },
+      "erased": 1000,
+      "events": 100000,
+      "facts": 20000,
+      "interval_h": 23.0,
+      "looked_for": 200,
+      "lost": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "recovery_s": 24.128081762,
+      "restore_s": 0.871991368,
+      "restored": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "returned": 0,
+      "run": 0,
+      "scopes": 100,
+      "wrong": 0
+    },
+    {
+      "backup_s": 0.84096916,
+      "checkpoint_bytes": 35454976,
+      "different": 0,
+      "disk": {
+        "all": 142270464,
+        "reserved": 82190336,
+        "written": 70922240
+      },
+      "erased": 1000,
+      "events": 100000,
+      "facts": 20000,
+      "interval_h": 23.0,
+      "looked_for": 200,
+      "lost": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "recovery_s": 24.266885532,
+      "restore_s": 0.876916203,
+      "restored": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "returned": 0,
+      "run": 1,
+      "scopes": 100,
+      "wrong": 0
+    },
+    {
+      "backup_s": 0.774319529,
+      "checkpoint_bytes": 35454976,
+      "different": 0,
+      "disk": {
+        "all": 142262272,
+        "reserved": 78000128,
+        "written": 70897664
+      },
+      "erased": 1000,
+      "events": 100000,
+      "facts": 20000,
+      "interval_h": 23.0,
+      "looked_for": 200,
+      "lost": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "recovery_s": 24.039136622,
+      "restore_s": 0.833138712,
+      "restored": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "returned": 0,
+      "run": 2,
+      "scopes": 100,
+      "wrong": 0
+    },
+    {
+      "backup_s": 0.783029249,
+      "checkpoint_bytes": 35454976,
+      "different": 0,
+      "disk": {
+        "all": 142118912,
+        "reserved": 78004224,
+        "written": 70758400
+      },
+      "erased": 1000,
+      "events": 100000,
+      "facts": 20000,
+      "interval_h": 23.0,
+      "looked_for": 200,
+      "lost": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "recovery_s": 24.069328948,
+      "restore_s": 0.849323231,
+      "restored": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "returned": 0,
+      "run": 3,
+      "scopes": 100,
+      "wrong": 0
+    },
+    {
+      "backup_s": 0.793667294,
+      "checkpoint_bytes": 35454976,
+      "different": 0,
+      "disk": {
+        "all": 144875520,
+        "reserved": 78004224,
+        "written": 73584640
+      },
+      "erased": 1000,
+      "events": 100000,
+      "facts": 20000,
+      "interval_h": 23.0,
+      "looked_for": 200,
+      "lost": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "recovery_s": 24.43662663,
+      "restore_s": 0.848848102,
+      "restored": [
+        99000,
+        0,
+        99000,
+        121406
+      ],
+      "returned": 0,
+      "run": 4,
+      "scopes": 100,
+      "wrong": 0
+    }
+  ]
+}

@@ -1,0 +1,15 @@
+{
+  "metrics": {
+    "erased_returned": 0,
+    "export_ratio_max": 1.8393449878291657,
+    "record_mismatches": 0,
+    "transfer_max_s": 35.111194279,
+    "transfer_runs": 5,
+    "histories": 200,
+    "history_corrections": 518,
+    "history_erased_returned": 0,
+    "history_erasures": 742,
+    "history_mismatches": 0,
+    "history_policies": 225
+  }
+}

@@ -9,8 +9,9 @@ duplicate requests, enforces scoped access and processes events in background
 jobs that survive crashes. It finds events by their words and, if you connect an
 embedding provider, by their meaning, in up to seven scopes at once. It keeps what
 was known before a correction, learns from structured reviews, erases events with
-what rests on them, and makes backups that do not bring erased events back. Export
-and import are not built yet. The storage format may change without migration.
+what rests on them, and makes backups that do not bring erased events back. A tenant
+can be exported to plain files and imported elsewhere. The storage format may change
+without migration.
 
 ## Try it
 
@@ -214,6 +215,29 @@ anvaydb restore --data-dir ./restored \
   [decision 0013](docs/decisions/0013-backups-and-restore.md).
 - Before an upgrade, make a checkpoint. What happens then, and when a disk is full, is in
   [decision 0014](docs/decisions/0014-upgrades-and-full-disks.md).
+
+## Moving to another server
+Stop the server first. This writes all that belongs to a tenant to a new folder, as JSON Lines
+with checksums, and makes a new store from it:
+
+```sh
+anvaydb export --data-dir ./data --to ./export
+anvaydb import --from ./export --data-dir ./new-data
+```
+
+- **The files have all events in plain text, and later erasures do not reach them.** Keep them safe, and
+  delete them when they are not needed.
+- IDs, times and the history of facts stay the same. Credentials are not exported. So far, only
+  `--profile demo` with `ANVAY_DEMO_TOKEN` gives access, as in the first example, and only to the demo tenant.
+- `--tenant` chooses one if the store has several, and gives an imported one another ID. **`anvaydb serve` gives
+  nobody access to another tenant than the demo one yet,** so this is only for programs that use the storage library.
+  `--identities names.json` gives other names to users and agents, such as `{"user:asha": "user:asha.rao"}`.
+- The import only makes new stores. If it is stopped, no server opens the folder. Run the same command again.
+  Start the server only after the import has succeeded: if the export itself is refused, there is no folder, and a
+  server would make an empty store there.
+- Do not start the old server again. Nothing merges what both would store.
+
+See [decision 0015](docs/decisions/0015-export-and-import.md) for the format.
 
 ## Search by meaning
 

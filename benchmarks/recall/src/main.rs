@@ -17,6 +17,7 @@ mod recall;
 mod restore;
 mod server;
 mod split;
+mod transfer;
 mod vectors;
 mod visibility;
 
@@ -45,6 +46,7 @@ enum Measure {
     Facts,
     Erase,
     Restore,
+    Transfer,
     Beliefs,
     /// Prints the address of a synthetic embedding provider, and serves it until
     /// stopped.
@@ -179,6 +181,13 @@ async fn measure_restores(args: &Args) -> Result<()> {
     outcome
 }
 
+async fn measure_transfers(args: &Args) -> Result<()> {
+    let mut runs = Vec::new();
+    let outcome = transfer::run(args, &mut runs).await;
+    report(args, "transfers", &outcome, &runs, &transfer::metrics(&runs))?;
+    outcome
+}
+
 async fn measure_beliefs(args: &Args) -> Result<()> {
     let (mut runs, mut decided) = (Vec::new(), Vec::new());
     let outcome = beliefs::run(args, &mut runs, &mut decided).await;
@@ -221,6 +230,7 @@ async fn main() -> Result<()> {
         Measure::Facts => measure_facts(&args).await,
         Measure::Erase => measure_erasures(&args).await,
         Measure::Restore => measure_restores(&args).await,
+        Measure::Transfer => measure_transfers(&args).await,
         Measure::Beliefs => measure_beliefs(&args).await,
         Measure::Hybrid => measure_hybrid(&args).await,
         Measure::Provider => serve_provider().await,

@@ -9,6 +9,7 @@ use std::path::Path;
 
 use anvay_backup::{Wanted, restore};
 use anvay_core::Action;
+use anvay_export::{export, import};
 use anvay_storage::{FactRequest, Question, Store};
 use serde_json::json;
 use store::erasures::{from, purge};
@@ -210,8 +211,7 @@ async fn history(seed: u64, wrong: &mut Wrong) {
     let mut shop = Shop::new(&disks.at("data"), disks.places());
     // Asserting is needed to tell facts, so it is only taken away at the end.
     let mut model = Model { allowed: [true, false, true], ..Model::default() };
-    let mut made = Vec::new();
-    let mut taken = Vec::new();
+    let (mut made, mut taken) = (Vec::new(), Vec::new());
     for at in 0..STEPS {
         if at == 5 || random.below(12) == 0 {
             made.push((shop.back_up(50).await.unwrap().id, model.lengths()));
@@ -246,6 +246,14 @@ async fn history(seed: u64, wrong: &mut Wrong) {
     model.check(&restored, kept, wrong);
     purge(&restored.store);
     model.check(&restored, kept, wrong);
+    move_on(&restored.store, &disks);
+}
+
+/// A restored store knows of erased events that it never had, and can move all the same.
+fn move_on(store: &Store, disks: &Disks) {
+    export(store, None, &disks.at("export"), NOW).unwrap();
+    let wanted = anvay_export::Wanted::default();
+    import(&disks.at("export"), &disks.at("moved"), wanted, NOW).unwrap();
 }
 
 fn share(share: usize) -> Wrong {

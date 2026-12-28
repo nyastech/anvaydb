@@ -2,6 +2,7 @@
 //! `docs/decisions/0011-learning-from-reviews.md`.
 
 mod listing;
+mod portable;
 mod promote;
 mod purge;
 mod read;
@@ -86,6 +87,16 @@ impl Cast {
 struct Placed {
     belief_id: Uuid,
     thread: Option<Uuid>,
+    /// Whom the vote counts for, if an import gave them another name than the event has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reviewer: Option<Principal>,
+}
+
+impl Placed {
+    fn of(event: &Event, review: &Review) -> Self {
+        let belief_id = review.topic.id(&event.request.scope);
+        Self { belief_id, thread: thread_of(review), reviewer: None }
+    }
 }
 
 /// The names of a belief, which exists while it has a vote.
@@ -172,7 +183,7 @@ impl Store {
         let cast = Cast { replaced, ..Cast::new(event, review) };
         let thread = cast.thread;
         self.put(batch, BELIEFS, &space.vote(belief_id, event_id), &cast)?;
-        self.put(batch, BELIEFS, &placed_key(tenant, event_id), &Placed { belief_id, thread })?;
+        self.put(batch, BELIEFS, &placed_key(tenant, event_id), &Placed::of(event, review))?;
         if let Some(thread) = thread {
             let post = cast.post(belief_id);
             self.put(batch, BELIEFS, &space.post(thread, event_id), &post)?;

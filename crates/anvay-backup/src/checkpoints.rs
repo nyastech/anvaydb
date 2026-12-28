@@ -7,6 +7,7 @@ use std::sync::Arc;
 use anvay_core::Timestamp;
 use anvay_storage::{Checkpoint, ControlHead, Store, StoreError};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::runtime::Handle;
 use uuid::Uuid;
 
@@ -115,16 +116,19 @@ impl Manifest {
 
 /// Says which version made a manifest, if it was another one. Other fields can differ then.
 fn made_by(manifest: &[u8]) -> String {
-    #[derive(Deserialize)]
-    struct Made {
-        version: u32,
-        server: String,
-    }
-    let made: Option<Made> = serde_json::from_slice(manifest).ok();
-    made.filter(|made| made.version != VERSION).map_or_else(String::new, |made| {
-        let Made { version, server } = made;
-        format!(": it has format {version} and is of server {server}, and this one knows {VERSION}")
-    })
+    let made: Value = serde_json::from_slice(manifest).unwrap_or_default();
+    let Some(version) = made
+        .get("version")
+        .and_then(Value::as_u64)
+        .filter(|version| *version != u64::from(VERSION))
+    else {
+        return String::new();
+    };
+    let server = made
+        .get("server")
+        .and_then(Value::as_str)
+        .map_or_else(String::new, |s| format!(" and is of server {s}"));
+    format!(": it has format {version}{server}, and this one knows {VERSION}")
 }
 
 /// The store and checkpoint that a key belongs to, and whether it is the manifest.

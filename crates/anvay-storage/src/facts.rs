@@ -3,6 +3,7 @@
 
 mod history;
 mod listing;
+mod portable;
 mod purge;
 mod read;
 

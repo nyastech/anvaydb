@@ -692,6 +692,51 @@ def check_restores(workload: dict, runs: list, metrics: dict) -> list[str]:
     })
 
 
+def check_transfers(workload: dict, runs: list, histories: list, metrics: dict) -> list[str]:
+    counts = ("run", "events", "facts", "scopes", "tenants", "erased", "source_bytes", "export_bytes", "looked_for",
+              "different", "wrong", "returned")
+    if problem := problem_in_runs(runs, counts, ()):
+        return [problem]
+    if sorted(run["run"] for run in runs) != list(range(workload["runs"])):
+        return ["raw report does not hold each run exactly once"]
+    for run in runs:
+        number = run["run"]
+        names = ("events", "facts", "scopes", "tenants")
+        if any(run[name] != workload[name] for name in names) or run["erased"] != workload["erased_first"]:
+            return [f"run {number} did not measure the workload"]
+        if not run["source_bytes"] or not run["export_bytes"] or run["looked_for"] < workload["looked_for"]:
+            return [f"run {number} did not look at what was imported"]
+        if not all(is_time(run[name]) for name in ("export_s", "import_s", "index_s")):
+            return [f"run {number} holds an unusable time"]
+        both = run["source"] + run["imported"]
+        if len(run["source"]) != 4 or len(run["imported"]) != 4 or not all(is_count(count + 1) for count in both):
+            return [f"run {number} holds unusable records"]
+        events, _, jobs, changes = run["source"]
+        # Each event, fact and erased event has at least one change.
+        least = run["events"] + run["facts"] + run["erased"]
+        if events != run["events"] - run["erased"] or jobs < events or changes < least:
+            return [f"run {number} did not measure the workload"]
+    if len(histories) != workload["histories"]:
+        return ["raw report does not hold every history"]
+    if not all(len(row) == 5 and all(is_count(value + 1) for value in row) for row in histories):
+        return ["a history is unusable"]
+    differ = lambda run: sum(abs(old - new) for old, new in zip(run["source"], run["imported"]))
+    corrections, policies, erasures, wrong, returned = (sum(column) for column in zip(*histories))
+    return unlike(metrics, {
+        "histories": len(histories),
+        "history_corrections": corrections,
+        "history_policies": policies,
+        "history_erasures": erasures,
+        "history_mismatches": wrong,
+        "history_erased_returned": returned,
+        "transfer_runs": len(runs),
+        "transfer_max_s": max(run["export_s"] + run["import_s"] + run["index_s"] for run in runs),
+        "export_ratio_max": max(run["export_bytes"] / run["source_bytes"] for run in runs),
+        "record_mismatches": sum(differ(run) + run["different"] + run["wrong"] for run in runs),
+        "erased_returned": sum(run["returned"] for run in runs),
+    })
+
+
 def ratio_change(rows: list) -> float:
     """The upper end of the 95% interval of the change of a ratio of sums. Each row has its
     group, and for both kinds whether it counts and whether it hits. A group counts as one
@@ -792,6 +837,7 @@ def check_raw(
     batches, vectors, hybrid, quality = [], [], [], None
     facts, changes, erasures, model = [], [], [], []
     beliefs, decided, answers, restores = [], [], [], []
+    transfers, histories = [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -819,6 +865,8 @@ def check_raw(
         decided += report.get("decided", [])
         answers += report.get("answers", [])
         restores += report.get("restores", [])
+        transfers += report.get("transfers", [])
+        histories += report.get("histories", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
@@ -841,6 +889,8 @@ def check_raw(
         return check_suggestions(workload, answers, metrics)
     if "erasures" in workload:
         return check_erasures(workload, erasures, model, metrics)
+    if "erased_first" in workload:
+        return check_transfers(workload, transfers, histories, metrics)
     if "erased" in workload:
         return check_restores(workload, restores, metrics)
     if "backlog" in workload:

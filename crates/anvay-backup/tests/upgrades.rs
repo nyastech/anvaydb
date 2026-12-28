@@ -238,6 +238,8 @@ async fn v11_03_a_checkpoint_of_a_newer_version_is_refused_by_name() {
     let hash = files(&disks.at("mark")).into_iter().find(|file| end(file, ".sha256")).unwrap();
     let manifest = manifest.unwrap();
     let newer = fs::read_to_string(&manifest).unwrap().replace("\"version\":1", "\"version\":9");
+    // Its other fields can have changed too.
+    let newer = newer.replace("\"server\":", "\"made_by\":");
     let of_newer = Sha256::digest(&newer).iter().fold(String::new(), |mut text, byte| {
         write!(text, "{byte:02x}").unwrap();
         text

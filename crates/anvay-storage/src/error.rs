@@ -28,7 +28,7 @@ pub enum StoreError {
     UnsupportedFormat { found: u32, supported: u32 },
     #[error("another process owns the data directory")]
     Locked,
-    #[error("the data directory is not completely restored; run the restore again")]
+    #[error("the data directory is not completely restored or imported; run that command again")]
     Isolated,
     #[error("another checkpoint of this store is still in use")]
     Staged,

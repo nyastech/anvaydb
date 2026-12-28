@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """V09a-13 and V09a-14: builds the image and runs the documented container
-example on it. Also measures clean starts, and runs V11 of `disks.py`. Writes JUnit and metrics for the
+example on it. Also measures clean starts, and runs V11 of `disks.py` and V12a of `transfers.py`. Writes JUnit and metrics for the
 evidence record. Every container, volume and image it makes is removed again."""
 
 import argparse
@@ -19,6 +19,7 @@ from pathlib import Path
 from xml.sax.saxutils import quoteattr
 
 import disks
+import transfers
 
 CHECKOUT = Path(__file__).resolve().parents[2]
 SCOPE = "org:demo/dept:sales/agent:prospector"
@@ -259,6 +260,7 @@ def main() -> int:
             ("v09a_13_the_documented_container_example_works", documented_example),
             ("v09a_14_the_container_is_safe_by_default", safe_defaults),
             *disks.CASES,
+            *transfers.CASES,
         ):
             began, failure = time.monotonic(), ""
             try:

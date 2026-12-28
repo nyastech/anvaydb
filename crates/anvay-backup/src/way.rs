@@ -1,8 +1,8 @@
 //! Finds the way through the ledger that ends at the mark.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use anvay_storage::ControlHead;
+use anvay_storage::{ControlEntry, ControlHead};
 
 use crate::BackupError;
 use crate::ledger::Part;
@@ -90,6 +90,7 @@ pub async fn marked(
     let (mut after, mut heads) = (BTreeMap::new(), BTreeMap::new());
     let (mut at, mut lowest) = (mark, mark.sequence);
     let (mut open, mut reached) = (ends.ending(mark), BTreeMap::from([(mark.sequence, mark)]));
+    let mut damaged = BTreeSet::new();
     while at.sequence > own.sequence {
         let Some((part, to)) = open.pop() else {
             if reached.is_empty() {
@@ -103,7 +104,8 @@ pub async fn marked(
         if after.contains_key(&part.first.saturating_sub(1)) {
             continue;
         }
-        let Some(mut entries) = part.read(ledger).await? else { continue };
+        let read = read(ledger, part, &mut damaged).await?;
+        let Some(mut entries) = read else { continue };
         entries.retain(|entry| entry.sequence <= to.sequence);
         let (Some(first), Some(last)) = (entries.first(), entries.last()) else { continue };
         // One that goes on can be of another history.
@@ -123,6 +125,20 @@ pub async fn marked(
         return Err(isolated(OTHER));
     }
     Ok((in_order(&after, at.sequence, mark.sequence), heads))
+}
+
+/// A damaged part can fit many places. It is read only once.
+async fn read(
+    ledger: &Place, part: &Part, damaged: &mut BTreeSet<String>,
+) -> Result<Option<Vec<ControlEntry>>, BackupError> {
+    if damaged.contains(&part.key()) {
+        return Ok(None);
+    }
+    let entries = part.read(ledger).await?;
+    if entries.is_none() {
+        damaged.insert(part.key());
+    }
+    Ok(entries)
 }
 
 /// The steps from one place to another, by what each comes after.

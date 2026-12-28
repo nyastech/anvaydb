@@ -51,7 +51,7 @@ impl<'de> Deserialize<'de> for ControlHash {
     }
 }
 
-fn from_hex(text: &str) -> Option<Vec<u8>> {
+pub fn from_hex(text: &str) -> Option<Vec<u8>> {
     if !text.len().is_multiple_of(2) || !text.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return None;
     }
@@ -470,7 +470,7 @@ fn to_entry(sequence: u64, value: &[u8]) -> Result<ControlEntry, StoreError> {
     Ok(ControlEntry { sequence, json: raw.get().to_owned() })
 }
 
-fn to_hex(bytes: &[u8]) -> String {
+pub fn to_hex(bytes: &[u8]) -> String {
     use fmt::Write;
     bytes.iter().fold(String::with_capacity(2 * bytes.len()), |mut text, byte| {
         // Writing to a string cannot fail.

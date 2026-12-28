@@ -3,11 +3,12 @@
 mod backup_options;
 mod embedding_options;
 mod suggestion_options;
+mod transfer;
 
 use std::error::Error;
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -29,6 +30,14 @@ use uuid::Uuid;
 use crate::backup_options::PlaceOptions;
 use crate::embedding_options::EmbeddingOptions;
 use crate::suggestion_options::SuggestionOptions;
+use crate::transfer::{ExportOptions, ImportOptions};
+
+/// An error that can come from another thread.
+type Failure = Box<dyn Error + Send + Sync>;
+
+fn local(error: Failure) -> Box<dyn Error> {
+    error
+}
 
 const DEMO_TENANT: Uuid = Uuid::from_u128(0xde30);
 const DEMO_ACTOR: &str = "agent:prospector";
@@ -128,6 +137,10 @@ enum Command {
     Backup(BackupOptions),
     /// Make a store from a checkpoint, with every erasure and change of access since.
     Restore(RestoreOptions),
+    /// Write all of a tenant to files that need no server, while the server is stopped.
+    Export(ExportOptions),
+    /// Make a new store from an export.
+    Import(ImportOptions),
     /// Succeed if the server at this address can store events now.
     Health {
         /// The address given to `--listen`.
@@ -211,18 +224,23 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Command::Serve(options) => serve(*options).await,
         Command::Backup(options) => back_up(options).await,
         Command::Restore(options) => restore(options).await,
+        Command::Export(options) => spawn_blocking(|| options.run()).await?.map_err(local),
+        Command::Import(options) => spawn_blocking(|| options.run()).await?.map_err(local),
     }
+}
+
+/// Opens a store that is there. Without one, [`Store::open`] would make it.
+fn open_existing(data_dir: &Path) -> Result<Store, Failure> {
+    if !data_dir.join("FORMAT").try_exists()? {
+        return Err("there is no store in this folder".into());
+    }
+    Ok(Store::open(data_dir, Options::default())?)
 }
 
 async fn back_up(options: BackupOptions) -> Result<(), Box<dyn Error>> {
     let BackupOptions { data_dir, places, keep } = options;
     let places = places.all(&data_dir).await?;
-    let open = move || {
-        // Opening it would make a new store.
-        let is_there = data_dir.join("FORMAT").try_exists()?;
-        is_there.then(|| Store::open(&data_dir, Options::default())).transpose()
-    };
-    let store = spawn_blocking(open).await??.ok_or("there is no store in this folder")?;
+    let store = spawn_blocking(move || open_existing(&data_dir)).await?.map_err(local)?;
     let store = Arc::new(store);
     let kept = try_back_up(&store, &places, keep.backup_keep.into()).await?;
     writeln!(std::io::stdout(), "made checkpoint {} with {} bytes", kept.id, kept.bytes)?;

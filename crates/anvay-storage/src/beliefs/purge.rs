@@ -38,15 +38,15 @@ impl Store {
             if placed.is_none() && !all_listed {
                 // A review of an earlier version that still waits to be counted. It has
                 // replaced others all the same.
-                if let Some((belief_id, cast)) = self.cast_again(tenant, scope, sequence)? {
+                if let Some((belief_id, cast)) = self.cast_again(tenant, scope, sequence, None)? {
                     let gone = Gone { thread: cast.thread, cast: Some(cast) };
                     beliefs.entry(belief_id).or_default().insert(event_id, gone);
                 }
-            } else if let Some(Placed { belief_id, thread }) = placed {
+            } else if let Some(Placed { belief_id, thread, reviewer }) = placed {
                 let key = Space { tenant, scope }.vote(belief_id, event_id);
                 let cast = match self.get(BELIEFS, &key) {
                     Err(error) if error.is_damage() => {
-                        self.cast_again(tenant, scope, sequence)?.map(|(_, cast)| cast)
+                        self.cast_again(tenant, scope, sequence, reviewer)?.map(|(_, cast)| cast)
                     }
                     cast => cast?,
                 };
@@ -67,13 +67,17 @@ impl Store {
     }
 
     /// The vote and its belief, as the event tells them. Without it, a decision that it had replaced would
-    /// count again.
+    /// count again. A `reviewer` is whom it counts for instead of the one whom the event names.
     fn cast_again(
-        &self, tenant: Uuid, scope: &ScopePath, sequence: u64,
+        &self, tenant: Uuid, scope: &ScopePath, sequence: u64, reviewer: Option<Principal>,
     ) -> Result<Option<(Uuid, Cast)>, StoreError> {
         let location = EventLocation { scope: scope.clone(), sequence };
         let Some(event) = self.event_at::<Event>(tenant, &location)? else { return Ok(None) };
         let review = Review::read(&event.request, &event.actor).unwrap_or_default();
+        let review = review.map(|review| match reviewer {
+            Some(reviewer) => Review { reviewer, ..review },
+            None => review,
+        });
         Ok(review.map(|review| (review.topic.id(scope), Cast::new(&event, &review))))
     }
 

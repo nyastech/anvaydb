@@ -21,7 +21,7 @@ pub fn sequence_key(tenant: Uuid) -> Vec<u8> {
     Key::tenant(Kind::Sequence, tenant).into_bytes()
 }
 
-fn change_key(tenant: Uuid, sequence: u64) -> Vec<u8> {
+pub fn change_key(tenant: Uuid, sequence: u64) -> Vec<u8> {
     Key::tenant(Kind::Change, tenant).number(sequence).number(0).into_bytes()
 }
 

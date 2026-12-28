@@ -16,6 +16,7 @@ path = "src/main.rs"
 anvay-backup.workspace = true
 anvay-core.workspace = true
 anvay-embedding.workspace = true
+anvay-export.workspace = true
 anvay-index.workspace = true
 anvay-recall.workspace = true
 anvay-storage.workspace = true

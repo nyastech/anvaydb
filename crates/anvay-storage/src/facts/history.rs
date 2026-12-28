@@ -40,6 +40,20 @@ impl Space<'_> {
     fn under(self, kind: Kind, claim_id: Uuid, height: u32, node: u64) -> Key {
         self.versions(kind, claim_id).number(height.into()).number(node)
     }
+
+    /// Where a closed version is, by its start and by its end.
+    pub(super) fn closed(
+        self, claim_id: Uuid, number: (u64, u64), version: &Version,
+    ) -> Result<[Vec<u8>; 2], StoreError> {
+        let Span { from, to: Some(to) } = version.recorded else { return Err(StoreError::Corrupt) };
+        // It was last known just before its end.
+        let (first, last) = (ordered(from), ordered(to) - 1);
+        let height = height(first, last);
+        Ok([(Kind::ClosedByStart, first), (Kind::ClosedByEnd, last)].map(|(kind, edge)| {
+            let key = self.under(kind, claim_id, height, node(last, height)).number(edge);
+            key.number(number.0).number(number.1).into_bytes()
+        }))
+    }
 }
 
 impl Store {
@@ -48,14 +62,8 @@ impl Store {
         &self, batch: &mut WriteBatch, space: Space<'_>, claim_id: Uuid, number: (u64, u64),
         version: &Version,
     ) -> Result<(), StoreError> {
-        let Span { from, to: Some(to) } = version.recorded else { return Err(StoreError::Corrupt) };
-        // It was last known just before its end.
-        let (first, last) = (ordered(from), ordered(to) - 1);
-        let height = height(first, last);
-        for (kind, edge) in [(Kind::ClosedByStart, first), (Kind::ClosedByEnd, last)] {
-            let key = space.under(kind, claim_id, height, node(last, height)).number(edge);
-            let key = key.number(number.0).number(number.1);
-            self.put(batch, KNOWLEDGE, &key.into_bytes(), version)?;
+        for key in space.closed(claim_id, number, version)? {
+            self.put(batch, KNOWLEDGE, &key, version)?;
         }
         Ok(())
     }

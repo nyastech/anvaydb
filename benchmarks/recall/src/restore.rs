@@ -1,6 +1,7 @@
 //! V11: losing a store and restoring it, up to a search that finds everything.
 
 use std::error::Error;
+use std::ops::Range;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -22,7 +23,7 @@ use crate::{Args, Result, copy_to_disk, largest};
 
 const BLOCK: u64 = 4_096;
 /// How often the size of the new store is looked at.
-const LOOK: Duration = Duration::from_millis(100);
+pub const LOOK: Duration = Duration::from_millis(100);
 /// Of those that are left, one in so many is looked for in every way there is.
 /// Not a multiple of [`PER_FACT`], so that those with and without a fact are among them.
 const LOOKED_FOR: usize = 499;
@@ -94,10 +95,10 @@ impl Places {
 
 /// What a folder takes on the disk, in bytes.
 #[derive(Clone, Copy, Default, Serialize)]
-struct Space {
+pub struct Space {
     all: u64,
     /// What is in the files.
-    written: u64,
+    pub written: u64,
     /// What `RocksDB` keeps free for its log, whatever the size of the store.
     reserved: u64,
 }
@@ -111,7 +112,7 @@ fn unless_gone<T>(found: io::Result<T>) -> io::Result<Option<T>> {
 
 impl Space {
     /// Files can go while this looks.
-    fn of(folder: &Path) -> io::Result<Self> {
+    pub fn of(folder: &Path) -> io::Result<Self> {
         let mut sum = Self::default();
         let Some(entries) = unless_gone(fs::read_dir(folder))? else { return Ok(sum) };
         for entry in entries {
@@ -167,7 +168,11 @@ impl Watched {
 
 /// Runs a command of the server to its end, and returns how long it took. One that hangs is
 /// stopped, long after what the gate allows.
-fn timed(program: &Path, name: &str, data: &Path, options: &[String]) -> Result<f64> {
+pub fn timed(program: &Path, name: &str, data: &Path, options: &[String]) -> Result<f64> {
+    tokio::task::block_in_place(|| run_to_end(program, name, data, options))
+}
+
+fn run_to_end(program: &Path, name: &str, data: &Path, options: &[String]) -> Result<f64> {
     let start = Instant::now();
     let mut command = Command::new(program);
     command.args([name, "--data-dir"]).arg(data).args(options).stdout(std::process::Stdio::null());
@@ -198,10 +203,10 @@ fn interval_h(program: &Path) -> Result<f64> {
     Ok(seconds.parse::<f64>()? / 3_600.0)
 }
 
-/// What all tenants have, as counted in the store itself.
-fn counts(store: &Store) -> Result<[usize; 4]> {
+/// What these tenants have, as counted in the store itself.
+pub fn counts(store: &Store, tenants: Range<usize>) -> Result<[usize; 4]> {
     let mut all = [0; 4];
-    for tenant in 0..TENANTS {
+    for tenant in tenants {
         let caller = store.authenticate(&data::token(tenant), Timestamp::from_micros(0))?;
         let found = store.record_counts(caller.tenant())?;
         let found = [found.events, found.receipts, found.jobs, found.changes];
@@ -210,15 +215,25 @@ fn counts(store: &Store) -> Result<[usize; 4]> {
     Ok(all)
 }
 
-fn open(data: &Path) -> Result<Store> {
+pub fn open(data: &Path) -> Result<Store> {
     Ok(Store::open(data, Options::default())?)
 }
 
-/// Compares every event, and the answer about every fact.
-fn different(lost: &Store, restored: &Store, events: &Events) -> Result<usize> {
+/// The workspaces of these tenants, with their events.
+fn of_tenants<'a>(
+    events: &'a Events, tenants: &Range<usize>,
+) -> impl Iterator<Item = (usize, &'a Vec<Event>)> {
+    let tenants = tenants.clone();
+    events.iter().enumerate().filter(move |(place, _)| tenants.contains(&data::tenant(*place)))
+}
+
+/// Compares every event of these tenants, and the answer about every fact.
+pub fn different(
+    lost: &Store, restored: &Store, events: &Events, tenants: &Range<usize>,
+) -> Result<usize> {
     let now = || Timestamp::from_micros(1);
     let mut different = 0;
-    for (workspace, of_workspace) in events.iter().enumerate() {
+    for (workspace, of_workspace) in of_tenants(events, tenants) {
         let token = data::token(data::tenant(workspace));
         let scope = ScopePath::parse(&data::scope(workspace))?;
         let stores = [lost, restored];
@@ -247,7 +262,7 @@ fn different(lost: &Store, restored: &Store, events: &Events) -> Result<usize> {
 }
 
 /// Some events of each workspace, as evenly as there are any.
-fn choose(events: &Events, count: usize) -> Vec<(usize, &[Event])> {
+pub fn choose(events: &Events, count: usize) -> Vec<(usize, &[Event])> {
     let mut left = count;
     let mut chosen = Vec::new();
     for (place, of_workspace) in events.iter().enumerate() {
@@ -260,7 +275,7 @@ fn choose(events: &Events, count: usize) -> Vec<(usize, &[Event])> {
 }
 
 /// Erases them, and waits until each erasure is complete, and so stored outside too.
-async fn erase(server: &Server, chosen: &[(usize, &[Event])]) -> Result<()> {
+pub async fn erase(server: &Server, chosen: &[(usize, &[Event])]) -> Result<()> {
     let mut waiting = Vec::new();
     for (workspace, events) in chosen {
         let ids: Vec<_> = events.iter().map(|event| event.id).collect();
@@ -286,11 +301,11 @@ async fn erase(server: &Server, chosen: &[(usize, &[Event])]) -> Result<()> {
 }
 
 /// How many of those that are left were not found as they should be.
-async fn wrong(
-    server: &Server, events: &Events, erased: &[(usize, &[Event])],
+pub async fn wrong(
+    server: &Server, events: &Events, erased: &[(usize, &[Event])], tenants: &Range<usize>,
 ) -> Result<(usize, usize)> {
     let (mut wrong, mut looked_for) = (0, 0);
-    for (workspace, of_workspace) in events.iter().enumerate() {
+    for (workspace, of_workspace) in of_tenants(events, tenants) {
         let gone = erased.iter().find(|(place, _)| *place == workspace);
         let left = of_workspace.get(gone.map_or(0, |(_, gone)| gone.len())..).unwrap_or_default();
         for event in left.iter().filter(|event| event.number.is_multiple_of(LOOKED_FOR)) {
@@ -304,7 +319,7 @@ async fn wrong(
     Ok((wrong, looked_for))
 }
 
-async fn returned(server: &Server, erased: &[(usize, &[Event])]) -> Result<usize> {
+pub async fn returned(server: &Server, erased: &[(usize, &[Event])]) -> Result<usize> {
     let mut returned = 0;
     for (workspace, events) in erased {
         for event in *events {
@@ -340,6 +355,7 @@ async fn recover(args: &Args, data: &Path, options: &[String]) -> Result<(Server
 async fn measure(
     args: &Args, filled: &Path, run: usize, workload: &Workload, events: &Events,
 ) -> Result<Measurement> {
+    let all = 0..TENANTS;
     let lost = copy_to_disk(filled, &args.work_dir)?;
     let places = Places::new(&args.work_dir)?;
     let options = places.options()?;
@@ -354,7 +370,7 @@ async fn measure(
     let new = tempfile::tempdir_in(&args.work_dir)?;
     let data = new.path().join("data");
     let (server, recovery) = recover(args, &data, &options).await?;
-    let (wrong, looked_for) = wrong(&server, events, &chosen).await?;
+    let (wrong, looked_for) = wrong(&server, events, &chosen, &all).await?;
     let returned = returned(&server, &chosen).await?;
     drop(server);
     let (lost_store, new_store) = (open(lost.path())?, open(&data)?);
@@ -370,9 +386,9 @@ async fn measure(
         restore_s: recovery.restore_s,
         recovery_s: recovery.all_s,
         disk: recovery.disk,
-        lost: counts(&lost_store)?,
-        restored: counts(&new_store)?,
-        different: different(&lost_store, &new_store, events)?,
+        lost: counts(&lost_store, all.clone())?,
+        restored: counts(&new_store, all.clone())?,
+        different: different(&lost_store, &new_store, events, &all)?,
         looked_for,
         wrong,
         returned,

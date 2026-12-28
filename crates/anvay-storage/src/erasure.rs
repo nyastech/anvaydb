@@ -3,6 +3,7 @@
 
 mod again;
 mod files;
+pub mod portable;
 mod purge;
 
 use std::collections::BTreeSet;
