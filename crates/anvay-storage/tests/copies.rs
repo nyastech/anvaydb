@@ -5,9 +5,11 @@ mod support;
 
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
+use std::time::Duration;
 
-use anvay_core::{CaptureRequest, ScopePath};
+use anvay_core::{Action, CaptureRequest, ScopePath};
 use anvay_storage::{
     Copies, Embedded, FaultPoint, Identity, Near, Options, Store, StoreError, UnitVector,
     VectorSet, VectorSpace, VectorUpdate,
@@ -17,7 +19,9 @@ use tempfile::tempdir;
 use uuid::Uuid;
 
 const DIMENSION: usize = 150;
-const ENOUGH: Copies = Copies { bytes: 1 << 20, smallest: 8 };
+const ENOUGH: Copies = Copies { bytes: 1 << 20, smallest: 8, keep: Duration::from_secs(60) };
+/// What a copy of one vector takes.
+const ONE: usize = DIMENSION + 80;
 
 fn open(dir: &Path, copies: Option<Copies>) -> Store {
     Store::open(dir, Options { vectors: true, copies, ..Options::default() }).unwrap()
@@ -212,7 +216,7 @@ fn v06b_02_searches_during_changes_miss_nothing_and_invent_nothing() {
 #[test]
 fn v06b_03_copies_stay_within_their_memory_and_go_with_what_they_copy() {
     let dir = tempdir().unwrap();
-    let store = open(dir.path(), Some(Copies { bytes: 30 * (DIMENSION + 80), smallest: 20 }));
+    let store = open(dir.path(), Some(Copies { bytes: 30 * ONE, smallest: 20, ..ENOUGH }));
     tenant_with_access(&store, "token");
     let caller = login(&store, "token");
     let mut random = Random(9);
@@ -225,13 +229,13 @@ fn v06b_03_copies_stay_within_their_memory_and_go_with_what_they_copy() {
     }
     assert_eq!(ask(&store, &mut random).scopes, 0, "it is too small");
     let last = add(&store, &caller, random.vector()).0;
-    assert_eq!(ask(&store, &mut random).bytes, 20 * (DIMENSION + 80));
+    assert_eq!(ask(&store, &mut random).bytes, 20 * ONE);
     remove(&store, &caller, last);
-    assert_eq!(store.copied_vectors().bytes, 19 * (DIMENSION + 80));
+    assert_eq!(store.copied_vectors().bytes, 19 * ONE);
     for _ in 0..12 {
         add(&store, &caller, random.vector());
         let copied = store.copied_vectors();
-        assert!(copied.bytes <= 30 * (DIMENSION + 80));
+        assert!(copied.bytes <= 30 * ONE);
     }
     // It has grown too large, and a search does not copy it again.
     assert_eq!(ask(&store, &mut random).scopes, 0);
@@ -258,8 +262,8 @@ fn v06b_04_a_failed_write_leaves_no_copy() {
         let mut random = Random(3);
         let ids: Vec<_> = (0..30).map(|_| add(&store, &caller, random.vector()).0).collect();
         drop(store);
-        let fails = std::sync::Arc::new(AtomicBool::new(false));
-        let hook = std::sync::Arc::clone(&fails);
+        let fails = Arc::new(AtomicBool::new(false));
+        let hook = Arc::clone(&fails);
         let fault = move |at| {
             let is_now = at == point && hook.load(Ordering::Acquire);
             if is_now { Err(StoreError::Inconsistent("test")) } else { Ok(()) }
@@ -284,4 +288,175 @@ fn v06b_04_a_failed_write_leaves_no_copy() {
         // The first makes a new copy, and the second uses it.
         assert_eq!([ask().len(), ask().len()], [left; 2]);
     }
+}
+
+fn capture_in(store: &Store, caller: &Identity, scope: &ScopePath, random: &mut Random) {
+    let request =
+        CaptureRequest { idempotency_key: None, scope: scope.clone(), ..request("Rejected.") };
+    let id = store.capture(caller, &request, || NOW).unwrap().event_id;
+    let sequence = store.event_revision(caller.tenant(), id).unwrap().unwrap();
+    let vector = UnitVector::new(random.vector()).unwrap();
+    embed(store, caller, id, sequence, Embedded::Vector(vector));
+}
+
+#[test]
+fn v06b_03_a_copy_in_use_does_not_make_room_and_an_idle_one_only_if_that_helps() {
+    let dir = tempdir().unwrap();
+    let mut random = Random(11);
+    let scopes = ["a", "b", "c"]
+        .map(|name| ScopePath::parse(&format!("{}/{name}:x", request("").scope.as_str())).unwrap());
+    let store = open(dir.path(), None);
+    let tenant = tenant_with_access(&store, "token");
+    for scope in &scopes {
+        store
+            .put_grant(tenant, &support::grant("agent:one", scope.as_str(), Action::Capture))
+            .unwrap();
+    }
+    let caller = login(&store, "token");
+    for (scope, count) in scopes.iter().zip([10, 15, 20]) {
+        for _ in 0..count {
+            capture_in(&store, &caller, scope, &mut random);
+        }
+    }
+    drop(store);
+    let query = UnitVector::new(random.vector()).unwrap();
+    let keep = Duration::from_millis(300);
+    let store = open(dir.path(), Some(Copies { bytes: 26 * ONE, smallest: 8, keep }));
+    let set = set(&store);
+    let ask = |scope: &ScopePath| {
+        let before = store.copied_vectors();
+        store.nearest(&set, tenant, scope, &query, 1, -2.0).unwrap();
+        let after = store.copied_vectors();
+        (after.bytes / ONE, after.searches + after.declined > before.searches + before.declined)
+    };
+    let [a, b, c] = &scopes;
+    assert_eq!([ask(a), ask(b)], [(10, false), (25, false)]);
+    assert_eq!([ask(a), ask(b)], [(25, true), (25, true)]);
+    assert_eq!(ask(c), (25, false), "both are in use");
+    thread::sleep(keep);
+    assert_eq!(ask(b), (25, true));
+    // Without the first alone, there would still be too little room.
+    assert_eq!(ask(c), (25, false));
+    thread::sleep(keep);
+    assert_eq!(ask(c), (20, false));
+    assert_eq!(ask(c), (20, true));
+}
+
+/// A write that waits just before it reaches the store.
+struct Held {
+    is_next: Arc<AtomicBool>,
+    arrival: mpsc::Receiver<()>,
+    release: mpsc::Sender<()>,
+}
+
+fn held() -> (Options, Held) {
+    let is_next = Arc::new(AtomicBool::new(false));
+    let (reached, arrival) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let (hook, released) = (Arc::clone(&is_next), Mutex::new(released));
+    let fault = move |at| {
+        if at == FaultPoint::BeforeCommit && hook.swap(false, Ordering::AcqRel) {
+            reached.send(()).unwrap();
+            released.lock().unwrap().recv().unwrap();
+        }
+        Ok(())
+    };
+    let options = Options {
+        vectors: true,
+        copies: Some(ENOUGH),
+        fault: Some(Box::new(fault)),
+        ..Options::default()
+    };
+    (options, Held { is_next, arrival, release })
+}
+
+/// Searches a scope for the first time while a write to it has reached the copies, but not
+/// yet the store.
+fn search_during_a_write(is_removal: bool) {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path(), None);
+    tenant_with_access(&store, "token");
+    let caller = login(&store, "token");
+    let mut random = Random(21);
+    let ids: Vec<_> = (0..30).map(|_| add(&store, &caller, random.vector()).0).collect();
+    let (id, sequence) = capture(&store, &caller);
+    drop(store);
+
+    let (options, held) = held();
+    let store = Store::open(dir.path(), options).unwrap();
+    let (set, scope) = (set(&store), request("").scope);
+    let target = UnitVector::new(random.vector()).unwrap();
+    let ask = || {
+        let nearest = store.nearest(&set, caller.tenant(), &scope, &target, 50, -2.0).unwrap();
+        nearest.found.iter().map(|near| near.event_id).collect::<Vec<_>>()
+    };
+    let new = Some((sequence, Embedded::Vector(target.clone())));
+    let (id, embedded) = if is_removal { (ids[0], None) } else { (id, new) };
+    let update = VectorUpdate { event_id: id, embedded };
+    held.is_next.store(true, Ordering::Release);
+    thread::scope(|threads| {
+        let write =
+            threads.spawn(|| store.store_vectors(&set, caller.tenant(), sequence, &[update]));
+        held.arrival.recv().unwrap();
+        let before = ask();
+        held.release.send(()).unwrap();
+        write.join().unwrap().unwrap();
+        assert_eq!(before.len(), 30);
+        assert_eq!(before.contains(&id), is_removal);
+    });
+    // The first of these makes a copy, and the others use it.
+    let left = if is_removal { 29 } else { 31 };
+    for _ in 0..3 {
+        let found = ask();
+        assert_eq!((found.len(), found.contains(&id)), (left, !is_removal));
+    }
+    assert_eq!(store.copied_vectors().bytes, left * ONE);
+}
+
+#[test]
+fn v06b_05_a_write_under_way_is_not_lost_to_a_copy_that_begins() {
+    search_during_a_write(false);
+    search_during_a_write(true);
+}
+
+#[test]
+fn v06b_05_a_search_that_meets_a_change_compares_with_all_vectors() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path(), None);
+    tenant_with_access(&store, "token");
+    let caller = login(&store, "token");
+    let mut random = Random(31);
+    let target = UnitVector::new(random.vector()).unwrap();
+    let far = random.vector().iter().map(|number| number + 5.0).collect::<Vec<_>>();
+    let (id, old) = add(&store, &caller, far);
+    for _ in 0..30 {
+        add(&store, &caller, random.vector());
+    }
+    store.replace_event(caller.tenant(), id, request("Accepted.").content).unwrap();
+    let new = store.event_revision(caller.tenant(), id).unwrap().unwrap();
+    drop(store);
+
+    let (options, held) = held();
+    let store = Store::open(dir.path(), options).unwrap();
+    let (set, scope) = (set(&store), request("").scope);
+    let find = || {
+        let found = store.nearest(&set, caller.tenant(), &scope, &target, 50, -2.0).unwrap().found;
+        found.iter().find(|near| near.event_id == id).unwrap().sequence
+    };
+    assert_eq!([find(), find()], [old; 2]);
+    let before = store.copied_vectors();
+    let embedded = Some((new, Embedded::Vector(target.clone())));
+    let update = VectorUpdate { event_id: id, embedded };
+    held.is_next.store(true, Ordering::Release);
+    thread::scope(|threads| {
+        let write = threads.spawn(|| store.store_vectors(&set, caller.tenant(), new, &[update]));
+        held.arrival.recv().unwrap();
+        // The copy has the new vector already, and the store still the old one.
+        let one = store.nearest(&set, caller.tenant(), &scope, &target, 1, -2.0).unwrap().found;
+        assert!(one[0].event_id != id || one[0].sequence == old);
+        held.release.send(()).unwrap();
+        write.join().unwrap().unwrap();
+    });
+    assert_eq!(store.copied_vectors().declined, before.declined + 1);
+    assert_eq!(find(), new);
 }

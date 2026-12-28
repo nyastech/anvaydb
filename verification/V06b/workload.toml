@@ -9,6 +9,8 @@ runs_per_shape = 2
 queries_per_scope = 300
 # The independent search checks one query in so many.
 checked_one_in = 10
+# Candidates that a search in the HNSW graph looks at.
+graph_widths = [100, 200, 400, 800]
 
 # Checked against metrics.json by the merge gate. See acceptance.md.
 [[gate]]

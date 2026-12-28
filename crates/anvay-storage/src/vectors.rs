@@ -3,6 +3,7 @@
 
 pub mod copies;
 mod nearest;
+mod rounded;
 
 use anvay_core::ScopePath;
 use rocksdb::{Direction, IteratorMode, WriteBatch};

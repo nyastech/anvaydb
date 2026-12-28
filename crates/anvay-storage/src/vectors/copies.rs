@@ -9,20 +9,14 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::UnitVector;
+use super::rounded::{Fit, Rounded};
 
 /// Vectors that are kept together. A change copies them if a search is using them.
 const TOGETHER: usize = 128;
-/// Products that fit an `i32` when added up, and that the compiler can compute at once.
-const LANES: usize = 128;
-/// The largest number of a copy.
-const LARGEST: f32 = 127.0;
-/// The same for a query, which is only made once and can be more exact.
-const LARGEST_OF_QUERY: f32 = 16_383.0;
 /// What an entry takes beside its numbers: its ID, twice, and what is known about it.
 const BESIDE: usize = 80;
-/// A copy that was used this recently does not make room for another. Otherwise two scopes
-/// that do not fit together would be copied again and again.
-const IN_USE: Duration = Duration::from_secs(60);
+/// What an event without a vector takes.
+const SKIPPED: usize = 32;
 
 /// How much memory to use for searching large scopes faster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +25,9 @@ pub struct Copies {
     pub bytes: usize,
     /// Scopes with fewer vectors get no copy. Comparing with all of them is fast enough.
     pub smallest: usize,
+    /// A copy that was used this recently does not make room for a new one. Otherwise two
+    /// scopes that do not fit together would be copied again and again.
+    pub keep: Duration,
 }
 
 /// What the copies hold now, and how often they were used since the start.
@@ -44,55 +41,12 @@ pub struct Copied {
     pub declined: u64,
 }
 
-#[allow(clippy::cast_possible_truncation)]
-fn length(numbers: impl Iterator<Item = f32>) -> f32 {
-    let square: f64 = numbers.map(|number| f64::from(number).powi(2)).sum();
-    // Rounded up, since it is used for a bound.
-    (square.sqrt() * (1.0 + 1e-6)) as f32
-}
-
-/// A query in whole numbers.
-pub struct Rounded {
-    numbers: Vec<i16>,
-    scale: f32,
-    /// How far this is from the query.
-    error: f32,
-    /// How far floating-point sums can be off.
-    margin: f32,
-}
-
-impl Rounded {
-    #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
-    pub fn new(UnitVector(query): &UnitVector) -> Self {
-        let largest = query.iter().fold(0.0_f32, |most, number| most.max(number.abs()));
-        let scale = largest / LARGEST_OF_QUERY;
-        let numbers: Vec<_> = query.iter().map(|number| (number / scale).round() as i16).collect();
-        let off = query.iter().zip(&numbers).map(|(exact, near)| exact - f32::from(*near) * scale);
-        let error = length(off);
-        // Each of the 16 sums of an exact comparison has one term of 16, and is then added.
-        let margin = (query.len() / 16 + 32) as f32 * f32::EPSILON;
-        Self { numbers, scale, error, margin }
-    }
-
-    fn product(&self, copy: &[i8]) -> i64 {
-        let parts = self.numbers.chunks(LANES).zip(copy.chunks(LANES));
-        let sum = |(left, right): (&[i16], &[i8])| -> i64 {
-            let products = left.iter().zip(right).map(|(a, b)| i32::from(*a) * i32::from(*b));
-            i64::from(products.sum::<i32>())
-        };
-        parts.map(sum).sum()
-    }
-}
-
 /// What a copy knows about one vector.
 #[derive(Debug, Clone, Copy)]
 pub struct Entry {
     pub event_id: Uuid,
     pub sequence: u64,
-    scale: f32,
-    /// The length of the copy, and how far it is from the vector.
-    length: f32,
-    error: f32,
+    fit: Fit,
 }
 
 #[derive(Clone, Default)]
@@ -102,17 +56,9 @@ struct Group {
 }
 
 impl Group {
-    #[allow(clippy::cast_possible_truncation)]
-    fn push(&mut self, event_id: Uuid, sequence: u64, vector: &[f32]) {
-        let largest = vector.iter().fold(0.0_f32, |most, number| most.max(number.abs()));
-        let scale = (largest / LARGEST).max(f32::MIN_POSITIVE);
-        let start = self.numbers.len();
-        self.numbers.extend(vector.iter().map(|number| (number / scale).round() as i8));
-        let copy = self.numbers.get(start..).unwrap_or_default();
-        let near = || copy.iter().map(|number| f32::from(*number) * scale);
-        let error = length(vector.iter().zip(near()).map(|(exact, near)| exact - near));
-        let length = length(near());
-        self.entries.push(Entry { event_id, sequence, scale, length, error });
+    fn push(&mut self, event_id: Uuid, sequence: u64, vector: &[f32], center: &[f32]) {
+        let fit = Fit::copy(vector, center, &mut self.numbers);
+        self.entries.push(Entry { event_id, sequence, fit });
     }
 }
 
@@ -120,18 +66,20 @@ impl Group {
 #[derive(Default)]
 pub struct Copy {
     dimension: usize,
+    center: Arc<Vec<f32>>,
     groups: Vec<Arc<Group>>,
     places: HashMap<Uuid, usize>,
     skipped: HashSet<Uuid>,
 }
 
 impl Copy {
-    pub fn new(dimension: usize) -> Self {
-        Self { dimension, ..Self::default() }
+    /// Any center gives right results, and one near the vectors gives them faster.
+    pub fn new(center: Vec<f32>) -> Self {
+        Self { dimension: center.len(), center: Arc::new(center), ..Self::default() }
     }
 
     fn bytes(&self) -> usize {
-        self.places.len() * (self.dimension + BESIDE)
+        self.places.len() * (self.dimension + BESIDE) + self.skipped.len() * SKIPPED
     }
 
     fn remove(&mut self, event_id: Uuid) {
@@ -166,7 +114,7 @@ impl Copy {
             self.groups.push(Arc::default());
         }
         if let Some(group) = self.groups.last_mut() {
-            Arc::make_mut(group).push(event_id, sequence, vector);
+            Arc::make_mut(group).push(event_id, sequence, vector, &self.center);
             self.places.insert(event_id, self.places.len());
         }
     }
@@ -190,6 +138,7 @@ impl Copy {
 /// A copy as it was at one moment. Later changes do not touch it.
 pub struct View {
     dimension: usize,
+    pub center: Arc<Vec<f32>>,
     groups: Vec<Arc<Group>>,
     pub skipped: bool,
 }
@@ -199,22 +148,24 @@ impl View {
         self.groups.iter().map(|group| group.entries.len()).sum()
     }
 
-    /// Every vector whose similarity can be above `minimum`, with the most it can be.
-    pub fn possible(&self, query: &Rounded, minimum: f32) -> Vec<(f32, Entry)> {
-        let mut possible = Vec::new();
-        for group in &self.groups {
-            for (entry, copy) in group.entries.iter().zip(group.numbers.chunks(self.dimension)) {
-                #[allow(clippy::cast_precision_loss)]
-                let near = query.product(copy) as f32 * query.scale * entry.scale;
-                // The query has length 1. See decision 0016 for why this is a bound.
-                let of_query = query.error * entry.length;
-                let most = near + entry.error + of_query + query.margin;
+    /// Where the vectors are whose similarity can be above `minimum`, with the most it can be.
+    pub fn possible(&self, query: &Rounded, minimum: f32) -> Vec<(f32, usize)> {
+        let mut possible = Vec::with_capacity(self.len());
+        for (place, group) in self.groups.iter().enumerate() {
+            for (slot, (entry, copy)) in
+                group.entries.iter().zip(group.numbers.chunks(self.dimension)).enumerate()
+            {
+                let most = query.most(copy, &entry.fit);
                 if most > minimum {
-                    possible.push((most, *entry));
+                    possible.push((most, place * TOGETHER + slot));
                 }
             }
         }
         possible
+    }
+
+    pub fn entry(&self, place: usize) -> Option<&Entry> {
+        self.groups.get(place / TOGETHER)?.entries.get(place % TOGETHER)
     }
 }
 
@@ -226,8 +177,12 @@ pub enum Change {
 }
 
 enum Slot {
-    /// Being read. Changes meanwhile are made afterwards.
-    Loading(u64, Vec<Change>),
+    /// Being read, with the memory that it will take. Changes meanwhile are made afterwards.
+    Loading {
+        number: u64,
+        bytes: usize,
+        changes: Vec<Change>,
+    },
     Ready(Copy, Instant),
 }
 
@@ -241,18 +196,34 @@ struct State {
     pending: Vec<(ScopeKey, Change)>,
     /// Sets that it drops, as the start of their keys.
     dropped: Vec<Vec<u8>>,
+    /// Scopes and sets that the present write changes, until it has ended. What is read
+    /// meanwhile may lack the change, and nothing would add it later.
+    writing: Vec<Vec<u8>>,
+    /// The number of the last copy that was begun.
     loads: u64,
 }
 
 impl State {
     fn bytes(&self) -> usize {
-        let size = |slot: &Slot| if let Slot::Ready(copy, _) = slot { copy.bytes() } else { 0 };
+        let size = |slot: &Slot| match slot {
+            Slot::Ready(copy, _) => copy.bytes(),
+            Slot::Loading { bytes, .. } => *bytes,
+        };
         self.slots.values().map(size).sum()
     }
 
     /// Drops the copies that were not used for the longest time, but none used in the last
-    /// `idle`, until at most `bytes` are left. Returns whether that was possible.
+    /// `idle`, until at most `bytes` are left. If that is not possible, it drops none and
+    /// returns false.
     fn shrink_to(&mut self, bytes: usize, idle: Duration) -> bool {
+        let kept = self.slots.values().map(|slot| match slot {
+            Slot::Ready(copy, used) if used.elapsed() < idle => copy.bytes(),
+            Slot::Ready(..) => 0,
+            Slot::Loading { bytes, .. } => *bytes,
+        });
+        if kept.sum::<usize>() > bytes {
+            return false;
+        }
         while self.bytes() > bytes {
             let ready = self.slots.iter().filter_map(|(key, slot)| match slot {
                 Slot::Ready(_, used) if used.elapsed() >= idle => Some((*used, key)),
@@ -262,6 +233,46 @@ impl State {
             self.slots.remove(&key);
         }
         true
+    }
+}
+
+/// The right to copy a scope. Without [`Self::finish`], there will be no copy.
+pub struct Load<'a> {
+    cache: &'a Cache,
+    scope: ScopeKey,
+    number: u64,
+}
+
+impl Load<'_> {
+    pub fn finish(self, mut copy: Copy) {
+        let mut state = self.cache.state();
+        // It is gone if the set was dropped or a write has failed meanwhile.
+        let Some(changes) = self.take(&mut state) else { return };
+        // Some of these may have been read already. Then they change nothing.
+        for change in changes {
+            copy.change(change);
+        }
+        state.slots.insert(self.scope.clone(), Slot::Ready(copy, Instant::now()));
+        self.cache.limit(&mut state);
+        drop(state);
+    }
+
+    /// Ends the load, and returns the changes that were made meanwhile.
+    fn take(&self, state: &mut State) -> Option<Vec<Change>> {
+        let slot = state.slots.get_mut(&self.scope)?;
+        let Slot::Loading { number, changes, .. } = slot else { return None };
+        if *number != self.number {
+            return None;
+        }
+        let changes = std::mem::take(changes);
+        state.slots.remove(&self.scope);
+        Some(changes)
+    }
+}
+
+impl Drop for Load<'_> {
+    fn drop(&mut self) {
+        self.take(&mut self.cache.state());
     }
 }
 
@@ -295,52 +306,37 @@ impl Cache {
         let Slot::Ready(copy, used) = state.slots.get_mut(scope)? else { return None };
         *used = Instant::now();
         let skipped = !copy.skipped.is_empty();
-        let view = View { dimension: copy.dimension, groups: copy.groups.clone(), skipped };
+        let (center, groups) = (Arc::clone(&copy.center), copy.groups.clone());
+        let view = View { dimension: copy.dimension, center, groups, skipped };
         drop(state);
         Some(view)
     }
 
     /// Whether the caller should copy a scope with this many vectors now. If so, it has to
-    /// read them after this call, and to call [`Self::finish`] with the number returned.
-    pub fn start(&self, scope: &[u8], count: usize, dimension: usize) -> Option<u64> {
+    /// read them after this call.
+    pub fn start(&self, scope: &[u8], count: usize, dimension: usize) -> Option<Load<'_>> {
         let limits = self.limits?;
         let bytes = count * (dimension + BESIDE);
         if count < limits.smallest || bytes > limits.bytes {
             return None;
         }
         let mut state = self.state();
-        // Only one at a time, since each takes memory that is not counted yet.
-        let is_loading = state.slots.values().any(|slot| matches!(slot, Slot::Loading(..)));
-        if is_loading || state.slots.contains_key(scope) {
+        // Only one at a time, since each takes a while of two processors.
+        let is_loading = state.slots.values().any(|slot| matches!(slot, Slot::Loading { .. }));
+        // The next search tries again.
+        let is_written = state.writing.iter().any(|start| scope.starts_with(start));
+        if is_loading || is_written || state.slots.contains_key(scope) {
             return None;
         }
-        if !state.shrink_to(limits.bytes - bytes, IN_USE) {
+        if !state.shrink_to(limits.bytes - bytes, limits.keep) {
             return None;
         }
         state.loads += 1;
-        let load = state.loads;
-        state.slots.insert(scope.to_vec(), Slot::Loading(load, Vec::new()));
+        let number = state.loads;
+        let slot = Slot::Loading { number, bytes, changes: Vec::new() };
+        state.slots.insert(scope.to_vec(), slot);
         drop(state);
-        Some(load)
-    }
-
-    /// Ends what [`Self::start`] began, without a copy if it could not be read.
-    pub fn finish(&self, scope: &[u8], load: u64, copy: Option<Copy>) {
-        let mut state = self.state();
-        // It is gone if the set was dropped or a write has failed meanwhile.
-        let is_this = |slot: &Slot| matches!(slot, Slot::Loading(of, _) if *of == load);
-        if !state.slots.get(scope).is_some_and(is_this) {
-            return;
-        }
-        let Some(Slot::Loading(_, changes)) = state.slots.remove(scope) else { return };
-        let Some(mut copy) = copy else { return };
-        // Some of these may have been read already. Then they change nothing.
-        for change in changes {
-            copy.change(change);
-        }
-        state.slots.insert(scope.to_vec(), Slot::Ready(copy, Instant::now()));
-        self.limit(&mut state);
-        drop(state);
+        Some(Load { cache: self, scope: scope.to_vec(), number })
     }
 
     fn limit(&self, state: &mut State) {
@@ -382,23 +378,37 @@ impl Cache {
             (std::mem::take(&mut state.pending), std::mem::take(&mut state.dropped));
         for set in dropped {
             state.slots.retain(|scope, _| !scope.starts_with(&set));
+            state.writing.push(set);
         }
         if pending.is_empty() {
             return;
         }
         for (scope, change) in pending {
             match state.slots.get_mut(&scope) {
-                Some(Slot::Loading(_, changes)) => changes.push(change),
+                Some(Slot::Loading { changes, .. }) => changes.push(change),
                 Some(Slot::Ready(copy, _)) => copy.change(change),
                 None => {}
             }
+            if !state.writing.contains(&scope) {
+                state.writing.push(scope);
+            }
         }
         self.limit(&mut state);
+        drop(state);
+    }
+
+    /// The write that [`Self::apply`] was called for has ended, and can be read.
+    pub fn written(&self) {
+        if self.is_on() {
+            self.state().writing.clear();
+        }
     }
 
     /// Forgets every copy, since nobody knows what a failed write has changed.
     pub fn clear(&self) {
-        *self.state() = State::default();
+        let mut state = self.state();
+        // Counted on, or a copy that was begun before could pass as a later one.
+        *state = State { loads: state.loads, ..State::default() };
     }
 
     pub fn count(&self, is_answered: bool) {

@@ -8,7 +8,8 @@ use anvay_core::ScopePath;
 use rocksdb::{Direction, IteratorMode, ReadOptions};
 use uuid::Uuid;
 
-use super::copies::{Copied, Copy, Entry, Rounded, View};
+use super::copies::{Copied, Copy, View};
+use super::rounded::{Rounded, average};
 use super::{NUMBER_BYTES, Near, Nearest, SEQUENCE_BYTES, UnitVector, VectorSet, end_of};
 use crate::keys::VECTORS;
 use crate::{Store, StoreError};
@@ -21,6 +22,8 @@ const READ_TOGETHER: usize = 32;
 /// would need more than its share compares with all of them.
 const SHARE: usize = 8;
 const MOST_READ: usize = 1_024;
+/// The center of a copy is the average of so many vectors.
+const AVERAGED: usize = 256;
 
 /// The best so far, at most `limit`.
 struct Best {
@@ -97,6 +100,7 @@ impl Store {
                 count += 1;
                 best.add(Near { event_id, sequence, similarity: query.similarity(vector) });
             }
+            true
         })?;
         self.copy_scope(&prefix, count, dimension);
         Ok(best.into_nearest(skipped))
@@ -108,8 +112,9 @@ impl Store {
         self.copies.totals()
     }
 
+    /// Goes through the vectors of a scope for as long as `each` returns true.
     fn each_vector(
-        &self, prefix: &[u8], dimension: usize, mut each: impl FnMut(Uuid, u64, &[u8]),
+        &self, prefix: &[u8], dimension: usize, mut each: impl FnMut(Uuid, u64, &[u8]) -> bool,
     ) -> Result<(), StoreError> {
         let mut options = ReadOptions::default();
         // A large scope would push everything else out of the cache.
@@ -122,7 +127,9 @@ impl Store {
             let id = key.strip_prefix(prefix).ok_or(StoreError::Corrupt)?;
             let event_id = Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)?;
             let (sequence, vector) = split(&value, dimension)?;
-            each(event_id, sequence, vector);
+            if !each(event_id, sequence, vector) {
+                break;
+            }
         }
         Ok(())
     }
@@ -130,20 +137,31 @@ impl Store {
     /// Copies a scope for the next searches, if it is large and there is room.
     fn copy_scope(&self, prefix: &[u8], count: usize, dimension: usize) {
         let Some(load) = self.copies.start(prefix, count, dimension) else { return };
-        let mut copy = Copy::new(dimension);
-        let mut numbers = Vec::with_capacity(dimension);
+        let numbers = |vector: &[u8]| -> Vec<f32> {
+            let (stored, _) = vector.as_chunks::<NUMBER_BYTES>();
+            stored.iter().map(|number| f32::from_le_bytes(*number)).collect()
+        };
+        let mut first = Vec::with_capacity(AVERAGED);
+        let center = self.each_vector(prefix, dimension, |_, _, vector| {
+            if !vector.is_empty() {
+                first.push(numbers(vector));
+            }
+            first.len() < AVERAGED
+        });
+        let mut copy = Copy::new(average(&first, dimension));
+        drop(first);
         let read = self.each_vector(prefix, dimension, |event_id, sequence, vector| {
             if vector.is_empty() {
                 copy.skip(event_id);
-                return;
+            } else {
+                copy.put(event_id, sequence, &numbers(vector));
             }
-            let (stored, _) = vector.as_chunks::<NUMBER_BYTES>();
-            numbers.clear();
-            numbers.extend(stored.iter().map(|number| f32::from_le_bytes(*number)));
-            copy.put(event_id, sequence, &numbers);
+            true
         });
         // The search itself has succeeded, and the next one reports it if it cannot.
-        self.copies.finish(prefix, load, read.is_ok().then_some(copy));
+        if center.and(read).is_ok() {
+            load.finish(copy);
+        }
     }
 
     /// The same result as comparing with every vector, but read are only those that can be
@@ -151,7 +169,7 @@ impl Store {
     fn nearest_by_copy(
         &self, prefix: &[u8], view: &View, query: &UnitVector, mut best: Best,
     ) -> Result<Option<Nearest>, StoreError> {
-        let mut possible = view.possible(&Rounded::new(query), best.minimum);
+        let mut possible = view.possible(&Rounded::new(query, &view.center), best.minimum);
         let most = (view.len() / SHARE).min(MOST_READ);
         // The highest bound first, so that the search can end early.
         let mut beyond = None;
@@ -165,7 +183,7 @@ impl Store {
             if together.first().is_some_and(|(most, _)| best.is_closed_to(*most)) {
                 return Ok(Some(best.into_nearest(view.skipped)));
             }
-            if !self.compare(prefix, together, query, &mut best)? {
+            if !self.compare(prefix, view, together, query, &mut best)? {
                 return Ok(None);
             }
         }
@@ -176,15 +194,17 @@ impl Store {
     /// Reads these vectors and compares them. Returns false if one is not what the copy was
     /// made from, because it has just changed.
     fn compare(
-        &self, prefix: &[u8], entries: &[(f32, Entry)], query: &UnitVector, best: &mut Best,
+        &self, prefix: &[u8], view: &View, places: &[(f32, usize)], query: &UnitVector,
+        best: &mut Best,
     ) -> Result<bool, StoreError> {
-        let key = |(_, entry): &(f32, Entry)| [prefix, entry.event_id.as_bytes()].concat();
-        let keys: Vec<_> = entries.iter().map(key).collect();
+        let entries: Vec<_> = places.iter().filter_map(|(_, place)| view.entry(*place)).collect();
+        let keys = entries.iter().map(|entry| [prefix, entry.event_id.as_bytes()].concat());
+        let keys: Vec<_> = keys.collect();
         let mut options = ReadOptions::default();
         options.fill_cache(false);
         let family = self.family(VECTORS)?;
         let values = self.db.batched_multi_get_cf_opt(family, &keys, false, &options);
-        for ((_, entry), value) in entries.iter().zip(values) {
+        for (entry, value) in entries.iter().zip(values) {
             let Some(value) = value? else { return Ok(false) };
             let (sequence, vector) = split(&value, query.dimension())?;
             if sequence != entry.sequence || vector.is_empty() {

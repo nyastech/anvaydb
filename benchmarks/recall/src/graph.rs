@@ -14,8 +14,8 @@ use std::time::Duration;
 use serde::Serialize;
 use tokio::time::Instant;
 
+use crate::Times;
 use crate::data::Random;
-use crate::{Times, milliseconds};
 
 /// Neighbours of a node. The lowest layer has twice as many.
 const NEIGHBOURS: usize = 16;
@@ -197,30 +197,44 @@ pub struct Measured {
     points: Vec<Point>,
 }
 
-/// The exact comparison reads from memory, which is faster than what a server could do.
-pub fn measure(shape: &'static str, vectors: &[&[f32]], queries: &[Vec<f32>]) -> Measured {
-    let nearest = |query: &[f32], among: &mut dyn Iterator<Item = usize>| -> Vec<usize> {
-        let mut all: Vec<_> =
-            among.map(|node| Scored(similarity(query, vectors[node]), node)).collect();
+pub struct Built<'a> {
+    graph: Graph,
+    vectors: Vec<&'a [f32]>,
+    /// While others were built at the same time.
+    seconds: f64,
+}
+
+impl<'a> Built<'a> {
+    pub fn new(vectors: Vec<&'a [f32]>) -> Self {
+        let started = Instant::now();
+        let graph = Graph::build(&vectors);
+        Self { graph, vectors, seconds: started.elapsed().as_secs_f64() }
+    }
+
+    /// The nearest of these, compared exactly. It reads from memory, which is faster than what
+    /// a server could do.
+    fn nearest(&self, query: &[f32], among: impl Iterator<Item = usize>) -> Vec<usize> {
+        let score = |node| Scored(similarity(query, self.vectors[node]), node);
+        let mut all: Vec<_> = among.map(score).collect();
         all.sort_unstable_by(|a, b| b.cmp(a));
         all.into_iter().take(TOP).map(|node| node.1).collect()
-    };
-    let truth: Vec<_> =
-        queries.iter().map(|query| nearest(query, &mut (0..vectors.len()))).collect();
-    let started = Instant::now();
-    let graph = Graph::build(vectors);
-    let build_seconds = milliseconds(started.elapsed()) / 1_000.0;
-    let points = WIDTHS.map(|width| {
-        let (mut times, mut hits, mut wanted): (Vec<Duration>, _, _) = (Vec::new(), 0, 0);
-        for (query, truth) in queries.iter().zip(&truth) {
-            let started = Instant::now();
-            let found = graph.descend(&Rounded::new(query), width);
-            let found = nearest(query, &mut found.iter().take(EXACT).map(|node| node.1));
-            times.push(started.elapsed());
-            hits += truth.iter().filter(|node| found.contains(node)).count();
-            wanted += truth.len();
-        }
-        Point { width, recall_at_10: hits as f64 / wanted as f64, search: Times::of(times) }
-    });
-    Measured { shape, vectors: vectors.len(), build_seconds, points: points.into() }
+    }
+
+    pub fn measure(&self, shape: &'static str, queries: &[Vec<f32>]) -> Measured {
+        let count = self.vectors.len();
+        let truth: Vec<_> = queries.iter().map(|query| self.nearest(query, 0..count)).collect();
+        let points = WIDTHS.map(|width| {
+            let (mut times, mut hits, mut wanted): (Vec<Duration>, _, _) = (Vec::new(), 0, 0);
+            for (query, truth) in queries.iter().zip(&truth) {
+                let started = Instant::now();
+                let found = self.graph.descend(&Rounded::new(query), width);
+                let found = self.nearest(query, found.iter().take(EXACT).map(|node| node.1));
+                times.push(started.elapsed());
+                hits += truth.iter().filter(|node| found.contains(node)).count();
+                wanted += truth.len();
+            }
+            Point { width, recall_at_10: hits as f64 / wanted as f64, search: Times::of(times) }
+        });
+        Measured { shape, vectors: count, build_seconds: self.seconds, points: points.into() }
+    }
 }

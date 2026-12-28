@@ -343,6 +343,7 @@ impl Store {
             .and_then(|()| self.db.write_opt(batch, &durable()).map_err(StoreError::from))
             .and_then(|()| self.record_write())
             .and_then(|()| self.reach(FaultPoint::AfterCommit));
+        self.copies.written();
         self.stop_writes_on_failure(result)
     }
 

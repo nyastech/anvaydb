@@ -74,12 +74,13 @@ pub struct EmbeddingOptions {
 
 /// Comparing with this many vectors takes one or two milliseconds without a copy.
 const SMALLEST_COPY: usize = 1_000;
+const KEEP_COPY: Duration = Duration::from_secs(60);
 
 impl EmbeddingOptions {
     /// How the store should copy vectors into memory, if at all.
     pub fn copies(&self) -> Option<Copies> {
         let bytes = usize::try_from(self.memory_mib).ok()?.checked_mul(1024 * 1024)?;
-        (bytes > 0).then_some(Copies { bytes, smallest: SMALLEST_COPY })
+        (bytes > 0).then_some(Copies { bytes, smallest: SMALLEST_COPY, keep: KEEP_COPY })
     }
 
     /// The provider, if one is configured. It is not contacted yet.

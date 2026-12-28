@@ -7,11 +7,12 @@ A search compares its query with every vector of one scope, and reads all of the
 takes about 40 ms for 15,000 vectors of 1,536 dimensions, and grows with their number.
 
 ## What the server does
-- For each large scope it keeps a **copy in memory**, with one byte for each number instead of four. It notes how far
-  each copy is from its vector.
+- For each large scope it keeps a **copy in memory**, with one byte for each number instead of four. What it copies is
+  the difference `d` of a vector and the center `m` of the scope, which is the average of its first 256. Texts of one
+  scope are often alike, and then the differences are small and their copies more exact. It notes how far each is off.
 - That gives an upper bound for the similarity of the query and the real vector. For a query `q` of length 1, its rounded
-  form `r`, a vector `x` and its copy `c`: `q·x = r·c + (q - r)·c + q·(x - c)`, which is at most
-  `r·c + |q - r| |c| + |x - c|`. A small margin covers the rounding of floating-point sums.
+  form `r`, a vector `m + d` and the copy `c` of `d`: `q·(m + d) = q·m + r·c + (q - r)·c + q·(d - c)`, which is at most
+  `q·m + r·c + |q - r| |c| + |d - c|`. A small margin covers the rounding of floating-point sums.
 - The search reads the real vectors from the store, the highest bound first. It ends once no bound left can reach
   the worst result so far. **So the result is exactly that of comparing with all vectors.**
 - If that would take more than an eighth of the vectors, or more than 1,024, it compares with all of them instead.
@@ -23,28 +24,33 @@ takes about 40 ms for 15,000 vectors of 1,536 dimensions, and grows with their n
 - They are made in the time of a few searches. A graph of 100,000 vectors takes minutes, and also after every start
   unless it is stored too. A stored graph would be one more file that keeps something of erased events.
 - Removing a vector from a copy is exact. From a graph it leaves holes, or needs parts of it to be built again.
-- **HNSW is faster in scopes with about 50,000 vectors or more.** It saves some 10 ms there. A provider usually takes longer
-  than that to embed the query. If scopes with many hundred thousand vectors become common, this should be
-  decided again.
+- **HNSW is faster in scopes with more than about 30,000 vectors.** With 100,000 it saved some 15 to 20 ms in trials,
+  but found only 94% of the ten nearest. A provider usually takes longer than that to embed the query. The vectors
+  were synthetic, and a graph may find more with those of a real model. If scopes with many hundred thousand vectors
+  become common, this should be decided again.
 
 ## How the copies stay right
 - The store changes them in the same place where it writes, just before each write. If a write fails, all of them
   are dropped.
-- Each vector that is read must have the change number that its copy was made from. If not, it has just changed,
+- Each vector that is read must have the change number that was noted with its copy. If not, it has just changed,
   and the search compares with all vectors.
 - Making a copy takes two passes: a search first counts the vectors, and then reads them again. Changes meanwhile are
-  noted, and made at the end.
+  noted, and made at the end. No copy is begun while a write to its scope is under way, since that write might be neither
+  read nor noted.
 - A search works on the state that it began with. A change copies the 128 vectors around it if a search still uses
-  them, so neither waits for the other.
+  them, so neither waits for the other to end. They only share a lock for the
+  moment in which a change is made or a search begins.
 - They are never written to a file. A removed vector leaves the copy at once. An erased one too, since it is
-  removed the same way.
+  removed the same way. Only its share in the center, an average of 256 vectors, stays until the copy goes.
 
 ## Memory
 - `--vector-memory-mib` limits all copies together, to 256 MiB unless the operator says otherwise. That is enough for
   about 165,000 vectors of 1,536 dimensions. 0 turns them off.
-- Only scopes with at least 1,000 vectors get one. The one that was not used for the longest time makes room, but
-  none that was used within a minute. A scope that does not fit is searched without.
-- Room is made before a copy is, and only one is made at a time.
+- Only scopes with at least 1,000 vectors get one. The one that was not used for the longest time makes room for a new
+  one, but none that was used within a minute. A scope that does not fit is searched without.
+- If copies grow beyond the limit, the one that was not used for the longest time goes at once.
+- Room is made before a copy is, and only one is made at a time. Vectors that change meanwhile are not counted until it
+  is done.
 
 ## Limits
 - If nearly all texts of a scope are almost equally similar to the query, the bounds cannot tell them apart. Then

@@ -16,7 +16,8 @@ use crate::vectors::{Event, LIMIT, is_exact, login, peak_memory, store_all};
 use crate::{Args, Result, SEED, Times, copy_to_disk, graph, largest};
 
 /// What the server uses if it is not told otherwise.
-const COPIES: Copies = Copies { bytes: 256 * 1024 * 1024, smallest: 1_000 };
+const COPIES: Copies =
+    Copies { bytes: 256 * 1024 * 1024, smallest: 1_000, keep: Duration::from_secs(60) };
 /// The independent search takes long, so it checks one query in so many.
 const CHECKED: usize = 10;
 /// How much of one direction all texts have in common. Many models give any two texts a high
@@ -48,6 +49,8 @@ struct Group {
     first_ms: f64,
     /// Searches with a copy that still compared with all vectors.
     declined: u64,
+    /// Searches that read only some of the vectors.
+    answered: u64,
 }
 
 #[derive(Serialize)]
@@ -104,6 +107,7 @@ struct Searched {
     times: Vec<Duration>,
     first: Duration,
     declined: u64,
+    answered: u64,
 }
 
 fn search(
@@ -118,15 +122,17 @@ fn search(
         Ok((nearest.found, started.elapsed()))
     };
     let (_, first) = ask(queries.first().ok_or("no query")?)?;
-    let before = store.copied_vectors().declined;
+    let before = store.copied_vectors();
     let (mut found, mut times) = (Vec::new(), Vec::new());
     for query in queries {
         let (near, time) = ask(query)?;
         found.push(near);
         times.push(time);
     }
-    let declined = store.copied_vectors().declined - before;
-    Ok(Searched { found, times, first, declined })
+    let after = store.copied_vectors();
+    let declined = after.declined - before.declined;
+    let answered = after.searches - before.searches;
+    Ok(Searched { found, times, first, declined, answered })
 }
 
 fn compare(
@@ -147,6 +153,7 @@ fn compare(
         wrong: checked().filter(is_wrong).count(),
         first_ms: crate::milliseconds(with.first),
         declined: with.declined,
+        answered: with.answered,
         without: Times::of(without.times),
         with: Times::of(with.times),
     }
@@ -179,7 +186,8 @@ async fn measure(
     Ok(Measurement { run: 0, shape, groups, copied_bytes, peak_rss_kib })
 }
 
-/// One graph for each scope, all at once, since building takes minutes.
+/// One graph for each scope, built all at once, since that takes minutes. Then each is
+/// searched on its own, as the copies are.
 fn graphs(
     size: &Size, shape: &'static str, events: &[Event], queries: &[Vec<f32>],
 ) -> Result<Vec<graph::Measured>> {
@@ -191,10 +199,11 @@ fn graphs(
     #[allow(clippy::needless_collect)]
     std::thread::scope(|threads| {
         let started: Vec<_> = (0..size.scopes.len())
-            .map(|workspace| threads.spawn(move || graph::measure(shape, &own(workspace), queries)))
+            .map(|workspace| threads.spawn(move || graph::Built::new(own(workspace))))
             .collect();
         let ended = started.into_iter().map(|thread| thread.join().map_err(|_| "a graph failed"));
-        Ok(ended.collect::<std::result::Result<_, _>>()?)
+        let built = ended.collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(built.iter().map(|graph| graph.measure(shape, queries)).collect())
     })
 }
 

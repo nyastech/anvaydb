@@ -914,13 +914,25 @@ def problem_in_copies(workload: dict, run: dict) -> str | None:
     for group in groups:
         if group["queries"] != queries or group["checked"] * workload["checked_one_in"] != queries:
             return f"{name} did not ask every query"
-        counts = [group[count] for count in ("mismatches", "wrong", "declined")]
+        counts = [group[count] for count in ("mismatches", "wrong", "declined", "answered")]
         if not all(type(count) is int and 0 <= count <= queries for count in counts):
             return f"{name} holds an unusable count"
+        # Without a copy, there would be nothing to compare.
+        if group["declined"] + group["answered"] != (queries if group["vectors"] >= workload["smallest_copy"] else 0):
+            return f"{name} did not use the copies as the workload says"
         times = [group["first_ms"], *(group[way][part] for way in ("with", "without") for part in ("p50", "p95", "p99"))]
         if not all(is_time(time) for time in times):
             return f"{name} holds an unusable time"
     return None if is_count(run["copied_bytes"]) and is_count(run["peak_rss_kib"]) else f"{name} holds an unusable size"
+
+
+def problem_in_graph(workload: dict, graph: dict) -> str | None:
+    """The comparison must say what each graph finds, how fast, and what it costs."""
+    name, points = f"the graph of {graph['vectors']} vectors", graph["points"]
+    if [point["width"] for point in points] != workload["graph_widths"] or not is_time(graph["build_seconds"]):
+        return f"{name} was not measured"
+    usable = all(0 <= point["recall_at_10"] <= 1 and is_time(point["search"]["p95"]) for point in points)
+    return None if usable else f"{name} holds an unusable number"
 
 
 def check_copies(workload: dict, runs: list, graphs: list, metrics: dict) -> list[str]:
@@ -933,6 +945,9 @@ def check_copies(workload: dict, runs: list, graphs: list, metrics: dict) -> lis
     compared = [(graph["shape"], graph["vectors"]) for graph in graphs]
     if compared != [(shape, size) for shape in workload["shapes"] for size in workload["copied_scopes"]]:
         return ["raw report does not compare every scope with a graph"]
+    for graph in graphs:
+        if problem := problem_in_graph(workload, graph):
+            return [problem]
     groups = [group for run in runs for group in run["groups"]]
     copied = [group for group in groups if group["vectors"] >= workload["smallest_copy"]]
     most = max(workload["copied_scopes"])
