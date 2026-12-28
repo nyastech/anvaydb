@@ -54,7 +54,7 @@ class Release(unittest.TestCase):
         notes = (ROOT / "docs/release-notes.md").read_text()
         self.assertEqual((notes.count(f"/v{version}"), notes.count("/v")), (2, 2))
         steps = (ROOT / "docs/releasing.md").read_text()
-        self.assertEqual(re.findall(r" v(\d[\w.-]*)", steps), [version] * 2)
+        self.assertEqual(re.findall(r"(?: v|\"AnvayDB )(\d[\w.-]*)", steps), [version] * 3)
         sdk = tomllib.loads((ROOT / "sdk/python/pyproject.toml").read_text())["project"]["version"]
         self.assertEqual(sdk, version.replace("-alpha.", "a").replace("-beta.", "b").replace("-rc.", "rc"))
 
