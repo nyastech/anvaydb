@@ -84,8 +84,10 @@ def install_guide(lab) -> None:
     try:
         check_output(run(lab.docker, steps))
     finally:
-        lab.run("rm", "-f", "anvaydb", check=False)
-        lab.run("volume", "rm", "-f", "anvaydb-demo", check=False)
+        # Left only if a step failed. Another's container may have taken the name meanwhile.
+        if lab.run("inspect", "-f", "{{.Config.Image}}", "anvaydb", check=False).stdout.strip() == tag():
+            lab.run("rm", "-f", "anvaydb")
+            lab.run("volume", "rm", "-f", "anvaydb-demo")
         lab.run("image", "rm", tag(), check=False)
 
 

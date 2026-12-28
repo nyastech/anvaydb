@@ -91,9 +91,13 @@ jobs:
           set -euo pipefail
           docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin <<<"${TOKEN}"
           joined="${IMAGE}:build-${GITHUB_SHA}"
-          docker buildx imagetools create -t "${joined}" "$(cat images/amd64.txt)" "$(cat images/arm64.txt)"
-          digest="$(docker buildx imagetools inspect "${joined}" --format '{{with .Manifest}}{{.Digest}}{{end}}')"
-          [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          tested=("$(cat images/amd64.txt)" "$(cat images/arm64.txt)")
+          # Known before anything is published, since the tag could be moved right after that.
+          index="$(docker buildx imagetools create --dry-run "${tested[@]}")"
+          digest="sha256:$(printf %s "${index}" | sha256sum | cut -d' ' -f1)"
+          docker buildx imagetools create -t "${joined}" "${tested[@]}"
+          # Fails unless the registry has exactly that.
+          docker buildx imagetools inspect "${IMAGE}@${digest}" >/dev/null
           echo "digest=${digest}" >>"${GITHUB_OUTPUT}"
       - name: Make the files of the release
         run: |
@@ -125,7 +129,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "${GITHUB_REF_NAME}" >/dev/null 2>&1; then
+          if draft="$(gh release view "${GITHUB_REF_NAME}" --json isDraft --jq .isDraft)"; then
+            # Its files may be in use already.
+            [[ "${draft}" == true ]] || { echo "${GITHUB_REF_NAME} is published already" >&2; exit 1; }
             gh release upload "${GITHUB_REF_NAME}" release/* --clobber
           else
             gh release create "${GITHUB_REF_NAME}" release/* --draft --prerelease --verify-tag \
