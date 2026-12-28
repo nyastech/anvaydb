@@ -23,6 +23,7 @@ use crate::keys::{
 use crate::queue::QueueIndex;
 use crate::records::{decode, encode};
 use crate::share::Passenger;
+use crate::vectors::copies::{Cache, Copies};
 use crate::wal::LiveLog;
 use crate::{StoreError, wal};
 
@@ -48,6 +49,8 @@ pub struct Options {
     pub fault: Option<FaultHook>,
     /// Prepares the store for vectors. Servers without them cannot open it then.
     pub vectors: bool,
+    /// Makes searches among many vectors faster. Nothing they find depends on it.
+    pub copies: Option<Copies>,
     /// Opens only a store that is being restored. Without it, such a store is refused.
     pub isolated: bool,
 }
@@ -100,6 +103,7 @@ pub struct Store {
     /// How many writers want the coordinator lock.
     waiting: AtomicUsize,
     pub(crate) queue: Mutex<QueueIndex>,
+    pub(crate) copies: Cache,
     pub(crate) passenger: Mutex<Option<Passenger>>,
     /// Tenants whose newest change by scope is unknown because of damage.
     pub(crate) unmarked: Mutex<HashSet<Uuid>>,
@@ -253,6 +257,7 @@ impl Store {
             coordinator: Mutex::new(()),
             waiting: AtomicUsize::default(),
             queue: Mutex::default(),
+            copies: Cache::new(options.copies),
             passenger: Mutex::default(),
             unmarked: Mutex::default(),
             unlisted: AtomicBool::new(false),
@@ -309,6 +314,7 @@ impl Store {
         let guard = self.coordinator.lock().unwrap_or_else(PoisonError::into_inner);
         self.waiting.fetch_sub(1, Ordering::Relaxed);
         if self.writable.load(Ordering::Acquire) {
+            self.copies.begin();
             Ok(guard)
         } else {
             Err(StoreError::WritesDisabled)
@@ -329,6 +335,7 @@ impl Store {
     /// Writes one synced batch. After a failure the durable outcome is unknown,
     /// so all writes stop until a restart replays the WAL.
     pub(crate) fn commit(&self, batch: WriteBatch) -> Result<(), StoreError> {
+        self.copies.apply();
         let result = self
             .reach(FaultPoint::BeforeCommit)
             // Writing to a log that was cut short would hide the loss by growing it.
@@ -336,6 +343,10 @@ impl Store {
             .and_then(|()| self.db.write_opt(batch, &durable()).map_err(StoreError::from))
             .and_then(|()| self.record_write())
             .and_then(|()| self.reach(FaultPoint::AfterCommit));
+        // After a failure, the copies must not be trusted again before they are cleared.
+        if result.is_ok() {
+            self.copies.written();
+        }
         self.stop_writes_on_failure(result)
     }
 
@@ -352,6 +363,7 @@ impl Store {
     fn stop_writes_on_failure(&self, result: Result<(), StoreError>) -> Result<(), StoreError> {
         if result.is_err() {
             self.writable.store(false, Ordering::Release);
+            self.copies.clear();
         }
         result
     }

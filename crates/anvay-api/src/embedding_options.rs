@@ -4,7 +4,7 @@ use std::error::Error;
 use std::time::Duration;
 
 use anvay_embedding::{Provider, Settings};
-use anvay_storage::VectorSpace;
+use anvay_storage::{Copies, VectorSpace};
 use clap::Args;
 
 /// Read only from here, since other users of the machine can read a command line.
@@ -60,9 +60,29 @@ pub struct EmbeddingOptions {
         default_value_t = 0.0
     )]
     minimum_similarity: f32,
+    /// The most memory for searching scopes with many vectors faster, in MiB. The results
+    /// are the same without it. 0 turns it off.
+    #[arg(
+        id = "vector-memory-mib",
+        long = "vector-memory-mib",
+        env = "ANVAY_VECTOR_MEMORY_MIB",
+        default_value_t = 256,
+        value_parser = clap::value_parser!(u32).range(0..=1_048_576)
+    )]
+    memory_mib: u32,
 }
 
+/// Comparing with this many vectors takes one or two milliseconds without a copy.
+const SMALLEST_COPY: usize = 1_000;
+const KEEP_COPY: Duration = Duration::from_secs(60);
+
 impl EmbeddingOptions {
+    /// How the store should copy vectors into memory, if at all.
+    pub fn copies(&self) -> Option<Copies> {
+        let bytes = usize::try_from(self.memory_mib).ok()?.checked_mul(1024 * 1024)?;
+        (bytes > 0).then_some(Copies { bytes, smallest: SMALLEST_COPY, keep: KEEP_COPY })
+    }
+
     /// The provider, if one is configured. It is not contacted yet.
     pub fn provider(self) -> Result<Option<Provider>, Box<dyn Error>> {
         let (url, model, dimension) = match (self.url, self.model, self.dimension) {

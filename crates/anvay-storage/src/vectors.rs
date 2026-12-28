@@ -1,14 +1,16 @@
 //! Vectors made from events, one range of keys per model, tenant and scope. See
 //! `docs/decisions/0008-vectors-and-hybrid-recall.md`.
 
-use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+pub mod copies;
+mod nearest;
+mod rounded;
 
 use anvay_core::ScopePath;
-use rocksdb::{Direction, IteratorMode, ReadOptions, WriteBatch};
+use rocksdb::{Direction, IteratorMode, WriteBatch};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use self::copies::Change;
 use crate::keys::{Key, Kind, META, NEWEST_VECTOR_SET, VECTORS};
 use crate::records::{decode, encode};
 use crate::{Store, StoreError};
@@ -17,8 +19,6 @@ const SEQUENCE_BYTES: usize = 8;
 const NUMBER_BYTES: usize = 4;
 /// Numbers compared at once, which lets the compiler use vector instructions.
 const LANES: usize = 16;
-/// Scans run in order, so reading ahead saves waiting for the disk.
-const READ_AHEAD: usize = 1024 * 1024;
 
 /// What makes vectors comparable. Two that differ in any of this never meet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -224,6 +224,8 @@ impl Store {
             let start = Key::global(kind).fixed(&set.id.to_be_bytes()).into_bytes();
             batch.delete_range_cf(self.family(VECTORS)?, start.clone(), end_of(start));
         }
+        let vectors = Key::global(Kind::Vector).fixed(&set.id.to_be_bytes());
+        self.copies.note_dropped(vectors.into_bytes());
         self.commit(batch)
     }
 
@@ -280,10 +282,18 @@ impl Store {
             let id = event_id.as_bytes();
             let place = set.key(Kind::VectorPlace, tenant).fixed(id).into_bytes();
             self.delete(batch, VECTORS, &place)?;
-            let vector = set.scope_key(tenant, scope).fixed(id).into_bytes();
-            self.delete(batch, VECTORS, &vector)?;
+            self.delete_vector(batch, set, tenant, scope, event_id)?;
         }
         Ok(())
+    }
+
+    fn delete_vector(
+        &self, batch: &mut WriteBatch, set: &VectorSet, tenant: Uuid, scope: &ScopePath,
+        event_id: Uuid,
+    ) -> Result<(), StoreError> {
+        let scope = set.scope_key(tenant, scope);
+        self.copies.note(scope.clone().into_bytes(), || Change::Remove(event_id));
+        self.delete(batch, VECTORS, &scope.fixed(event_id.as_bytes()).into_bytes())
     }
 
     /// The tenant's newest change that the set covers.
@@ -313,8 +323,7 @@ impl Store {
         for VectorUpdate { event_id, embedded } in updates {
             let place = set.key(Kind::VectorPlace, tenant).fixed(event_id.as_bytes()).into_bytes();
             if let Some(Place { scope }) = self.get(VECTORS, &place)? {
-                let old = set.scope_key(tenant, &scope).fixed(event_id.as_bytes()).into_bytes();
-                self.delete(&mut batch, VECTORS, &old)?;
+                self.delete_vector(&mut batch, set, tenant, &scope, *event_id)?;
                 self.delete(&mut batch, VECTORS, &place)?;
             }
             let Some((sequence, embedded)) = embedded else { continue };
@@ -323,61 +332,18 @@ impl Store {
             }
             let location = self.location(tenant, *event_id)?;
             let Some(now) = location.filter(|now| now.sequence == *sequence) else { continue };
-            let key = set.scope_key(tenant, &now.scope).fixed(event_id.as_bytes()).into_bytes();
+            let scope = set.scope_key(tenant, &now.scope);
+            self.copies.note(scope.clone().into_bytes(), || match embedded {
+                Embedded::Vector(vector) => Change::Put(*event_id, *sequence, vector.clone()),
+                Embedded::Skipped => Change::Skip(*event_id),
+            });
+            let key = scope.fixed(event_id.as_bytes()).into_bytes();
             batch.put_cf(self.family(VECTORS)?, key, to_bytes(*sequence, embedded));
             batch.put_cf(self.family(VECTORS)?, place, encode(&Place { scope: now.scope })?);
         }
         let key = set.key(Kind::VectorPosition, tenant).into_bytes();
         self.put(&mut batch, VECTORS, &key, &position)?;
         self.commit(batch)
-    }
-
-    /// Compares the query with every vector of exactly this scope, and returns up
-    /// to `limit` that are more similar than `minimum`. It checks no access.
-    ///
-    /// # Errors
-    /// Fails if the query has another dimension, or a vector cannot be read.
-    pub fn nearest(
-        &self, set: &VectorSet, tenant: Uuid, scope: &ScopePath, query: &UnitVector, limit: usize,
-        minimum: f32,
-    ) -> Result<Nearest, StoreError> {
-        let dimension = set.space.dimension;
-        if query.dimension() != dimension {
-            return Err(StoreError::Inconsistent("the query has another dimension"));
-        }
-        let prefix = set.scope_key(tenant, scope).into_bytes();
-        let mut options = ReadOptions::default();
-        // A large scope would push everything else out of the cache.
-        options.fill_cache(false);
-        options.set_readahead_size(READ_AHEAD);
-        options.set_iterate_upper_bound(end_of(prefix.clone()));
-        let mode = IteratorMode::From(&prefix, Direction::Forward);
-        let mut best = BinaryHeap::with_capacity(limit + 1);
-        let mut skipped = false;
-        for entry in self.db.iterator_cf_opt(self.family(VECTORS)?, options, mode) {
-            let (key, value) = entry?;
-            let id = key.strip_prefix(prefix.as_slice()).ok_or(StoreError::Corrupt)?;
-            let event_id = Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)?;
-            let (sequence, vector) =
-                value.split_first_chunk::<SEQUENCE_BYTES>().ok_or(StoreError::Corrupt)?;
-            if vector.is_empty() {
-                skipped = true;
-                continue;
-            }
-            if vector.len() != dimension * NUMBER_BYTES {
-                return Err(StoreError::Corrupt);
-            }
-            let similarity = query.similarity(vector);
-            if similarity > minimum {
-                let sequence = u64::from_le_bytes(*sequence);
-                best.push(Reverse(Near { event_id, sequence, similarity }));
-                if best.len() > limit {
-                    best.pop();
-                }
-            }
-        }
-        let found = best.into_sorted_vec().into_iter().map(|Reverse(near)| near).collect();
-        Ok(Nearest { found, skipped })
     }
 
     /// The IDs and change numbers of the tenant's vectors in this set, for

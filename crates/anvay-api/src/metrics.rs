@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anvay_core::Timestamp;
 use anvay_embedding::{Calls, Totals as Embedded};
 use anvay_index::{IndexError, TextIndex};
-use anvay_storage::{Pending, QueueStats, Store, StoreError};
+use anvay_storage::{Copied, Pending, QueueStats, Store, StoreError};
 use anvay_worker::{Counters, Totals, now};
 use axum::Router;
 use axum::extract::State;
@@ -117,14 +117,18 @@ fn age(since: Option<Timestamp>) -> String {
 }
 
 /// Nothing without a provider.
-fn render_embeddings(lag: u64, totals: Embedded) -> String {
+fn render_embeddings(lag: u64, totals: Embedded, copied: Copied) -> String {
     let Embedded { embedded, skipped, failures } = totals;
+    let Copied { bytes, searches, declined, .. } = copied;
     let mut text = String::new();
     for (name, kind, help, value) in [
         ("anvay_embedding_lag_changes", "gauge", "Changes without a vector yet.", lag),
         ("anvay_embedded_events_total", "counter", "Events given a vector.", embedded),
         ("anvay_embedding_skipped_total", "counter", "Events the provider refused.", skipped),
         ("anvay_embedding_failures_total", "counter", "Steps to be tried again.", failures),
+        ("anvay_vector_copy_bytes", "gauge", "Memory for faster search.", bytes as u64),
+        ("anvay_vector_copy_searches_total", "counter", "Searches made faster by it.", searches),
+        ("anvay_vector_copy_declined_total", "counter", "Searches it did not help.", declined),
     ] {
         let _ = writeln!(text, "# HELP {name} {help}\n# TYPE {name} {kind}\n{name} {value}");
     }
@@ -150,7 +154,9 @@ async fn metrics(State(source): State<Arc<Source>>) -> impl IntoResponse {
         // Held by the count itself: a disconnected client must not free it early.
         let _turn = turn;
         let embedding = match embeddings {
-            Some(embeddings) => render_embeddings(embeddings.lag()?, embeddings.totals()),
+            Some(embeddings) => {
+                render_embeddings(embeddings.lag()?, embeddings.totals(), store.copied_vectors())
+            }
             None => String::new(),
         };
         let unfinished = store.unfinished_erasures()?;

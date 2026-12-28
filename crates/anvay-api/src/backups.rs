@@ -299,6 +299,26 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn v10b_11_a_replaced_server_has_closed_its_store_when_it_ends() {
+        let disks = tempfile::tempdir().unwrap();
+        let at = |name: &str| disks.path().join(name);
+        let places = places(disks.path());
+        let store = Arc::new(Store::open(&at("data"), Options::default()).unwrap());
+        let mut publisher = Publisher::new(Arc::clone(&store), Arc::clone(&places));
+        back_up(&store, &places, 7, now(), &mut publisher).await.unwrap();
+        restore(&places, &at("new"), Wanted::default()).await.unwrap();
+        let config = config(Backups::new(publisher, places, Duration::ZERO, 7));
+        let index = Arc::new(TextIndex::open(Arc::clone(&store), &at("data")));
+        let is_open = Arc::downgrade(&store);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let served = serve(store, index, config, listener, None, std::future::pending());
+        let ended = timeout(CHECK, served).await.unwrap();
+        assert!(matches!(ended, Err(ServeError::Replaced)));
+        // A thread that still had it could close it while the process exits.
+        assert_eq!(is_open.strong_count(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn v10b_11_a_server_also_stops_if_a_checkpoint_finds_it_was_replaced() {
         let disks = tempfile::tempdir().unwrap();
         let at = |name: &str| disks.path().join(name);

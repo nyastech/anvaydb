@@ -254,6 +254,8 @@ export ANVAY_EMBEDDING_KEY=...   # only if the endpoint needs one
 
 `--embedding-version` starts over with new vectors when a model changes under the
 same name. `--embedding-minimum-similarity` ignores weaker matches.
+`--vector-memory-mib` is the most memory for searching scopes with many events faster, 256 by default. What is found
+does not depend on it.
 
 **The text of all events and queries is then sent to that endpoint.** The address
 must use HTTPS unless it is on the same machine. Every recall says in `semantic`

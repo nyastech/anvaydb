@@ -273,6 +273,52 @@ class GateTest(unittest.TestCase):
         for name in metrics:
             self.assertTrue(check(runs, metrics | {name: metrics[name] + 1}))
 
+    def test_copy_reports_must_support_their_metrics(self):
+        workload = {
+            "copied_scopes": [200, 10], "smallest_copy": 100, "shapes": ["apart", "close"],
+            "runs_per_shape": 1, "queries_per_scope": 20, "checked_one_in": 10, "graph_widths": [50],
+        }
+        times = lambda p95: {"p50": 1.0, "p95": p95, "p99": 9.0}
+        group = lambda vectors: {
+            "vectors": vectors, "queries": 20, "checked": 2, "mismatches": 0, "wrong": 0, "declined": 0,
+            "answered": 20 if vectors >= 100 else 0,
+            "first_ms": 8.0, "with": times(2.0), "without": times(5.0),
+        }
+        runs = [
+            {"run": 0, "shape": shape, "groups": [group(200), group(10)], "copied_bytes": 5, "peak_rss_kib": 1024}
+            for shape in ("apart", "close")
+        ]
+        graph = {"build_seconds": 1.0, "points": [{"width": 50, "recall_at_10": 0.9, "search": times(1.0)}]}
+        graphs = [graph | {"shape": shape, "vectors": size} for shape in ("apart", "close") for size in (200, 10)]
+        metrics = {
+            "copy_runs": 2, "copy_largest_scope": 200, "copy_mismatches": 0, "copy_query_p95_ms": 2.0, "copy_slower_groups": 0,
+            "copy_first_search_ms": 8.0, "copy_declined_share": 0.0, "copy_peak_rss_mib": 1.0,
+        }
+        check = lambda runs, graphs=graphs, metrics=metrics: verify.check_copies(workload, runs, graphs, metrics)
+        self.assertEqual(check(runs), [])
+        for name in metrics:
+            self.assertTrue(check(runs, metrics=metrics | {name: metrics[name] + 1}), name)
+        self.assertTrue(check(runs[:1]))
+        self.assertTrue(check(runs, graphs[:3]))
+        self.assertTrue(check(runs, [graphs[0] | {"points": []}, *graphs[1:]]))
+        self.assertTrue(check(runs, [graphs[0] | {"build_seconds": None}, *graphs[1:]]))
+        for change, problem in (
+            ({"vectors": 199}, "workload"),
+            ({"queries": 19}, "every query"),
+            ({"checked": 1}, "every query"),
+            ({"mismatches": 1}, "copy_mismatches"),
+            ({"wrong": 1}, "copy_mismatches"),
+            ({"wrong": -1}, "unusable count"),
+            ({"declined": 2, "answered": 18}, "copy_declined_share"),
+            ({"answered": 0}, "did not use the copies"),
+            ({"with": times(5.0)}, "copy_query_p95_ms"),
+            ({"with": times(-1.0)}, "unusable time"),
+            ({"first_ms": 9.0}, "copy_first_search_ms"),
+        ):
+            changed = runs[0] | {"groups": [group(200) | change, group(10)]}
+            with self.subTest(change):
+                self.assertIn(problem, check([changed, runs[1]])[0])
+
     def test_scale_reports_must_support_their_metrics(self):
         workload = {
             "index_builds": 2, "scale_events": 100, "queries_per_build": 5, "steady_seconds": 10,

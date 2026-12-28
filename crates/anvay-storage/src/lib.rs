@@ -50,4 +50,5 @@ pub use queue::QueueStats;
 pub use records::{Change, Event, EventText, Job, JobState};
 pub use share::ExchangeRequest;
 pub use store::{FaultPoint, Options, RecordCounts, Store};
+pub use vectors::copies::{Copied, Copies};
 pub use vectors::{Embedded, Near, Nearest, UnitVector, VectorSet, VectorSpace, VectorUpdate};

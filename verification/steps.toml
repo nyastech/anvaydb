@@ -110,3 +110,9 @@ id = "V05b"
 parent = "V05"
 phase = 8
 title = "A million events under load"
+
+[[step]]
+id = "V06b"
+parent = "V06"
+phase = 8
+title = "Faster search among many vectors"

@@ -1,0 +1,12 @@
+{
+  "metrics": {
+    "copy_declined_share": 0.0,
+    "copy_first_search_ms": 1030.2716919999998,
+    "copy_largest_scope": 100000,
+    "copy_mismatches": 0,
+    "copy_peak_rss_mib": 457.37890625,
+    "copy_query_p95_ms": 23.402711999999998,
+    "copy_runs": 4,
+    "copy_slower_groups": 0
+  }
+}

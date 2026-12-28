@@ -3,10 +3,12 @@
 //! `V07`, `V08a`, `V09a`, `V09b`, `V10a` and `V11`.
 
 mod beliefs;
+mod copies;
 mod data;
 mod erase;
 mod facts;
 mod frozen;
+mod graph;
 mod hybrid;
 mod index;
 mod learned;
@@ -45,6 +47,7 @@ enum Measure {
     Visibility,
     Recall,
     Vectors,
+    Copies,
     Hybrid,
     Facts,
     Erase,
@@ -215,6 +218,13 @@ async fn measure_scale(args: &Args) -> Result<()> {
     outcome
 }
 
+async fn measure_copies(args: &Args) -> Result<()> {
+    let mut found = copies::Report::default();
+    let outcome = copies::run(args, &mut found).await;
+    print(args, &outcome, &copies::metrics(&found), serde_json::to_value(&found)?)?;
+    outcome
+}
+
 async fn serve_provider() -> Result<()> {
     let url = provider::start(hybrid::PROVIDER_DELAY).await?;
     writeln!(std::io::stdout(), "{url}")?;
@@ -239,6 +249,7 @@ async fn main() -> Result<()> {
             report(&args, "vectors", &outcome, &runs, &vectors::metrics(&runs))?;
             outcome
         }
+        Measure::Copies => measure_copies(&args).await,
         Measure::Scale => measure_scale(&args).await,
         Measure::Facts => measure_facts(&args).await,
         Measure::Erase => measure_erasures(&args).await,

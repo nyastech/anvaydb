@@ -20,7 +20,7 @@ use crate::server::{Server, paced};
 use crate::{Args, Result, SEED, Times, copy_to_disk, largest, median};
 
 /// What a recall with the default limit asks for.
-const LIMIT: usize = 30;
+pub const LIMIT: usize = 30;
 /// As many as one step of the server stores.
 const BATCH: usize = 64;
 /// The reference uses 64-bit numbers, so it rounds differently.
@@ -49,7 +49,7 @@ pub struct Measurement {
 }
 
 /// The workspace, ID and vector of an event.
-type Event = (usize, Uuid, Vec<f32>);
+pub type Event = (usize, Uuid, Vec<f32>);
 
 /// Captures the events, and makes their vectors but does not store them.
 pub fn fill(dir: &Path, events: usize, embedder: &Embedder) -> Result<Vec<Event>> {
@@ -89,7 +89,7 @@ pub fn store_all(store: &Store, space: &VectorSpace, events: &[Event]) -> Result
     Ok(set)
 }
 
-fn login(store: &Store, tenant: usize) -> Result<Identity> {
+pub fn login(store: &Store, tenant: usize) -> Result<Identity> {
     Ok(store.authenticate(&data::token(tenant), anvay_core::Timestamp::from_micros(0))?)
 }
 
@@ -101,7 +101,7 @@ fn cosine(left: &[f32], right: &[f32]) -> f64 {
 }
 
 /// Whether `found` is what comparing with every vector gives.
-fn is_exact(own: &[&Event], query: &[f32], found: &[Uuid]) -> bool {
+pub fn is_exact(own: &[&Event], query: &[f32], found: &[Uuid]) -> bool {
     let mut all: Vec<(f64, Uuid)> =
         own.iter().map(|(_, id, vector)| (cosine(query, vector), *id)).collect();
     all.retain(|(cosine, _)| *cosine > 0.0);
@@ -162,11 +162,20 @@ fn folder_bytes(dir: &Path) -> Result<u64> {
     Ok(total)
 }
 
-/// Recalls of the largest workspace, as fast as a few clients can.
-async fn peak_memory(args: &Args, dir: &Path, workspace: usize, count: usize) -> Result<u64> {
+/// Recalls of each of these workspaces, and then of the first, as fast as a few clients can.
+pub async fn peak_memory(
+    args: &Args, dir: &Path, workspaces: &[usize], count: usize,
+) -> Result<u64> {
     let url = provider::start(Duration::ZERO).await?;
     let server = Arc::new(Server::start_with(&args.server, dir, Some(&url))?);
     server.wait_searchable().await?;
+    let workspace = *workspaces.first().ok_or("no workspace")?;
+    for each in workspaces {
+        let answer = server.ask(*each, "a").await?.ok_or("a recall failed")?;
+        if answer.semantic != "ok" {
+            return Err(format!("the vectors were not used: {}", answer.semantic).into());
+        }
+    }
     let shared = Arc::clone(&server);
     paced(count, 1_000, move |index, _| {
         let server = Arc::clone(&shared);
@@ -205,7 +214,7 @@ pub async fn run(args: &Args, results: &mut Vec<Measurement>) -> Result<()> {
         }
         drop(store);
         let bytes = folder_bytes(dir.path())?.saturating_sub(before);
-        let peak_rss_kib = peak_memory(args, dir.path(), groups[0].1, queries).await?;
+        let peak_rss_kib = peak_memory(args, dir.path(), &[groups[0].1], queries).await?;
         results.push(Measurement {
             run,
             events: count,
