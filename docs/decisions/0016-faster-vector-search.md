@@ -34,8 +34,9 @@ takes about 40 ms for 15,000 vectors of 1,536 dimensions, and grows with their n
   are dropped.
 - Until the write has ended, a search does not rely on the copy for the events that it changes. It reads from the
   store what that has of them.
-- Each vector that is read must have the change number that was noted with its copy. If not, it has just changed,
-  and the search compares with all vectors.
+- A search takes the copy and a snapshot of the store at the same moment, and reads only from these. So its result is
+  that of one moment, whatever is written meanwhile. If a vector does not have the change number that was noted with
+  its copy, something is wrong, and the search compares with all vectors.
 - Making a copy takes two passes: a search first counts the vectors, and then reads them again. Changes meanwhile are
   noted, and made at the end. No copy is begun while a write to its scope is under way, since that write might be neither
   read nor noted.
@@ -50,6 +51,7 @@ takes about 40 ms for 15,000 vectors of 1,536 dimensions, and grows with their n
   about 160,000 vectors of 1,536 dimensions. 0 turns them off.
 - Only scopes with at least 1,000 vectors get one. The one that was not used for the longest time makes room for a new
   one, but none that was used within a minute. A scope that does not fit is searched without.
+- A copy that shrinks to less than half of that goes too.
 - If copies grow beyond the limit, the one that was not used for the longest time goes at once.
 - Room is made before a copy is, and only one is made at a time. Vectors that change meanwhile are not counted until it
   is done.

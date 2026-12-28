@@ -345,7 +345,7 @@ fn v06b_03_a_copy_in_use_does_not_make_room_and_an_idle_one_only_if_that_helps()
 }
 
 #[test]
-fn v06b_03_skipped_events_take_room_and_an_empty_copy_goes() {
+fn v06b_03_skipped_events_take_room_and_a_copy_that_shrinks_goes() {
     let dir = tempdir().unwrap();
     let store = open(dir.path(), Some(Copies { bytes: 12 * ONE, smallest: 10, ..ENOUGH }));
     tenant_with_access(&store, "token");
@@ -365,9 +365,9 @@ fn v06b_03_skipped_events_take_room_and_an_empty_copy_goes() {
     }
     nearest(&store, &caller, &random.vector(), 1, -2.0);
     assert_eq!(store.copied_vectors().scopes, 1);
-    for id in ids {
-        assert_eq!(store.copied_vectors().scopes, 1);
+    // The first ten have vectors. Half of these are not enough to keep the copy.
+    for (n, id) in ids.into_iter().enumerate() {
+        assert_eq!(store.copied_vectors().scopes, usize::from(n < 6));
         remove(&store, &caller, id);
     }
-    assert_eq!(store.copied_vectors().scopes, 0);
 }

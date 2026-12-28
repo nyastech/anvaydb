@@ -19,7 +19,7 @@ fn v06b_03_a_copy_takes_hardly_more_memory_than_is_counted() {
         check(&copy);
         assert!(copy.places.capacity() <= 8 * copy.places.len() + 2 * TOGETHER);
     }
-    assert!(copy.is_empty() && copy.groups.is_empty());
+    assert!(copy.len() == 0 && copy.groups.is_empty());
 }
 
 #[test]

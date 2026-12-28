@@ -94,8 +94,8 @@ impl Copy {
         size(self.places.len(), self.skipped.len(), self.dimension)
     }
 
-    fn is_empty(&self) -> bool {
-        self.places.is_empty() && self.skipped.is_empty()
+    pub fn len(&self) -> usize {
+        self.places.len()
     }
 
     /// Gives back what many removals have left free.
@@ -341,8 +341,9 @@ impl Cache {
         self.limits.is_some()
     }
 
-    /// The copy of the scope as it is now, if there is one.
-    pub fn view(&self, scope: &[u8]) -> Option<View> {
+    /// The copy of the scope as it is now, if there is one, and what `snapshot` returns for the
+    /// same moment. No write can begin or end between the two, though one may be under way.
+    pub fn view<T>(&self, scope: &[u8], snapshot: impl FnOnce() -> T) -> Option<(View, T)> {
         self.limits?;
         let mut state = self.state();
         let mut changing = state.writing.get(scope).cloned().unwrap_or_default();
@@ -355,8 +356,9 @@ impl Cache {
         let skipped = copy.skipped.iter().any(|event_id| !changing.contains(event_id));
         let (center, groups) = (Arc::clone(&copy.center), copy.groups.clone());
         let view = View { dimension: copy.dimension, center, groups, skipped, changing };
+        let snapshot = snapshot();
         drop(state);
-        Some(view)
+        Some((view, snapshot))
     }
 
     /// Whether the caller should copy a scope with this many vectors and skipped events now. If
@@ -441,7 +443,9 @@ impl Cache {
             }
             state.writing.entry(scope).or_default().push(event_id);
         }
-        state.slots.retain(|_, slot| !matches!(slot, Slot::Ready(copy, _) if copy.is_empty()));
+        // What little is left of one is not worth its center and tables, which are not counted.
+        let least = self.limits.map_or(0, |limits| limits.smallest.div_ceil(2));
+        state.slots.retain(|_, slot| !matches!(slot, Slot::Ready(copy, _) if copy.len() < least));
         self.limit(&mut state);
         drop(state);
     }

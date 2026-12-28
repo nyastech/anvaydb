@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
 use anvay_core::ScopePath;
-use rocksdb::{DBPinnableSlice, Direction, IteratorMode, ReadOptions};
+use rocksdb::{DBPinnableSlice, Direction, IteratorMode, ReadOptions, Snapshot};
 use uuid::Uuid;
 
 use super::copies::{Copied, Copy, View};
@@ -85,8 +85,9 @@ impl Store {
         }
         let prefix = set.scope_key(tenant, scope).into_bytes();
         let best = || Best::new(limit, minimum);
-        if let Some(view) = self.copies.view(&prefix) {
-            let nearest = self.nearest_by_copy(&prefix, &view, query, best())?;
+        if let Some((view, snapshot)) = self.copies.view(&prefix, || self.db.snapshot()) {
+            let source = Source { store: self, snapshot, prefix: &prefix, view: &view };
+            let nearest = source.nearest(query, best())?;
             self.copies.count(nearest.is_some());
             if let Some(nearest) = nearest {
                 return Ok(nearest);
@@ -163,17 +164,27 @@ impl Store {
             load.finish(copy);
         }
     }
+}
 
+/// A copy, and the store at the same moment. A search with both sees one state, whatever is
+/// written meanwhile.
+struct Source<'a> {
+    store: &'a Store,
+    snapshot: Snapshot<'a>,
+    prefix: &'a [u8],
+    view: &'a View,
+}
+
+impl Source<'_> {
     /// The same result as comparing with every vector, but read are only those that can be
     /// in it. Returns nothing if the copy cannot tell.
-    fn nearest_by_copy(
-        &self, prefix: &[u8], view: &View, query: &UnitVector, mut best: Best,
-    ) -> Result<Option<Nearest>, StoreError> {
+    fn nearest(&self, query: &UnitVector, mut best: Best) -> Result<Option<Nearest>, StoreError> {
+        let view = self.view;
         let most = (view.len() / SHARE).min(MOST_READ);
         if view.changing.len() > most {
             return Ok(None);
         }
-        let skipped = self.compare_changing(prefix, view, query, &mut best)? || view.skipped;
+        let skipped = self.compare_changing(query, &mut best)? || view.skipped;
         let mut possible = view.possible(&Rounded::new(query, &view.center), best.minimum);
         // The highest bound first, so that the search can end early.
         let mut beyond = None;
@@ -187,7 +198,7 @@ impl Store {
             if together.first().is_some_and(|(most, _)| best.is_closed_to(*most)) {
                 return Ok(Some(best.into_nearest(skipped)));
             }
-            if !self.compare(prefix, view, together, query, &mut best)? {
+            if !self.compare(together, query, &mut best)? {
                 return Ok(None);
             }
         }
@@ -195,24 +206,24 @@ impl Store {
         Ok(is_complete.then(|| best.into_nearest(skipped)))
     }
 
-    /// Reads what the store has of these events, all at one moment.
-    fn read_vectors(
-        &self, prefix: &[u8], events: impl Iterator<Item = Uuid>,
+    /// Reads what the store had of these events.
+    fn read(
+        &self, events: impl Iterator<Item = Uuid>,
     ) -> Result<Vec<Result<Option<DBPinnableSlice<'_>>, rocksdb::Error>>, StoreError> {
-        let keys: Vec<_> = events.map(|id| [prefix, id.as_bytes()].concat()).collect();
+        let keys: Vec<_> = events.map(|id| [self.prefix, id.as_bytes()].concat()).collect();
         let mut options = ReadOptions::default();
         options.fill_cache(false);
-        Ok(self.db.batched_multi_get_cf_opt(self.family(VECTORS)?, &keys, false, &options))
+        options.set_snapshot(&self.snapshot);
+        let family = self.store.family(VECTORS)?;
+        Ok(self.store.db.batched_multi_get_cf_opt(family, &keys, false, &options))
     }
 
     /// Compares with the events that a write is changing, as the store has them. Returns
     /// whether one is skipped.
-    fn compare_changing(
-        &self, prefix: &[u8], view: &View, query: &UnitVector, best: &mut Best,
-    ) -> Result<bool, StoreError> {
+    fn compare_changing(&self, query: &UnitVector, best: &mut Best) -> Result<bool, StoreError> {
         let mut skipped = false;
-        let events = view.changing.iter().copied();
-        for (event_id, value) in events.clone().zip(self.read_vectors(prefix, events)?) {
+        let events = self.view.changing.iter().copied();
+        for (event_id, value) in events.clone().zip(self.read(events)?) {
             let Some(value) = value? else { continue };
             let (sequence, vector) = split(&value, query.dimension())?;
             if vector.is_empty() {
@@ -225,16 +236,15 @@ impl Store {
     }
 
     /// Reads these vectors and compares them. Returns false if one is not what the copy was
-    /// made from, because it has just changed.
+    /// made from. That should never be, and only the store is right then.
     fn compare(
-        &self, prefix: &[u8], view: &View, places: &[(f32, usize)], query: &UnitVector,
-        best: &mut Best,
+        &self, places: &[(f32, usize)], query: &UnitVector, best: &mut Best,
     ) -> Result<bool, StoreError> {
-        let entries = places.iter().filter_map(|(_, place)| view.entry(*place));
+        let entries = places.iter().filter_map(|(_, place)| self.view.entry(*place));
         // The others were compared already.
-        let entries = entries.filter(|entry| !view.changing.contains(&entry.event_id));
+        let entries = entries.filter(|entry| !self.view.changing.contains(&entry.event_id));
         let entries: Vec<_> = entries.collect();
-        let values = self.read_vectors(prefix, entries.iter().map(|entry| entry.event_id))?;
+        let values = self.read(entries.iter().map(|entry| entry.event_id))?;
         for (entry, value) in entries.iter().zip(values) {
             let Some(value) = value? else { return Ok(false) };
             let (sequence, vector) = split(&value, query.dimension())?;
