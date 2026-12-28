@@ -182,6 +182,11 @@ bench_search() {
 # V09a-13 and V09a-14. Needs Docker, directly or through sudo.
 container() {
     local digest status=0 results=(target/container/tests.xml target/container/container.json)
+    # What another image does says nothing about these files.
+    if [[ " $* " == *" --im"* ]]; then
+        echo "[ERROR] use scripts/verify/container.py to test an image that is there" >&2
+        return 1
+    fi
     unstamp "${results[@]}"
     digest="$(provenance)"
     python3 scripts/verify/container.py --output target/container "$@" || status=$?

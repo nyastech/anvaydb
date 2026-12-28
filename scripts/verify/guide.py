@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs/install.md"
-SIGNATURE = "1. Check the signature"
+DOWNLOAD, SIGNATURE = "1. Get the image", "2. Check the signature"
 TEXT = "Rejected atlas.example: directory listing."
 # So long that only a guide that hangs reaches it.
 SECONDS = 180
@@ -38,22 +38,22 @@ def tag() -> str:
 
 def names_this_version(guide: str) -> bool:
     """Whether every version of AnvayDB in the guide is the one in Cargo.toml."""
-    named = re.findall(r"(?:nyastech/anvaydb:|refs/tags/v|^# Install AnvayDB )(\S+)", guide, re.MULTILINE)
+    named = re.findall(r"(?:nyastech/anvaydb:|refs/tags/v|^# Install AnvayDB )([\w.-]+)", guide, re.MULTILINE)
     return len(named) >= 4 and set(named) == {files.workspace_version()}
 
 
-def run(docker: list[str], steps: dict[str, str]) -> str:
+def run(docker: list[str], steps: list[str]) -> str:
     """Runs the steps in one shell, which ends at the first that fails."""
     with tempfile.TemporaryDirectory() as folder:
         home = Path(folder)
         # The guide says `docker`, whether or not that needs sudo here.
         shim = home / "bin/docker"
         shim.parent.mkdir()
-        shim.write_text(f'#!/bin/sh\nexec {" ".join(docker)} "$@"\n')
+        shim.write_text(f'#!/bin/sh\nexec {" ".join(docker).replace("sudo ", "sudo --preserve-env=ANVAY_DEMO_TOKEN ")} "$@"\n')
         shim.chmod(0o755)
         path = f"{shim.parent}:{os.environ['PATH']}" if docker != ["docker"] else os.environ["PATH"]
         env = {"PATH": path, "HOME": folder}
-        script = "set -euo pipefail\n" + "\n".join(steps.values())
+        script = "set -euo pipefail\n" + "\n".join(steps)
         done = subprocess.run(
             ["bash", "-c", script], cwd=home, env=env, capture_output=True, text=True, timeout=SECONDS,
         )
@@ -77,18 +77,16 @@ def install_guide(lab) -> None:
         if lab.run(kind, "inspect", name, check=False).returncode == 0:
             raise AssertionError(f"there is a {kind} named {name} already, which this must not touch")
     steps = commands(GUIDE.read_text())
-    del steps[SIGNATURE]  # Only a published image has one. The release checks it.
-    if lab.run("image", "inspect", tag(), check=False).returncode == 0:
-        raise AssertionError(f"there is an image {tag()} already, which this must not replace")
-    lab.run("tag", lab.image, tag())
+    # Only a published image can be downloaded and has a signature. The release does that part.
+    del steps[SIGNATURE]
+    steps[DOWNLOAD] = f"image={lab.image}\n"
     try:
-        check_output(run(lab.docker, steps))
+        check_output(run(lab.docker, list(steps.values())))
     finally:
         # Left only if a step failed. Another's container may have taken the name meanwhile.
-        if lab.run("inspect", "-f", "{{.Config.Image}}", "anvaydb", check=False).stdout.strip() == tag():
+        if lab.run("inspect", "-f", "{{.Config.Image}}", "anvaydb", check=False).stdout.strip() == lab.image:
             lab.run("rm", "-f", "anvaydb")
             lab.run("volume", "rm", "-f", "anvaydb-demo")
-        lab.run("image", "rm", tag(), check=False)
 
 
 def parts(lab) -> None:
@@ -119,5 +117,5 @@ if __name__ == "__main__":
     # For the release: every step, with the published image and without any login.
     if sys.argv[1:] != ["--published"]:
         sys.exit("usage: guide.py --published")
-    check_output(run(["docker"], commands(GUIDE.read_text())))
+    check_output(run(["docker"], list(commands(GUIDE.read_text()).values())))
     print("[OK] the guide works")

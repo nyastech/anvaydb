@@ -126,7 +126,8 @@ class Lab:
 
     def clear(self) -> None:
         for name in self.containers:
-            self.run("rm", "-f", name, check=False)
+            # Also the volume of one that was started without a name for it.
+            self.run("rm", "-f", "-v", name, check=False)
         for name in self.volumes:
             self.run("volume", "rm", "-f", name, check=False)
         self.containers, self.volumes = [], []

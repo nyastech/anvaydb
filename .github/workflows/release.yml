@@ -44,7 +44,9 @@ jobs:
           docker build --build-arg VERSION="${GITHUB_REF_NAME#v}" --build-arg REVISION="${GITHUB_SHA}" \
             -t "${IMAGE}:build-${GITHUB_SHA}-${{ matrix.arch }}" .
       - name: Test exactly this image
-        run: ./bolt container --image "${IMAGE}:build-${GITHUB_SHA}-${{ matrix.arch }}"
+        run: |
+          python3 scripts/verify/container.py --output target/container \
+            --image "${IMAGE}:build-${GITHUB_SHA}-${{ matrix.arch }}"
       - name: Push
         env:
           TOKEN: ${{ github.token }}

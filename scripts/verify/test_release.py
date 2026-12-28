@@ -72,10 +72,14 @@ class Release(unittest.TestCase):
 
     def test_v01b_05_the_guide_checks_the_signature_of_this_workflow(self):
         steps = guide.commands(guide.GUIDE.read_text())
-        self.assertEqual(len(steps), 6)
+        self.assertEqual(len(steps), 7)
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertIn("/.github/workflows/release.yml@refs/tags/v", steps[guide.SIGNATURE])
-        self.assertIn(guide.tag(), steps[guide.SIGNATURE])
+        self.assertIn(f"docker pull {guide.tag()}\n", steps[guide.DOWNLOAD])
+        # What was checked is what is started.
+        for step in (steps[guide.SIGNATURE], steps["3. Start it"]):
+            self.assertIn('"$image"', step)
+            self.assertNotIn(files.IMAGE, step)
         self.assertIn("guide.py --published", workflow)
         self.assertIn(f"IMAGE: {files.IMAGE}\n", workflow)
 

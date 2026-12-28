@@ -5,44 +5,54 @@
 You need Linux with Docker (macOS should work too, but was not tried), `curl` and `openssl`, about 100 MB of disk space, and port 3141 of this machine.
 No account, model or key is needed. There are images for 64-bit Intel or AMD processors, and for ARM.
 
-If your user may not use Docker, run `sudo -s` first, and stay in that shell.
+If your user may not use Docker, run `sudo -s` first. Run all commands in the same shell, since later ones use what
+earlier ones set.
 
-## 1. Check the signature
+## 1. Get the image
 
-This proves that the image was built by this repository's release workflow, from the tag of this version. It is
-optional, and needs no installation:
+```bash
+docker pull ghcr.io/nyastech/anvaydb:0.1.0-alpha.1
+image="$(docker image inspect -f '{{index .RepoDigests 0}}' ghcr.io/nyastech/anvaydb:0.1.0-alpha.1)"
+```
+
+`$image` now names exactly what was downloaded, by its digest.
+
+## 2. Check the signature
+
+This is optional, and needs no installation. It proves that the image was built by this repository's release workflow,
+from the tag of this version:
 
 ```bash
 docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.7 verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity https://github.com/nyastech/anvaydb/.github/workflows/release.yml@refs/tags/v0.1.0-alpha.1 \
-  ghcr.io/nyastech/anvaydb:0.1.0-alpha.1
+  "$image"
 ```
 
-It ends with an error if anything does not match.
+If anything does not match, it ends with an error. Do not go on then.
 
-## 2. Start it
+## 3. Start it
 
-The demo profile makes one tenant, with access for whoever has the token. Work in a new folder:
+The demo profile makes one tenant, with access for whoever has the token:
 
 ```bash
-mkdir anvaydb-demo && cd anvaydb-demo
-token="$(openssl rand -hex 32)"
-(umask 077 && echo "ANVAY_DEMO_TOKEN=$token" > demo.env)
-docker run -d --name anvaydb --env-file demo.env -p 127.0.0.1:3141:3141 -v anvaydb-demo:/data \
+export ANVAY_DEMO_TOKEN="$(openssl rand -hex 32)"
+docker run -d --name anvaydb -e ANVAY_DEMO_TOKEN -p 127.0.0.1:3141:3141 -v anvaydb-demo:/data \
   --read-only --cap-drop=ALL --security-opt=no-new-privileges \
-  ghcr.io/nyastech/anvaydb:0.1.0-alpha.1 serve --data-dir /data --profile demo
+  "$image" serve --data-dir /data --profile demo
 until docker exec anvaydb anvaydb health; do sleep 1; done
 ```
+
+If Docker says that the name `anvaydb` is in use, an earlier try is still there. Remove it as in step 7, and start again.
 
 It is ready once this returns, usually within a second or two. Until then, it can print an error. If it does not return
 within a minute, press Ctrl+C and look at `docker logs anvaydb`.
 
-## 3. Store something
+## 4. Store something
 
 ```bash
 ask() {
-  curl -fsS -X POST "http://127.0.0.1:3141/v1/$1" -H "Authorization: Bearer $token" \
+  curl -fsS -X POST "http://127.0.0.1:3141/v1/$1" -H "Authorization: Bearer $ANVAY_DEMO_TOKEN" \
     -H 'Content-Type: application/json' -d "$2"; echo
 }
 ask 'experience?wait=captured' '{
@@ -55,7 +65,7 @@ ask 'experience?wait=captured' '{
 
 The reply has an `event_id`. The event is safely stored by then. Send it again, and the same `event_id` comes back.
 
-## 4. Find it
+## 5. Find it
 
 ```bash
 sleep 2
@@ -67,7 +77,7 @@ ask recall '{
 
 The reply has the event with its text. The words of a new event can be found within about a second.
 
-## 5. Restart it
+## 6. Restart it
 
 ```bash
 docker restart anvaydb
@@ -81,12 +91,11 @@ ask recall '{
 
 The same event is found again.
 
-## 6. Remove everything
+## 7. Remove everything
 
 ```bash
 docker rm -f anvaydb
 docker volume rm anvaydb-demo
-cd .. && rm -r anvaydb-demo
 ```
 
 ## Did it work?
@@ -98,6 +107,6 @@ include real data or the token.
 ## Next
 
 - The [README](../README.md) shows corrections, reviews, erasing and backups. Its commands take the token from
-  `ANVAY_DEMO_TOKEN`.
+  `ANVAY_DEMO_TOKEN`, which step 3 set.
 - Each release has a list of all that is in the image (`sbom-*.cdx.json`), a `compose.yaml` that starts exactly this
   image, and the checksums of these files.
