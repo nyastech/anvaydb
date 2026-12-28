@@ -215,10 +215,17 @@ impl Change {
         let (Self::Put(id, ..) | Self::Skip(id) | Self::Remove(id)) = self;
         *id
     }
+
+    /// What it takes while it waits for a copy to be read.
+    const fn bytes(&self) -> usize {
+        let numbers = if let Self::Put(_, _, vector) = self { vector.dimension() } else { 0 };
+        numbers * size_of::<f32>() + size_of::<Self>()
+    }
 }
 
 enum Slot {
-    /// Being read, with the memory that it will take. Changes meanwhile are made afterwards.
+    /// Being read, with the memory that it will take and that the changes meanwhile do. These
+    /// are made afterwards.
     Loading {
         number: u64,
         bytes: usize,
@@ -390,8 +397,15 @@ impl Cache {
         Some(Load { cache: self, scope: scope.to_vec(), number })
     }
 
+    /// Drops what is too small or does not fit any more.
     fn limit(&self, state: &mut State) {
-        if let Some(limits) = self.limits {
+        let Some(limits) = self.limits else { return };
+        // What little is left of one is not worth its center and tables, which are not counted.
+        let least = limits.smallest.div_ceil(2);
+        state.slots.retain(|_, slot| !matches!(slot, Slot::Ready(copy, _) if copy.len() < least));
+        if !state.shrink_to(limits.bytes, Duration::ZERO) {
+            // Too much has changed while a copy is being read. A later search tries again.
+            state.slots.retain(|_, slot| matches!(slot, Slot::Ready(..)));
             state.shrink_to(limits.bytes, Duration::ZERO);
         }
     }
@@ -437,15 +451,15 @@ impl Cache {
         for (scope, change) in pending {
             let event_id = change.event_id();
             match state.slots.get_mut(&scope) {
-                Some(Slot::Loading { changes, .. }) => changes.push(change),
+                Some(Slot::Loading { bytes, changes, .. }) => {
+                    *bytes += change.bytes();
+                    changes.push(change);
+                }
                 Some(Slot::Ready(copy, _)) => copy.change(change),
                 None => {}
             }
             state.writing.entry(scope).or_default().push(event_id);
         }
-        // What little is left of one is not worth its center and tables, which are not counted.
-        let least = self.limits.map_or(0, |limits| limits.smallest.div_ceil(2));
-        state.slots.retain(|_, slot| !matches!(slot, Slot::Ready(copy, _) if copy.len() < least));
         self.limit(&mut state);
         drop(state);
     }

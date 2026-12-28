@@ -53,8 +53,8 @@ takes about 40 ms for 15,000 vectors of 1,536 dimensions, and grows with their n
   one, but none that was used within a minute. A scope that does not fit is searched without.
 - A copy that shrinks to less than half of that goes too.
 - If copies grow beyond the limit, the one that was not used for the longest time goes at once.
-- Room is made before a copy is, and only one is made at a time. Vectors that change meanwhile are not counted until it
-  is done.
+- Room is made before a copy is, and only one is made at a time. Vectors that change meanwhile count too,
+  and if they do not fit, there is no copy yet.
 
 ## Limits
 - If nearly all texts of a scope are almost equally similar to the query, the bounds cannot tell them apart. Then
