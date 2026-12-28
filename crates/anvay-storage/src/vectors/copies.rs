@@ -13,10 +13,11 @@ use super::rounded::{Fit, Rounded};
 
 /// Vectors that are kept together. A change copies them if a search is using them.
 const TOGETHER: usize = 128;
-/// What an entry takes beside its numbers: its ID, twice, and what is known about it.
-const BESIDE: usize = 80;
+/// What an entry takes beside its numbers: its ID, twice, and what is known about it, with the
+/// free places of a table.
+const BESIDE: usize = 96;
 /// What an event without a vector takes.
-const SKIPPED: usize = 32;
+const SKIPPED: usize = 40;
 
 /// How much memory to use for searching large scopes faster.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +63,10 @@ impl Group {
     }
 }
 
+const fn size(vectors: usize, skipped: usize, dimension: usize) -> usize {
+    vectors * (dimension + BESIDE) + skipped * SKIPPED
+}
+
 /// The copy of one scope.
 #[derive(Default)]
 pub struct Copy {
@@ -79,7 +84,21 @@ impl Copy {
     }
 
     fn bytes(&self) -> usize {
-        self.places.len() * (self.dimension + BESIDE) + self.skipped.len() * SKIPPED
+        size(self.places.len(), self.skipped.len(), self.dimension)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.places.is_empty() && self.skipped.is_empty()
+    }
+
+    /// Gives back what many removals have left free.
+    fn tidy(&mut self) {
+        if self.places.capacity() > 4 * self.places.len() + TOGETHER {
+            self.places.shrink_to_fit();
+        }
+        if self.skipped.capacity() > 4 * self.skipped.len() + TOGETHER {
+            self.skipped.shrink_to_fit();
+        }
     }
 
     fn remove(&mut self, event_id: Uuid) {
@@ -132,6 +151,7 @@ impl Copy {
             Change::Skip(event_id) => self.skip(event_id),
             Change::Remove(event_id) => self.remove(event_id),
         }
+        self.tidy();
     }
 }
 
@@ -141,6 +161,9 @@ pub struct View {
     pub center: Arc<Vec<f32>>,
     groups: Vec<Arc<Group>>,
     pub skipped: bool,
+    /// Events that a write is changing now. The copy has that already, but the store may not,
+    /// so only the store can tell what they are like.
+    pub changing: Vec<Uuid>,
 }
 
 impl View {
@@ -176,6 +199,13 @@ pub enum Change {
     Remove(Uuid),
 }
 
+impl Change {
+    const fn event_id(&self) -> Uuid {
+        let (Self::Put(id, ..) | Self::Skip(id) | Self::Remove(id)) = self;
+        *id
+    }
+}
+
 enum Slot {
     /// Being read, with the memory that it will take. Changes meanwhile are made afterwards.
     Loading {
@@ -196,9 +226,10 @@ struct State {
     pending: Vec<(ScopeKey, Change)>,
     /// Sets that it drops, as the start of their keys.
     dropped: Vec<Vec<u8>>,
-    /// Scopes and sets that the present write changes, until it has ended. What is read
-    /// meanwhile may lack the change, and nothing would add it later.
-    writing: Vec<Vec<u8>>,
+    /// Scopes that the present write changes, with the events, and sets that it drops, until it
+    /// has ended. A copy that is begun meanwhile may lack the change, and nothing would add it
+    /// later.
+    writing: HashMap<Vec<u8>, Vec<Uuid>>,
     /// The number of the last copy that was begun.
     loads: u64,
 }
@@ -303,20 +334,26 @@ impl Cache {
     pub fn view(&self, scope: &[u8]) -> Option<View> {
         self.limits?;
         let mut state = self.state();
+        let mut changing = state.writing.get(scope).cloned().unwrap_or_default();
+        // An event that gets another vector loses the old one first, so it is there twice.
+        changing.sort_unstable();
+        changing.dedup();
         let Slot::Ready(copy, used) = state.slots.get_mut(scope)? else { return None };
         *used = Instant::now();
         let skipped = !copy.skipped.is_empty();
         let (center, groups) = (Arc::clone(&copy.center), copy.groups.clone());
-        let view = View { dimension: copy.dimension, center, groups, skipped };
+        let view = View { dimension: copy.dimension, center, groups, skipped, changing };
         drop(state);
         Some(view)
     }
 
-    /// Whether the caller should copy a scope with this many vectors now. If so, it has to
-    /// read them after this call.
-    pub fn start(&self, scope: &[u8], count: usize, dimension: usize) -> Option<Load<'_>> {
+    /// Whether the caller should copy a scope with this many vectors and skipped events now. If
+    /// so, it has to read them after this call.
+    pub fn start(
+        &self, scope: &[u8], [count, skipped]: [usize; 2], dimension: usize,
+    ) -> Option<Load<'_>> {
         let limits = self.limits?;
-        let bytes = count * (dimension + BESIDE);
+        let bytes = size(count, skipped, dimension);
         if count < limits.smallest || bytes > limits.bytes {
             return None;
         }
@@ -324,7 +361,7 @@ impl Cache {
         // Only one at a time, since each takes a while of two processors.
         let is_loading = state.slots.values().any(|slot| matches!(slot, Slot::Loading { .. }));
         // The next search tries again.
-        let is_written = state.writing.iter().any(|start| scope.starts_with(start));
+        let is_written = state.writing.keys().any(|start| scope.starts_with(start));
         if is_loading || is_written || state.slots.contains_key(scope) {
             return None;
         }
@@ -367,8 +404,8 @@ impl Cache {
         }
     }
 
-    /// Makes the changes of a write, just before it is written. A search that sees them too
-    /// early finds that the store has something else, and compares with all vectors.
+    /// Makes the changes of a write, just before it is written. Until [`Self::written`], a
+    /// search asks the store what it has of these events.
     pub fn apply(&self) {
         if !self.is_on() {
             return;
@@ -378,21 +415,21 @@ impl Cache {
             (std::mem::take(&mut state.pending), std::mem::take(&mut state.dropped));
         for set in dropped {
             state.slots.retain(|scope, _| !scope.starts_with(&set));
-            state.writing.push(set);
+            state.writing.insert(set, Vec::new());
         }
         if pending.is_empty() {
             return;
         }
         for (scope, change) in pending {
+            let event_id = change.event_id();
             match state.slots.get_mut(&scope) {
                 Some(Slot::Loading { changes, .. }) => changes.push(change),
                 Some(Slot::Ready(copy, _)) => copy.change(change),
                 None => {}
             }
-            if !state.writing.contains(&scope) {
-                state.writing.push(scope);
-            }
+            state.writing.entry(scope).or_default().push(event_id);
         }
+        state.slots.retain(|_, slot| !matches!(slot, Slot::Ready(copy, _) if copy.is_empty()));
         self.limit(&mut state);
         drop(state);
     }
@@ -425,5 +462,27 @@ impl Cache {
             searches: self.searches.load(Ordering::Relaxed),
             declined: self.declined.load(Ordering::Relaxed),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v06b_03_a_copy_is_begun_only_if_all_of_it_fits() {
+        let limits = Copies { bytes: size(10, 5, 8), smallest: 10, keep: Duration::ZERO };
+        let cache = Cache::new(Some(limits));
+        for (count, fits) in [([10, 5], true), ([10, 6], false), ([11, 5], false), ([9, 5], false)]
+        {
+            assert_eq!(cache.start(b"scope", count, 8).is_some(), fits, "{count:?}");
+        }
+        let load = cache.start(b"scope", [10, 5], 8);
+        assert_eq!(cache.totals().bytes, limits.bytes);
+        assert!(cache.start(b"other", [10, 0], 8).is_none(), "only one at a time");
+        // One that is given up leaves nothing behind.
+        drop(load);
+        assert_eq!(cache.totals().bytes, 0);
+        assert!(cache.start(b"other", [10, 0], 8).is_some());
     }
 }

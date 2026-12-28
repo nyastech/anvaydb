@@ -1,11 +1,13 @@
 //! Copies of vectors in memory make searches faster and change nothing else.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
+#[path = "../support/mod.rs"]
 mod support;
+mod writes;
 
 use std::path::Path;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -21,7 +23,7 @@ use uuid::Uuid;
 const DIMENSION: usize = 150;
 const ENOUGH: Copies = Copies { bytes: 1 << 20, smallest: 8, keep: Duration::from_secs(60) };
 /// What a copy of one vector takes.
-const ONE: usize = DIMENSION + 80;
+const ONE: usize = DIMENSION + 96;
 
 fn open(dir: &Path, copies: Option<Copies>) -> Store {
     Store::open(dir, Options { vectors: true, copies, ..Options::default() }).unwrap()
@@ -342,121 +344,30 @@ fn v06b_03_a_copy_in_use_does_not_make_room_and_an_idle_one_only_if_that_helps()
     assert_eq!(ask(c), (20, true));
 }
 
-/// A write that waits just before it reaches the store.
-struct Held {
-    is_next: Arc<AtomicBool>,
-    arrival: mpsc::Receiver<()>,
-    release: mpsc::Sender<()>,
-}
-
-fn held() -> (Options, Held) {
-    let is_next = Arc::new(AtomicBool::new(false));
-    let (reached, arrival) = mpsc::channel();
-    let (release, released) = mpsc::channel::<()>();
-    let (hook, released) = (Arc::clone(&is_next), Mutex::new(released));
-    let fault = move |at| {
-        if at == FaultPoint::BeforeCommit && hook.swap(false, Ordering::AcqRel) {
-            reached.send(()).unwrap();
-            released.lock().unwrap().recv().unwrap();
-        }
-        Ok(())
-    };
-    let options = Options {
-        vectors: true,
-        copies: Some(ENOUGH),
-        fault: Some(Box::new(fault)),
-        ..Options::default()
-    };
-    (options, Held { is_next, arrival, release })
-}
-
-/// Searches a scope for the first time while a write to it has reached the copies, but not
-/// yet the store.
-fn search_during_a_write(is_removal: bool) {
+#[test]
+fn v06b_03_skipped_events_take_room_and_an_empty_copy_goes() {
     let dir = tempdir().unwrap();
-    let store = open(dir.path(), None);
+    let store = open(dir.path(), Some(Copies { bytes: 12 * ONE, smallest: 10, ..ENOUGH }));
     tenant_with_access(&store, "token");
     let caller = login(&store, "token");
-    let mut random = Random(21);
-    let ids: Vec<_> = (0..30).map(|_| add(&store, &caller, random.vector()).0).collect();
-    let (id, sequence) = capture(&store, &caller);
-    drop(store);
-
-    let (options, held) = held();
-    let store = Store::open(dir.path(), options).unwrap();
-    let (set, scope) = (set(&store), request("").scope);
-    let target = UnitVector::new(random.vector()).unwrap();
-    let ask = || {
-        let nearest = store.nearest(&set, caller.tenant(), &scope, &target, 50, -2.0).unwrap();
-        nearest.found.iter().map(|near| near.event_id).collect::<Vec<_>>()
-    };
-    let new = Some((sequence, Embedded::Vector(target.clone())));
-    let (id, embedded) = if is_removal { (ids[0], None) } else { (id, new) };
-    let update = VectorUpdate { event_id: id, embedded };
-    held.is_next.store(true, Ordering::Release);
-    thread::scope(|threads| {
-        let write =
-            threads.spawn(|| store.store_vectors(&set, caller.tenant(), sequence, &[update]));
-        held.arrival.recv().unwrap();
-        let before = ask();
-        held.release.send(()).unwrap();
-        write.join().unwrap().unwrap();
-        assert_eq!(before.len(), 30);
-        assert_eq!(before.contains(&id), is_removal);
-    });
-    // The first of these makes a copy, and the others use it.
-    let left = if is_removal { 29 } else { 31 };
-    for _ in 0..3 {
-        let found = ask();
-        assert_eq!((found.len(), found.contains(&id)), (left, !is_removal));
+    let mut random = Random(41);
+    let mut ids: Vec<_> = (0..10).map(|_| add(&store, &caller, random.vector()).0).collect();
+    for _ in 0..20 {
+        let (id, sequence) = capture(&store, &caller);
+        embed(&store, &caller, id, sequence, Embedded::Skipped);
+        ids.push(id);
     }
-    assert_eq!(store.copied_vectors().bytes, left * ONE);
-}
-
-#[test]
-fn v06b_05_a_write_under_way_is_not_lost_to_a_copy_that_begins() {
-    search_during_a_write(false);
-    search_during_a_write(true);
-}
-
-#[test]
-fn v06b_05_a_search_that_meets_a_change_compares_with_all_vectors() {
-    let dir = tempdir().unwrap();
-    let store = open(dir.path(), None);
-    tenant_with_access(&store, "token");
-    let caller = login(&store, "token");
-    let mut random = Random(31);
-    let target = UnitVector::new(random.vector()).unwrap();
-    let far = random.vector().iter().map(|number| number + 5.0).collect::<Vec<_>>();
-    let (id, old) = add(&store, &caller, far);
-    for _ in 0..30 {
-        add(&store, &caller, random.vector());
+    // 20 skipped events take more than the room for two vectors.
+    nearest(&store, &caller, &random.vector(), 1, -2.0);
+    assert_eq!(store.copied_vectors().scopes, 0);
+    for id in ids.split_off(15) {
+        remove(&store, &caller, id);
     }
-    store.replace_event(caller.tenant(), id, request("Accepted.").content).unwrap();
-    let new = store.event_revision(caller.tenant(), id).unwrap().unwrap();
-    drop(store);
-
-    let (options, held) = held();
-    let store = Store::open(dir.path(), options).unwrap();
-    let (set, scope) = (set(&store), request("").scope);
-    let find = || {
-        let found = store.nearest(&set, caller.tenant(), &scope, &target, 50, -2.0).unwrap().found;
-        found.iter().find(|near| near.event_id == id).unwrap().sequence
-    };
-    assert_eq!([find(), find()], [old; 2]);
-    let before = store.copied_vectors();
-    let embedded = Some((new, Embedded::Vector(target.clone())));
-    let update = VectorUpdate { event_id: id, embedded };
-    held.is_next.store(true, Ordering::Release);
-    thread::scope(|threads| {
-        let write = threads.spawn(|| store.store_vectors(&set, caller.tenant(), new, &[update]));
-        held.arrival.recv().unwrap();
-        // The copy has the new vector already, and the store still the old one.
-        let one = store.nearest(&set, caller.tenant(), &scope, &target, 1, -2.0).unwrap().found;
-        assert!(one[0].event_id != id || one[0].sequence == old);
-        held.release.send(()).unwrap();
-        write.join().unwrap().unwrap();
-    });
-    assert_eq!(store.copied_vectors().declined, before.declined + 1);
-    assert_eq!(find(), new);
+    nearest(&store, &caller, &random.vector(), 1, -2.0);
+    assert_eq!(store.copied_vectors().scopes, 1);
+    for id in ids {
+        assert_eq!(store.copied_vectors().scopes, 1);
+        remove(&store, &caller, id);
+    }
+    assert_eq!(store.copied_vectors().scopes, 0);
 }

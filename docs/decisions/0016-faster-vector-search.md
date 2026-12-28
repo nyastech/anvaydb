@@ -32,6 +32,8 @@ takes about 40 ms for 15,000 vectors of 1,536 dimensions, and grows with their n
 ## How the copies stay right
 - The store changes them in the same place where it writes, just before each write. If a write fails, all of them
   are dropped.
+- Until the write has ended, a search does not rely on the copy for the events that it changes. It reads from the
+  store what that has of them.
 - Each vector that is read must have the change number that was noted with its copy. If not, it has just changed,
   and the search compares with all vectors.
 - Making a copy takes two passes: a search first counts the vectors, and then reads them again. Changes meanwhile are
@@ -45,7 +47,7 @@ takes about 40 ms for 15,000 vectors of 1,536 dimensions, and grows with their n
 
 ## Memory
 - `--vector-memory-mib` limits all copies together, to 256 MiB unless the operator says otherwise. That is enough for
-  about 165,000 vectors of 1,536 dimensions. 0 turns them off.
+  about 160,000 vectors of 1,536 dimensions. 0 turns them off.
 - Only scopes with at least 1,000 vectors get one. The one that was not used for the longest time makes room for a new
   one, but none that was used within a minute. A scope that does not fit is searched without.
 - If copies grow beyond the limit, the one that was not used for the longest time goes at once.
