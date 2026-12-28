@@ -82,6 +82,13 @@ impl State {
         }
     }
 
+    /// Whether another copy fits beside all that is held, after dropping others as
+    /// [`Self::shrink_to`] does. A search may still use what that drops, which then makes no room.
+    pub fn make_room(&mut self, bytes: usize, limit: usize, idle: Duration) -> bool {
+        let Some(free) = limit.checked_sub(bytes + self.leaving()) else { return false };
+        self.shrink_to(free, idle) && self.bytes() + self.leaving() + bytes <= limit
+    }
+
     /// Drops the copies that were not used for the longest time, but none used in the last
     /// `idle`, until at most `bytes` are left. If that is not possible, it drops none and
     /// returns false.

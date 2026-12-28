@@ -1,7 +1,7 @@
 # Making a release
 
-1. Set the new version in `Cargo.toml`, `sdk/python/pyproject.toml`, `docs/install.md` and `docs/release-notes.md`. A test
-   finds one that is left out. Merge that with its evidence.
+1. Set the new version in `Cargo.toml`, `sdk/python/pyproject.toml`, `docs/install.md`, `docs/release-notes.md` and the
+   commands below. A test finds one that is left out. Merge that with its evidence.
 2. Tag the merged commit of `main`, and push only the tag:
 
    ```bash

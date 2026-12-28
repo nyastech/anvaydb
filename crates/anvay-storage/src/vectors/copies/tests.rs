@@ -149,3 +149,33 @@ fn v06b_03_what_a_search_holds_counts_after_most_of_it_was_removed() {
         cache.clear();
     }
 }
+
+#[test]
+fn v06b_03_a_copy_that_is_read_needs_room_beside_what_a_search_holds() {
+    let limits = Copies { bytes: size(30, 0, 8), smallest: 10, keep: Duration::ZERO };
+    let cache = Cache::new(Some(limits));
+    let read = |count: u128| {
+        let mut copy = Copy::new(vec![0.0; 8]);
+        (0..count).for_each(|id| copy.put(Uuid::from_u128(id), 1, &[0.5; 8]));
+        copy
+    };
+    cache.start(b"gone", [10, 0], 8).unwrap().finish(read(10));
+    let search = cache.view(b"gone", || ()).unwrap();
+    cache.clear();
+    let begin = || cache.start(b"scope", [10, 0], 8).unwrap();
+    // While it is read, with changes that wait, and once it is whole.
+    let load = begin();
+    assert!(load.has_room(&read(20)));
+    assert!(!load.has_room(&read(21)));
+    drop(load);
+    let load = begin();
+    assert!(load.has_room(&read(20)));
+    write(&cache, 30..31, false);
+    assert!(!load.has_room(&read(20)));
+    drop(load);
+    begin().finish(read(21));
+    assert_eq!((cache.totals().scopes, cache.totals().bytes), (0, size(10, 0, 8)));
+    drop(search);
+    begin().finish(read(21));
+    assert_eq!(cache.totals().scopes, 1);
+}

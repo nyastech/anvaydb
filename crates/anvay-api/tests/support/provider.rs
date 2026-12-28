@@ -21,6 +21,8 @@ pub enum Behaviour {
     /// Works after this long.
     Slow(Duration),
     Status(u16),
+    /// Works for this text, and fails for all others.
+    Only(&'static str),
 }
 
 pub struct Provider {
@@ -49,6 +51,8 @@ async fn answer(
     match behaviour {
         Behaviour::Work => {}
         Behaviour::Slow(time) => sleep(time).await,
+        Behaviour::Only(text) if texts == [text] => {}
+        Behaviour::Only(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
         Behaviour::Status(status) => return StatusCode::from_u16(status).unwrap().into_response(),
     }
     let item = |(index, text): (usize, &String)| json!({"index": index, "embedding": embed(text)});

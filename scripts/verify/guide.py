@@ -44,6 +44,14 @@ def names_this_version(guide: str) -> bool:
     return len(named) >= 4 and set(named) == {files.workspace_version()}
 
 
+class Failed(AssertionError):
+    """With all that was printed before, such as the id of the container."""
+
+    def __init__(self, reason: str, output: str):
+        super().__init__(reason)
+        self.output = output
+
+
 def run(docker: list[str], steps: list[str]) -> str:
     """Runs the steps in one shell, which ends at the first that fails."""
     with tempfile.TemporaryDirectory() as folder:
@@ -64,7 +72,8 @@ def run(docker: list[str], steps: list[str]) -> str:
         )
         left = sorted(path.name for path in home.iterdir())
         if done.returncode != 0 or left != ["bin"]:
-            raise AssertionError(f"exit {done.returncode}, left {left}: {done.stdout[-1500:]} {done.stderr[-1500:]}")
+            reason = f"exit {done.returncode}, left {left}: {done.stdout[-1500:]} {done.stderr[-1500:]}"
+            raise Failed(reason, done.stdout)
         return done.stdout
 
 
@@ -86,12 +95,15 @@ def install_guide(lab) -> None:
     del steps[SIGNATURE]
     steps[DOWNLOAD] = f"image={lab.image}\n"
     try:
-        check_output(run(lab.docker, list(steps.values())))
-    finally:
-        # Left only if a step failed. Another's container may have taken the name meanwhile.
-        if lab.run("inspect", "-f", "{{.Config.Image}}", NAME, check=False).stdout.strip() == lab.image:
+        output = run(lab.docker, list(steps.values()))
+    except (Failed, subprocess.TimeoutExpired) as error:
+        # Another's container may have taken the name meanwhile. This one's id was printed.
+        container = lab.run("inspect", "-f", "{{.Id}}", NAME, check=False).stdout.strip()
+        if container and container in str(error.output):
             lab.run("rm", "-f", NAME)
             lab.run("volume", "rm", "-f", NAME)
+        raise
+    check_output(output)
 
 
 def parts(lab) -> None:

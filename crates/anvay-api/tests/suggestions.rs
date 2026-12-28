@@ -16,7 +16,9 @@ use anvay_worker::Fingerprinter;
 use model::{Behaviour, Model, NAME, list, proposal};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
-use support::{ACTOR, Running, SCOPE, TOKEN, assert_error, body, capture, event_id, lookup};
+use support::{
+    ACTOR, Running, SCOPE, TOKEN, assert_error, body, capture, event_id, lookup, searchable,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use uuid::Uuid;
@@ -46,7 +48,9 @@ fn grant(principal: &str, action: Action, revoked: bool) -> Grant {
 /// A server with a model, for an agent, a peer that may do the same, a reader that may not
 /// capture, and a stranger in another tenant.
 async fn start(dir: tempfile::TempDir) -> Setup {
-    start_with(dir, Limits::default()).await
+    let setup = start_with(dir, Limits::default()).await;
+    searchable(&setup.base).await;
+    setup
 }
 
 async fn start_with(dir: tempfile::TempDir, limits: Limits) -> Setup {
@@ -95,7 +99,9 @@ async fn beliefs(base: &str) -> Value {
         "campaign": { "country": "US", "product": "payroll" },
     });
     let request = Client::new().post(format!("{base}/v1/recall")).bearer_auth(TOKEN);
-    let found: Value = request.json(&ask).send().await.unwrap().json().await.unwrap();
+    let reply = request.json(&ask).send().await.unwrap();
+    assert_eq!(reply.status(), 200);
+    let found: Value = reply.json().await.unwrap();
     found["layers"]["beliefs"].clone()
 }
 

@@ -148,6 +148,22 @@ pub async fn lookup(base: &str, token: &str, event_id: &str) -> Response {
     signed(request, token).send().await.unwrap()
 }
 
+/// Waits for the first index, which is built after the start. Until then a recall is refused.
+pub async fn searchable(base: &str) {
+    let ask = json!({ "scope": SCOPE, "query": "anything" });
+    let request = reqwest::Client::new().post(format!("{base}/v1/recall")).bearer_auth(TOKEN);
+    let request = request.json(&ask);
+    for _ in 0..500 {
+        let reply = request.try_clone().unwrap().send().await.unwrap();
+        if reply.status() == 200 {
+            return;
+        }
+        assert_error(reply, 503, "INDEX_REBUILDING").await;
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    unreachable!("the index was never built")
+}
+
 pub async fn event_id(response: Response) -> String {
     assert_eq!(response.status(), 202);
     let body: Value = response.json().await.unwrap();

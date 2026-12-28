@@ -240,7 +240,10 @@ impl Load<'_> {
         for change in changes {
             copy.change(change);
         }
-        state.slots.insert(self.scope.clone(), Slot::Ready(copy, Instant::now()));
+        let limit = self.cache.limits.map_or(0, |limits| limits.bytes);
+        if state.make_room(copy.bytes(), limit, Duration::ZERO) {
+            state.slots.insert(self.scope.clone(), Slot::Ready(copy, Instant::now()));
+        }
         self.cache.limit(&mut state);
         drop(state);
     }
@@ -328,11 +331,7 @@ impl Cache {
             return None;
         }
         // The next search tries again.
-        let free = (limits.bytes - bytes).checked_sub(state.leaving())?;
-        // What it drops may still be used by a search, and then does not make room yet.
-        if !state.shrink_to(free, limits.keep)
-            || state.bytes() + state.leaving() + bytes > limits.bytes
-        {
+        if !state.make_room(bytes, limits.bytes, limits.keep) {
             return None;
         }
         state.loads += 1;
@@ -351,8 +350,10 @@ impl Cache {
         // What little is left of one is not worth its center and tables, which are not counted.
         let least = limits.smallest.div_ceil(2);
         state.drop_slots(|_, slot| matches!(slot, Slot::Ready(copy, _) if copy.len() < least));
-        if !state.shrink_to(limits.bytes, Duration::ZERO) {
-            // Too much has changed while a copy is being read. A later search tries again.
+        let is_small = state.shrink_to(limits.bytes, Duration::ZERO);
+        // A copy that is still being read has to fit beside what searches hold, too.
+        if !is_small || state.bytes() + state.leaving() > limits.bytes {
+            // Too much has changed meanwhile. A later search tries again.
             state.drop_slots(|_, slot| matches!(slot, Slot::Loading { .. }));
             state.shrink_to(limits.bytes, Duration::ZERO);
         }

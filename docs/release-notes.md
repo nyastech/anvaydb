@@ -15,11 +15,11 @@
 - It was measured with synthetic data only. The records are in `verification/`.
 
 ## Check the files
-`image.txt` names the image by its digest. To check the other files, put them in one folder:
+`image.txt` names the image by its digest. To check the other files, put them in one folder. If the signature does not match, do not use them:
 
 ```bash
 cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/nyastech/anvaydb/.github/workflows/release.yml@refs/tags/v0.1.0-alpha.1
-sha256sum -c SHA256SUMS
+  --certificate-identity https://github.com/nyastech/anvaydb/.github/workflows/release.yml@refs/tags/v0.1.0-alpha.1 \
+  && sha256sum -c SHA256SUMS
 ```

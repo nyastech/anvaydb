@@ -33,6 +33,16 @@ If anything does not match, it ends with an error. Do not go on then.
 
 ## 3. Start it
 
+The container and its volume will both be called `anvaydb-guide`. Look whether this name is still free:
+
+```bash
+docker ps -a -q -f 'name=^/anvaydb-guide$'
+docker volume ls -q -f 'name=^anvaydb-guide$'
+```
+
+That must print nothing. If it does print something, an earlier try of this guide is probably still there: remove it as
+in step 7. If it can be anything else, do not go on, since that step deletes it.
+
 The demo profile makes one tenant, with access for whoever has the token:
 
 ```bash
@@ -42,9 +52,6 @@ docker run -d --name anvaydb-guide -e ANVAY_DEMO_TOKEN -p 127.0.0.1:3141:3141 -v
   "$image" serve --data-dir /data --profile demo
 until docker exec anvaydb-guide anvaydb health; do sleep 1; done
 ```
-
-The container and its volume are both called `anvaydb-guide`. If Docker says that this name is in use, an earlier try of
-this guide is still there. Remove it as in step 7, and start again.
 
 It is ready once this returns, usually within a second or two. Until then, it can print an error. If it does not return
 within a minute, press Ctrl+C and look at `docker logs anvaydb-guide`.
