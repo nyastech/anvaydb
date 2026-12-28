@@ -490,4 +490,8 @@ fn v12a_11_a_vote_without_its_review_is_not_exported() {
         });
     });
     assert!(said.contains("the review of its event differ"), "{said}");
+    let said = refusal(&folders, "beliefs", |entries| {
+        edit(entries, 33, |vote| vote["decision"] = "approve".into());
+    });
+    assert!(said.contains("the review of its event differ"), "{said}");
 }

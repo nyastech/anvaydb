@@ -16,7 +16,7 @@ microseconds since 1970, in UTC.
 | `changes.jsonl` | entry of the change log, by its number, without gaps |
 | `erasures.jsonl` | erasure, with who asked for it and when, but nothing of what was erased |
 | `erased.jsonl` | erased event, by its ID, so that nothing stores it again |
-| `events.jsonl` | event: ID, number, actor, times, and the request as it was sent; `vote` says for whom a review counts |
+| `events.jsonl` | event: ID, number, actor, times, and its request as the store keeps it; `vote` says for whom a review counts |
 | `event_keys.jsonl` | idempotency key of an event, with the SHA-256 of its request unless it is erased |
 | `claims.jsonl` | fact, with what is true of all its versions |
 | `versions.jsonl` | version of a fact: its value, when it held, when it was known, and its sources |
@@ -24,6 +24,9 @@ microseconds since 1970, in UTC.
 | `forgotten.jsonl` | fact of which an erasure left nothing, with its last revision |
 | `beliefs.jsonl` | belief: its ID, subject and campaign. The reviews in the events say the rest |
 | `policies.jsonl` | approved policy, with the reviews it rests on |
+
+The request of an event is not always what a client sent: the API puts the labels and the time from `context` into
+fields of their own, and a promotion makes the request of its approval.
 
 `manifest.json` has the version of the format, the server and store it came from, the tenant, all
 identities that the records name, the names of the embedding models, and for each file its records,
@@ -35,7 +38,8 @@ not know, and names both.
 
 ## What it does not have
 - **Credentials**, not even as hashes. After an import nobody has access until someone gets a new one.
-- What erasures have removed. What one has only hidden so far is first removed for good.
+- What erasures have removed. What one has only hidden so far is first removed for good. The idempotency key of an
+  erased event stays, without the hash of its request, so that nothing is stored again. Put nothing personal in keys.
 - The text index and vectors, which are built again. With an embedding provider, that sends it all texts again.
 - The number of the last change of a scope if all that it changed is gone. It tells whether an index can still have
   something that is deleted, and a new index never had it.
@@ -45,9 +49,10 @@ not know, and names both.
 ## Import
 - Only to a new store. Nothing is merged into one that has data, because IDs, change numbers and
   idempotency keys of both could conflict.
-- All or nothing. The checksums of all files are checked before the folder is made. Until the end it is marked, as
-  during a restore, so no server opens it. The same command starts it anew. If the export itself is refused, no folder
-  is made, and a server that is started there makes an empty store.
+- All or nothing. The checksums of all files are checked before the folder is made. It is marked before
+  anything is stored and until the end, as during a restore, so no server opens a store that is not whole. The same
+  command starts it anew. If the export itself is refused, or the import is stopped before the mark, a server
+  that is started there makes an empty store.
 - The records have to fit each other: a source has to exist, a number may not be missing. At the end the
   new store is exported again, in memory, and has to give the same records. The checks of an export
   apply to it too.

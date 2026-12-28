@@ -135,6 +135,37 @@ fn v05a_09_random_changes_and_restarts_always_match_a_rebuild() {
 }
 
 #[test]
+fn v05b_01_an_index_that_follows_constant_changes_matches_a_rebuild() {
+    let dir = tempdir().unwrap();
+    let store = open(dir.path());
+    let caller = tenant(&store, "one");
+    let index = TextIndex::open(Arc::clone(&store), dir.path());
+    let stop = AtomicBool::new(false);
+    let left = std::thread::scope(|threads| {
+        let _stopping = StopOnDrop(&stop);
+        threads.spawn(|| {
+            while !stop.load(Ordering::Relaxed) {
+                index.step().unwrap();
+            }
+        });
+        let mut ids = Vec::new();
+        for n in 0..5_000 {
+            ids.push(capture(&store, &caller, &format!("w{} w{}", n % 40, n % 7)));
+            let other = n * 7_919 % ids.len();
+            if n % 20 == 0 {
+                store.replace_event(caller.tenant(), ids[other], text("other")).unwrap();
+            } else if n % 33 == 0 {
+                store.remove_event(caller.tenant(), ids.swap_remove(other)).unwrap();
+            }
+        }
+        ids.len()
+    });
+    catch_up(&index);
+    assert_matches_rebuild(&store, &index);
+    assert_eq!(index.entries().unwrap().len(), left);
+}
+
+#[test]
 fn v05a_07_the_old_index_answers_until_a_complete_new_one_replaces_it() {
     let dir = tempdir().unwrap();
     let store = open(dir.path());

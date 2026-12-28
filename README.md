@@ -174,7 +174,7 @@ are stored in a ledger of their own, and in a third place there is a mark of how
 store opens only once it has every change up to the mark.
 
 ```sh
-anvaydb serve --data-dir ./data \
+./target/release/anvaydb serve --data-dir ./data \
   --backup-url s3://backups/shop --ledger-url s3://ledger/shop --mark-url file:///mnt/other/mark
 ```
 
@@ -198,7 +198,7 @@ anvaydb serve --data-dir ./data \
 After the loss of a server, make sure that it is stopped, and restore to an empty folder:
 
 ```sh
-anvaydb restore --data-dir ./restored \
+./target/release/anvaydb restore --data-dir ./restored \
   --backup-url s3://backups/shop --ledger-url s3://ledger/shop --mark-url file:///mnt/other/mark
 ```
 
@@ -221,20 +221,21 @@ Stop the server first. This writes all that belongs to a tenant to a new folder,
 with checksums, and makes a new store from it:
 
 ```sh
-anvaydb export --data-dir ./data --to ./export
-anvaydb import --from ./export --data-dir ./new-data
+./target/release/anvaydb export --data-dir ./data --to ./export
+./target/release/anvaydb import --from ./export --data-dir ./new-data
 ```
 
 - **The files have all events in plain text, and later erasures do not reach them.** Keep them safe, and
   delete them when they are not needed.
 - IDs, times and the history of facts stay the same. Credentials are not exported. So far, only
-  `--profile demo` with `ANVAY_DEMO_TOKEN` gives access, as in the first example, and only to the demo tenant.
+  `--profile demo` with `ANVAY_DEMO_TOKEN` gives access, as in the first example, and only to the demo tenant. That profile gives the demo agent all of its access again at
+  each start, also what had ended or was withdrawn before the move.
 - `--tenant` chooses one if the store has several, and gives an imported one another ID. **`anvaydb serve` gives
   nobody access to another tenant than the demo one yet,** so this is only for programs that use the storage library.
   `--identities names.json` gives other names to users and agents, such as `{"user:asha": "user:asha.rao"}`.
-- The import only makes new stores. If it is stopped, no server opens the folder. Run the same command again.
-  Start the server only after the import has succeeded: if the export itself is refused, there is no folder, and a
-  server would make an empty store there.
+- The import only makes new stores. If it is stopped, run the same command again. **Start the server only after
+  the import has succeeded.** No server opens a half-imported store. But if the export was refused, or the import
+  was stopped before it marked the folder, a server would make an empty store there.
 - Do not start the old server again. Nothing merges what both would store.
 
 See [decision 0015](docs/decisions/0015-export-and-import.md) for the format.

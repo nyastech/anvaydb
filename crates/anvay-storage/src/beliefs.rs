@@ -20,7 +20,7 @@ use crate::records::{Change, Event};
 use crate::{Store, StoreError};
 
 /// What one review adds to a belief.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Cast {
     decision: Decision,
     reviewer: Principal,

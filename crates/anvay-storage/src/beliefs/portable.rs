@@ -27,17 +27,26 @@ impl Outlet<'_> {
         let Self { store, view, tenant, .. } = *self;
         let placed: Option<Placed> =
             store.get_at(view, BELIEFS, &placed_key(tenant, event.event_id))?;
-        let is_review = matches!(Review::read(&event.request, &event.actor), Ok(Some(_)));
+        let review = Review::read(&event.request, &event.actor).unwrap_or_default();
         let missing = StoreError::Inconsistent("a vote is missing");
-        let Some(Placed { belief_id, .. }) = placed else {
-            return if is_review { Err(missing) } else { Ok(None) };
+        let Some(Placed { belief_id, reviewer: renamed, .. }) = placed else {
+            return if review.is_some() { Err(missing) } else { Ok(None) };
         };
-        if !is_review {
-            return Err(StoreError::Inconsistent("a vote and the review of its event differ"));
-        }
+        let differ = StoreError::Inconsistent("a vote and the review of its event differ");
+        let scope = &event.request.scope;
+        let Some(review) = review.filter(|review| review.topic.id(scope) == belief_id) else {
+            return Err(differ);
+        };
         let space = Space { tenant, scope: &event.request.scope };
         let cast = store.get_at(view, BELIEFS, &space.vote(belief_id, event.event_id))?;
-        let Cast { reviewer, replaced, .. } = cast.ok_or(missing)?;
+        let cast: Cast = cast.ok_or(missing)?;
+        // An import makes the vote from the event again, so it would come to say something else.
+        let reviewer = renamed.unwrap_or_else(|| review.reviewer.clone());
+        let said = Cast::new(event, &Review { reviewer, ..review });
+        if cast != (Cast { replaced: cast.replaced, ..said }) {
+            return Err(differ);
+        }
+        let Cast { reviewer, replaced, .. } = cast;
         self.require(BELIEFS, &head_key(tenant, belief_id), "a belief is missing")?;
         Ok(Some(VoteRecord { reviewer, replaced }))
     }

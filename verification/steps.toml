@@ -1,6 +1,6 @@
 # Steps for this phase need PASS evidence bound to the current inputs. Earlier
 # steps keep their recorded PASS and are re-run as regression tests.
-current_phase = 7
+current_phase = 8
 
 # Substeps and the phase whose pull request must close them.
 [[step]]
@@ -104,3 +104,9 @@ id = "V12a"
 parent = "V12"
 phase = 7
 title = "Export and import"
+
+[[step]]
+id = "V05b"
+parent = "V05"
+phase = 8
+title = "A million events under load"
