@@ -427,7 +427,7 @@ def main() -> int:
         lab.run("pull", "-q", RELEASE)
         for name, case in (
             ("v12b_01_02_03_nothing_starts_without_its_disk_settings_or_image", lambda: refuses_to_start(lab, root)),
-            ("v12b_04_to_14_nothing_is_lost_in_the_life_of_a_server",
+            ("v12b_04_05_06_07_08_09_10_11_12_13_14_15_nothing_is_lost_in_the_life_of_a_server",
              lambda: lifecycle(lab, root, args.cycles, args.events, rows)),
         ):
             began, failure = time.monotonic(), ""
