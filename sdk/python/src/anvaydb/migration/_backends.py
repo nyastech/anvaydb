@@ -104,8 +104,10 @@ class AnvayBackend:
         client = self._clients[tenant]
         erased = client.erase(scope, [stored_id])
         client.wait_until_erased(erased, timeout=self._erase_timeout)
-        if erased.not_found and self.fetch(tenant, stored_id) is not None:
-            raise Refused("it is in another scope")
+        # What was erased from this scope before is not in ``not_found``. A lookup cannot tell more,
+        # since what the token may not see looks as if it were not there.
+        if erased.not_found:
+            raise Refused("it is not in this scope: look for it with a token that sees all, erase it, and then skip this")
 
     def fetch(self, tenant: str, stored_id: str) -> Mapping[str, Any] | None:
         try:

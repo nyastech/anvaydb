@@ -7,7 +7,8 @@ import time
 import unittest
 from pathlib import Path
 
-from anvaydb.migration import Found, Hit, NotReady, Outbox, Refused, Shadow
+from anvaydb import NotFound
+from anvaydb.migration import AnvayBackend, Found, Hit, NotReady, Outbox, Refused, Shadow
 
 OLD, NEW = "old", "new"
 SCOPE = "org:acme/dept:sales/agent:prospector"
@@ -800,6 +801,75 @@ class Moves(unittest.TestCase):
         self.deliver()
         self.assertEqual([row[:2] for row in self.box.refused("acme", OLD)], [("h2", "erase")])
 
+    def test_07_history_from_before_its_service_was_enabled_is_erased_too(self):
+        self.box.enable("beta", NEW, holds_history=False)
+        self.old.store("beta", "h1", event("note h1"))
+        self.put("h1", "beta", stored={})
+        self.box.enable("beta", OLD, holds_history=True)
+        self.erase("h1", "beta")
+        self.deliver()
+        self.assertEqual((self.old.events, self.box.refused("beta", OLD)), ({}, []))
+
+    def test_14_an_id_that_arrives_after_the_end_is_kept(self):
+        self.put("r1")
+        test = self
+
+        class Ends(Service):
+            def store(self, *words):
+                stored = super().store(*words)
+                db = test.connect()
+                Outbox(db).disable("acme", NEW)
+                db.close()
+                return stored
+
+        ends = Ends()
+        self.box.deliver(NEW, ends)
+        self.assertEqual(len(ends.events), 1)
+        self.erase("r1")
+        self.box.enable("acme", NEW, holds_history=False)
+        self.now += 1000
+        self.box.deliver(NEW, ends)
+        self.assertEqual((ends.events, self.box.refused("acme", NEW)), ({}, []))
+
+    def test_08_anvaydb_reports_what_it_did_not_find(self):
+        class Erased:
+            not_found = ("m1",)
+
+        class Hidden:
+            """The event is in a scope that this token may not see."""
+
+            def erase(self, scope, ids):
+                return Erased()
+
+            def wait_until_erased(self, erased, timeout):
+                pass
+
+            def event(self, stored):
+                raise NotFound(404, "NOT_FOUND", "no such event", {})
+
+        self.put("r1")
+        self.deliver()
+        self.erase("r1")
+        self.box.deliver(NEW, AnvayBackend({"acme": Hidden()}))
+        self.assertEqual([row[:2] for row in self.box.refused("acme", NEW)], [("r1", "erase")])
+
+    def test_11_a_wrong_hit_is_noted_once_the_database_is_free(self):
+        for wrong in (NEW, OLD):
+            with self.subTest(wrong=wrong):
+                bad = Found((Hit("x", "org:other"),))
+                self.new.answer = bad if wrong == NEW else Found(())
+                shadow = Shadow(lambda: sqlite3.connect(self.path, timeout=0.01), {OLD: self.old, NEW: self.new})
+                self.db.execute("BEGIN IMMEDIATE")
+                shadow.compare("acme", OLD, NEW, SCOPE, "x", bad if wrong == OLD else Found(()), **now())
+                deadline = time.monotonic() + 10
+                while shadow.broken < 2 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.db.execute("COMMIT")
+                self.assertTrue(shadow.close())
+                found = self.db.execute("SELECT COUNT(*) FROM memory_wrong_hits WHERE backend = ?", (wrong,)).fetchone()[0]
+                self.assertEqual((found, shadow.unchecked), (1, 0))
+                self.assertEqual(self.box.route("acme"), None if wrong == OLD else OLD)
+
     def test_07_history_of_an_event_that_was_erased_before(self):
         self.old.events["acme", "a"] = event("note h1")
         self.erase("h1")
@@ -1206,6 +1276,7 @@ class Moves(unittest.TestCase):
             shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now())
         self.assertTrue(shadow.close(10))
         self.assertEqual(shadow.broken, 5)
+        self.assertEqual(shadow.unchecked, 5)
 
     def test_13_a_check_from_before_the_switch_does_not_count(self):
         self.box.close_history("acme", gaps=[])

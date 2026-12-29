@@ -391,6 +391,7 @@ def lifecycle(lab: Lab, root: Path, cycles: int, events: int, rows: list[dict]) 
     finally:
         client.ended.set()
         client.join()
+    require(not client.wrong, f"refused: {client.wrong}")
     disk_is_lost(host, client)
     told = summary(rows)
     require(not any(told[name] for name in PROBLEMS), f"not as before: {told}")

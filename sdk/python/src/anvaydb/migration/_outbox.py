@@ -237,21 +237,24 @@ class Outbox:
             )
             # Not what is erased, since that has no content any more. If it was enabled before, it
             # keeps what it has.
+            # If it holds history, each may be there already, under an ID that is not known yet.
+            values = {"backend": backend, "tenant": tenant, "holds": holds_history}
             self._db.execute(
-                "INSERT INTO memory_deliveries (number, backend, tenant, state) "
-                "SELECT number, ?, tenant, 'waiting' FROM memory_items i WHERE tenant = ? AND kind = 'event' "
-                f"AND NOT {_ERASED} "
-                "ON CONFLICT (number, backend) DO UPDATE SET state = 'waiting', next_at = 0 WHERE state = 'disabled'",
-                (backend, tenant),
+                "INSERT INTO memory_deliveries (number, backend, tenant, state, unsure) "
+                "SELECT number, :backend, tenant, 'waiting', :holds FROM memory_items i WHERE tenant = :tenant "
+                f"AND kind = 'event' AND NOT {_ERASED} "
+                "ON CONFLICT (number, backend) DO UPDATE SET state = 'waiting', next_at = 0, "
+                "unsure = unsure OR (:holds AND stored_id IS NULL) WHERE state = 'disabled'",
+                values,
             )
             # What was erased meanwhile may still be there.
             self._db.execute(
                 "INSERT INTO memory_deliveries (number, backend, tenant, state) "
-                "SELECT number, ?1, tenant, 'waiting' FROM memory_items gone WHERE tenant = ?2 AND kind = 'erase' "
-                "AND (?3 OR EXISTS (SELECT 1 FROM memory_items e JOIN memory_deliveries d ON d.number = e.number "
-                "WHERE e.tenant = ?2 AND e.key = gone.key AND e.kind = 'event' AND d.backend = ?1 AND (d.stored_id IS NOT NULL OR d.attempts > 0))) "
+                "SELECT number, :backend, tenant, 'waiting' FROM memory_items gone WHERE tenant = :tenant AND kind = 'erase' "
+                "AND (:holds OR EXISTS (SELECT 1 FROM memory_items e JOIN memory_deliveries d ON d.number = e.number "
+                "WHERE e.tenant = :tenant AND e.key = gone.key AND e.kind = 'event' AND d.backend = :backend AND (d.stored_id IS NOT NULL OR d.attempts > 0))) "
                 "ON CONFLICT (number, backend) DO UPDATE SET state = 'waiting', next_at = 0 WHERE state = 'disabled'",
-                (backend, tenant, holds_history),
+                values,
             )
 
     def backends(self, tenant: str) -> dict[str, bool]:
@@ -347,10 +350,10 @@ class Outbox:
     def _add_copy(self, tenant: str, key: str, backend: str, stored_id: str) -> bool:
         """Keeps one more ID of an event, for its erasure. Returns whether it is new."""
         return bool(self._db.execute(
-            "INSERT OR IGNORE INTO memory_copies SELECT d.number, d.backend, ?1 FROM memory_deliveries d "
-            "JOIN memory_items i ON i.number = d.number WHERE i.tenant = ?2 AND i.key = ?3 AND i.kind = 'event' "
-            "AND d.backend = ?4 AND d.stored_id IS NOT ?1",
-            (stored_id, tenant, key, backend),
+            "INSERT OR IGNORE INTO memory_copies SELECT d.number, d.backend, :stored FROM memory_deliveries d "
+            "JOIN memory_items i ON i.number = d.number WHERE i.tenant = :tenant AND i.key = :key AND i.kind = 'event' "
+            "AND d.backend = :backend AND d.stored_id IS NOT :stored",
+            {"stored": stored_id, "tenant": tenant, "key": key, "backend": backend},
         ).rowcount)
 
     def erase(self, tenant: str, key: str) -> bool:
@@ -492,14 +495,17 @@ class Outbox:
                     (number, name, stored_id),
                 )
             noted = self._db.execute(
-                "UPDATE memory_deliveries SET state = ?1, stored_id = COALESCE(?2, stored_id), note = ?3, unsure = ?4, "
-                "settled_at = COALESCE(?6, settled_at), "
+                "UPDATE memory_deliveries SET state = :state, stored_id = COALESCE(:stored, stored_id), note = :note, unsure = :unsure, "
+                "settled_at = COALESCE(:now, settled_at), "
                 # If an erasure is repeated, what was served since the first one was still wrong.
-                "first_done_at = COALESCE(first_done_at, ?6) "
+                "first_done_at = COALESCE(first_done_at, :now) "
                 # If the lease has ended and another worker took it, that one notes the result.
-                "WHERE number = ?5 AND backend = ?7 AND state = 'waiting' AND attempts = ?8",
-                (state, stored_id, note, unsure and state != "done", number,
-                 self._clock() if state == "done" else None, name, attempts),
+                "WHERE number = :number AND backend = :backend AND state = 'waiting' AND attempts = :attempts",
+                {
+                    "state": state, "stored": stored_id, "note": note, "unsure": unsure and state != "done",
+                    "now": self._clock() if state == "done" else None,
+                    "number": number, "backend": name, "attempts": attempts,
+                },
             ).rowcount
             if not noted and kind == "event" and state == "done" and erase is not None:
                 # This took longer than its lease, and the event may be erased by now. So it may have
@@ -516,16 +522,24 @@ class Outbox:
                         # If it is disabled, this waits until it is enabled again.
                         ("waiting" if name in self.backends(tenant) else "disabled", erase[0], name),
                     )
+            elif not noted and stored_id is not None:
+                # It was disabled meanwhile, or another worker was faster. A later erasure needs this ID.
+                self._add_copy(tenant, key, name, stored_id)
+                self._db.execute(
+                    "UPDATE memory_deliveries SET unsure = ? "
+                    "WHERE number = ? AND backend = ? AND state = 'disabled' AND attempts = ?",
+                    (unsure, number, name, attempts),
+                )
             self._forget(tenant, key)
 
     def _forget(self, tenant: str, key: str) -> None:
         """Removes the content of an erased event once no backend needs it for that."""
         self._db.execute(
-            "UPDATE memory_items SET event = NULL WHERE tenant = ?1 AND key = ?2 AND kind = 'event' "
-            "AND EXISTS (SELECT 1 FROM memory_items WHERE tenant = ?1 AND key = ?2 AND kind = 'erase') "
+            "UPDATE memory_items SET event = NULL WHERE tenant = :tenant AND key = :key AND kind = 'event' "
+            "AND EXISTS (SELECT 1 FROM memory_items WHERE tenant = :tenant AND key = :key AND kind = 'erase') "
             "AND NOT EXISTS (SELECT 1 FROM memory_items i JOIN memory_deliveries d ON d.number = i.number "
-            "WHERE i.tenant = ?1 AND i.key = ?2 AND d.state IN ('waiting', 'refused'))",
-            (tenant, key),
+            "WHERE i.tenant = :tenant AND i.key = :key AND d.state IN ('waiting', 'refused'))",
+            {"tenant": tenant, "key": key},
         )
 
     def retry(self, tenant: str, backend: str) -> int:
@@ -541,11 +555,11 @@ class Outbox:
         """Accepts that a backend never gets what it refused. This is a gap that stays."""
         with self._own():
             skipped = self._db.execute(
-                "UPDATE memory_deliveries SET state = 'skipped', note = ?1, problem = NULL, settled_at = ?2, "
-                "first_done_at = COALESCE(first_done_at, ?2) "
-                "WHERE backend = ?3 AND state = 'refused' "
-                "AND number IN (SELECT number FROM memory_items WHERE tenant = ?4 AND key = ?5)",
-                (reason, self._clock(), backend, tenant, key),
+                "UPDATE memory_deliveries SET state = 'skipped', note = :reason, problem = NULL, settled_at = :now, "
+                "first_done_at = COALESCE(first_done_at, :now) "
+                "WHERE backend = :backend AND state = 'refused' "
+                "AND number IN (SELECT number FROM memory_items WHERE tenant = :tenant AND key = :key)",
+                {"reason": reason, "now": self._clock(), "backend": backend, "tenant": tenant, "key": key},
             ).rowcount
             if not skipped:
                 raise LookupError(f"{backend} did not refuse {key}")
@@ -655,10 +669,10 @@ class Outbox:
         often that or its delivery was tried."""
         event, state, stored_id, accepted, attempts, is_erased, erasure, erased_attempts = self._db.execute(
             f"SELECT i.event, d.state, d.stored_id, d.accepted, d.attempts, {_ERASED}, w.state, w.attempts FROM memory_items i "
-            "LEFT JOIN memory_deliveries d ON d.number = i.number AND d.backend = ?1 "
+            "LEFT JOIN memory_deliveries d ON d.number = i.number AND d.backend = :backend "
             "LEFT JOIN memory_items e ON e.tenant = i.tenant AND e.key = i.key AND e.kind = 'erase' "
-            "LEFT JOIN memory_deliveries w ON w.number = e.number AND w.backend = ?1 WHERE i.number = ?2",
-            (name, number),
+            "LEFT JOIN memory_deliveries w ON w.number = e.number AND w.backend = :backend WHERE i.number = :number",
+            {"backend": name, "number": number},
         ).fetchone()
         copies = [copy for (copy,) in self._db.execute(
             "SELECT stored_id FROM memory_copies WHERE number = ? AND backend = ?", (number, name)

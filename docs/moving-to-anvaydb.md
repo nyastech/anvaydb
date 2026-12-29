@@ -124,7 +124,7 @@ has no query and no text.
 - **`unauthorized` must be 0.** One hit from another tenant or scope, or one that was erased, blocks the switch. If the service
   that serves the reads returns one, the reads of the tenant stop. Once you have found the reason and removed it, call
   `outbox.resolve_wrong_hits(tenant, backend, reason=...)`.
-- **`shadow.unchecked` must stay 0.** Otherwise the database is so slow that some answers were not checked at all.
+- **`shadow.unchecked` must stay 0.** Otherwise some answers were not checked at all, such as because the database is too slow.
 - A low `overlap` can be fine. Read some of the answers before you decide.
 
 ## 6. Switch one tenant

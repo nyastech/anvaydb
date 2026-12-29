@@ -45,11 +45,12 @@ class Shadow:
         self._served: queue.Queue[_Asked | None] = queue.Queue(waiting * _CHECKS)
         self._waiting: queue.Queue[_Asked | None] = queue.Queue(waiting)
         #: Served answers that were not even checked. **Watch this: it has to stay 0.** It grows if
-        #: the database is far too slow.
+        #: the database is far too slow, or if a check failed.
         self.unchecked = 0
         #: Comparisons that were left out, since too many were waiting.
         self.dropped = 0
-        #: Checks and comparisons that failed here, such as without a connection.
+        #: Failures here, such as without a connection. If a wrong hit cannot be noted, that is tried
+        #: until it works, and each time counts.
         self.broken = 0
         self._threads = [
             threading.Thread(target=self._run, args=(self._served, self._check), daemon=True),
@@ -90,6 +91,7 @@ class Shadow:
             except Exception:
                 # A problem here must not reach the application.
                 self.broken += 1
+                self.unchecked += jobs is self._served
         if jobs is self._served:
             self._waiting.put(None)
         if connection is not None:
@@ -99,12 +101,24 @@ class Shadow:
         outbox = Outbox(connection)
         wrong = self._keys(connection, asked.tenant, asked.serving, asked.found, asked.allowed, asked.asked_at)[1]
         if wrong:
-            with outbox._own():
-                outbox._found_wrong(asked.tenant, asked.serving, wrong)
+            self._insist(outbox, lambda: outbox._found_wrong(asked.tenant, asked.serving, wrong))
         try:
             self._waiting.put_nowait(asked)
         except queue.Full:
             self.dropped += 1
+
+    def _insist(self, outbox: Outbox, work: Callable[[], None]) -> None:
+        """Until it is written, reads go on from a backend that returned a wrong hit. So this does
+        not give up, such as while another connection holds the lock for long."""
+        wait = 0.05
+        while True:
+            try:
+                with outbox._own():
+                    return work()
+            except sqlite3.OperationalError:
+                self.broken += 1
+                time.sleep(wait)
+                wait = min(2 * wait, 5.0)
 
     def _compare(self, connection: sqlite3.Connection, asked: _Asked) -> None:
         outbox, tenant, other = Outbox(connection), asked.tenant, asked.other
@@ -128,7 +142,8 @@ class Shadow:
             tenant, other, route, time.time(), error, len(answer.hits), overlap, unauthorized, unknown,
             asked.took_ms, other_ms, answer.cost,
         )
-        with outbox._own():
+
+        def note() -> None:
             outbox._require(tenant, other, since)
             connection.execute(
                 "INSERT INTO memory_comparisons (tenant, backend, route, compared_at, error, hits, overlap, unauthorized, "
@@ -139,6 +154,12 @@ class Shadow:
                 # The reads may have been switched to it since it was asked.
                 outbox._found_wrong(tenant, other, unauthorized)
 
+        if unauthorized:
+            self._insist(outbox, note)
+        else:
+            with outbox._own():
+                note()
+
     def _keys(
         self, connection: sqlite3.Connection, tenant: str, name: str, found: Found, allowed: frozenset[str], asked_at: float
     ) -> tuple[set[str], int, int]:
@@ -148,14 +169,14 @@ class Shadow:
         keys, wrong, unknown = set(), 0, 0
         for hit in found.hits:
             row = connection.execute(
-                "SELECT i.tenant = ?1 AS own, i.key, i.scope, EXISTS (SELECT 1 FROM memory_items e JOIN memory_deliveries w "
+                "SELECT i.tenant = :tenant AS own, i.key, i.scope, EXISTS (SELECT 1 FROM memory_items e JOIN memory_deliveries w "
                 "ON w.number = e.number WHERE e.tenant = i.tenant AND e.key = i.key AND e.kind = 'erase' "
-                "AND w.backend = d.backend AND w.first_done_at < ?2) AS erased FROM memory_deliveries d "
-                "JOIN memory_items i ON i.number = d.number WHERE d.backend = ?3 AND d.number IN "
-                "(SELECT number FROM memory_deliveries WHERE backend = ?3 AND stored_id = ?4 "
-                "UNION SELECT number FROM memory_copies WHERE backend = ?3 AND stored_id = ?4) "
+                "AND w.backend = d.backend AND w.first_done_at < :asked_at) AS erased FROM memory_deliveries d "
+                "JOIN memory_items i ON i.number = d.number WHERE d.backend = :backend AND d.number IN "
+                "(SELECT number FROM memory_deliveries WHERE backend = :backend AND stored_id = :stored "
+                "UNION SELECT number FROM memory_copies WHERE backend = :backend AND stored_id = :stored) "
                 "ORDER BY own DESC, erased LIMIT 1",
-                (tenant, asked_at, name, hit.id),
+                {"tenant": tenant, "asked_at": asked_at, "backend": name, "stored": hit.id},
             ).fetchone()
             own, key, scope, erased = row or (False, "", "", False)
             foreign = row is not None and not own and global_ids
