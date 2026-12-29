@@ -325,12 +325,8 @@ class Outbox:
                     (name, tenant, key),
                 )
                 if self._learn(tenant, key, name, stored_id):
-                    # It was erased without knowing this. An erasure that is under way does not count.
-                    self._db.execute(
-                        "UPDATE memory_deliveries SET state = 'waiting', next_at = 0, attempts = attempts + 1 WHERE backend = ? "
-                        "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'erase')",
-                        (name, tenant, key),
-                    )
+                    # It was erased without knowing this.
+                    self._erase_again(tenant, key, name)
             return False
         new = self.enqueue(tenant, key, event)
         for name, stored_id in stored.items():
@@ -427,7 +423,7 @@ class Outbox:
                 unsure = unsure or error.may_be_stored
             except Exception as error:
                 # Only the name, since a message could quote the event.
-                self._later(number, name, attempts, type(error).__name__)
+                self._later(number, name, attempts, tenant, key, kind, type(error).__name__)
                 failures[tenant] += 1
                 continue
             self._settle(number, name, attempts, tenant, key, kind, state, stored_id, note, unsure)
@@ -491,14 +487,33 @@ class Outbox:
             return "refused", None, "may be there without a known ID: erase it there by hand, and then skip this"
         return "done", None, None
 
-    def _later(self, number: int, name: str, attempts: int, note: str) -> None:
+    def _later(self, number: int, name: str, attempts: int, tenant: str, key: str, kind: str, note: str) -> None:
         wait = min(self._longest_wait, 2.0 ** min(attempts - 1, 30)) * random.uniform(0.5, 1.0)
         with self._own():
-            self._db.execute(
+            noted = self._db.execute(
                 "UPDATE memory_deliveries SET next_at = ?, note = ? "
                 "WHERE number = ? AND backend = ? AND state = 'waiting' AND attempts = ?",
                 (self._clock() + wait, note, number, name, attempts),
-            )
+            ).rowcount
+            if not noted and kind == "event":
+                # This took longer than its lease. If the event was erased meanwhile, it may have been
+                # stored again after that, and nobody knows its ID.
+                self._db.execute(
+                    "UPDATE memory_deliveries SET unsure = 1 WHERE number = ? AND backend = ? AND state != 'waiting' "
+                    "AND EXISTS (SELECT 1 FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'erase')",
+                    (number, name, tenant, key),
+                )
+                if self._one("SELECT changes()"):
+                    self._erase_again(tenant, key, name)
+
+    def _erase_again(self, tenant: str, key: str, name: str) -> None:
+        """An erasure that is under way does not count then. If the backend is disabled, this waits
+        until it is enabled again."""
+        self._db.execute(
+            "UPDATE memory_deliveries SET state = ?, next_at = 0, attempts = attempts + 1 WHERE backend = ? "
+            "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'erase')",
+            ("waiting" if name in self.backends(tenant) else "disabled", name, tenant, key),
+        )
 
     def _settle(
         self, number: int, name: str, attempts: int, tenant: str, key: str, kind: str,
@@ -532,19 +547,14 @@ class Outbox:
             ).rowcount
             if not noted and kind == "event" and state == "done" and erase is not None:
                 # This took longer than its lease, and the event may be erased by now. So it may have
-                # been stored again, and is erased again. An erasure that is under way does not count.
+                # been stored again, and is erased again.
                 late = self._db.execute(
                     "UPDATE memory_deliveries SET state = 'done', stored_id = ?, unsure = 0 "
                     "WHERE number = ? AND backend = ? AND state != 'waiting'",
                     (stored_id, number, name),
                 ).rowcount
                 if late:
-                    self._db.execute(
-                        "UPDATE memory_deliveries SET state = ?, next_at = 0, attempts = attempts + 1 "
-                        "WHERE number = ? AND backend = ?",
-                        # If it is disabled, this waits until it is enabled again.
-                        ("waiting" if name in self.backends(tenant) else "disabled", erase[0], name),
-                    )
+                    self._erase_again(tenant, key, name)
                 else:
                     # Another worker is sending it. The erasure comes after that, and needs this ID too.
                     self._add_copy(tenant, key, name, stored_id)

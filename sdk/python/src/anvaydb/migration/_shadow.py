@@ -154,14 +154,10 @@ class Shadow:
             asked.took_ms, other_ms, answer.cost,
         )
 
-        def stop() -> None:
-            outbox._require(tenant, other, since)
-            # The reads may have been switched to it since it was asked.
-            outbox._found_wrong(tenant, other, unauthorized)
-
-        # By itself, so that nothing else about the comparison can prevent it.
         if unauthorized:
-            self._insist(outbox, stop)
+            # By itself, so that nothing else can prevent it, also if the backend was disabled. The
+            # reads may have been switched to it since it was asked.
+            self._insist(outbox, lambda: outbox._found_wrong(tenant, other, unauthorized))
         with outbox._own():
             outbox._require(tenant, other, since)
             connection.execute(

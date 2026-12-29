@@ -1070,6 +1070,53 @@ class Moves(unittest.TestCase):
             self.assertTrue(shadow.close())
         self.assertEqual((len(asked), len(self.comparisons())), (1, 1))
 
+    def test_08_a_late_failure_after_the_erasure_asks_for_help(self):
+        self.put("r1")
+        test = self
+
+        class Late(Service):
+            """Another worker stores and erases the event. Then this one stores it again, and its answer is lost."""
+
+            def store(self, tenant, key, item):
+                test.deliver()
+                db = test.connect()
+                with db:
+                    Outbox(db).erase("acme", "r1")
+                db.close()
+                test.now += 1000
+                other = test.connect()
+                Outbox(other, clock=lambda: test.now).deliver(NEW, test.new)
+                other.close()
+                test.new.events["acme", "again"] = dict(item)
+                raise TimeoutError("the answer was lost")
+
+        def deliver():
+            db = test.connect()
+            test.now += 1000
+            Outbox(db, clock=lambda: test.now).deliver(NEW, test.new)
+            db.close()
+
+        self.deliver = deliver
+        self.box.deliver(NEW, Late(), limit=1)
+        self.now += 1000
+        self.box.deliver(NEW, self.new)
+        self.assertEqual([row[:2] for row in self.box.refused("acme", NEW)], [("r1", "erase")])
+
+    def test_11_a_wrong_hit_counts_also_if_its_service_was_disabled_meanwhile(self):
+        test = self
+
+        def recall(*words):
+            db = test.connect()
+            Outbox(db).disable("acme", NEW)
+            db.close()
+            return Found((Hit("x", "org:other"),))
+
+        self.new.recall = recall
+        shadow = Shadow(self.connect, {OLD: self.old, NEW: self.new})
+        shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now())
+        self.assertTrue(shadow.close())
+        self.assertEqual(self.db.execute("SELECT backend FROM memory_wrong_hits").fetchall(), [(NEW,)])
+
     def test_14_an_id_that_arrives_after_the_end_is_kept(self):
         self.put("r1")
         test = self
