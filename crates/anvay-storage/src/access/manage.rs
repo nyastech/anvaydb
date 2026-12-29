@@ -8,7 +8,7 @@ use uuid::Uuid;
 use super::{credential_key, grant_key, hash};
 use crate::keys::{ACCESS, Key, Kind};
 use crate::records::Credential;
-use crate::store::Row;
+use crate::rows::Row;
 use crate::{Store, StoreError};
 
 /// The first bytes of a token's hash name its credential. A token is random, so they tell nothing

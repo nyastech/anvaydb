@@ -12,7 +12,7 @@ pub use self::manage::{Access, CredentialInfo, Removed};
 use crate::control::AccessChanges;
 use crate::keys::{ACCESS, Key, Kind};
 use crate::records::Credential;
-use crate::store::Row;
+use crate::rows::Row;
 use crate::{Store, StoreError};
 
 type TokenHash = [u8; 32];

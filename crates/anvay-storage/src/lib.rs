@@ -20,6 +20,7 @@ mod portable;
 mod queue;
 mod recall;
 mod records;
+mod rows;
 mod share;
 mod store;
 mod vectors;

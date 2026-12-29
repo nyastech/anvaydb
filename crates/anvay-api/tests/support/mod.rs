@@ -228,3 +228,12 @@ pub async fn serve(store: impl Into<Arc<Store>>) -> String {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     base
 }
+
+/// Nothing is written for a store in memory, as in the other policy tests.
+pub fn write_metrics(dir: &Path, name: &str, report: &Value) {
+    let kind = Command::new("stat").args(["-f", "-c", "%T"]).arg(dir).output().unwrap();
+    if kind.status.success() && ![&b"tmpfs"[..], b"ramfs"].contains(&kind.stdout.trim_ascii()) {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        std::fs::write(path, report.to_string()).unwrap();
+    }
+}

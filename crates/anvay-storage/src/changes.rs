@@ -8,6 +8,7 @@ use uuid::Uuid;
 use crate::capture::{event_key, location_key};
 use crate::keys::{ACCESS, BELIEFS, CHANGES, EVENTS, KNOWLEDGE, Key, Kind, META};
 use crate::records::{Change, Event, EventLocation, decode};
+use crate::rows::Entry;
 use crate::{Store, StoreError};
 
 /// One entry of a tenant's change log.
@@ -25,26 +26,38 @@ pub fn change_key(tenant: Uuid, sequence: u64) -> Vec<u8> {
     Key::tenant(Kind::Change, tenant).number(sequence).number(0).into_bytes()
 }
 
+fn tenant_prefix() -> Vec<u8> {
+    Key::global(Kind::Tenant).into_bytes()
+}
+
+fn tenant_ids(
+    entries: impl Iterator<Item = Entry>, prefix: &[u8],
+) -> Result<Vec<Uuid>, StoreError> {
+    let mut tenants = Vec::new();
+    for entry in entries {
+        // Its value says nothing, so damage there must not stop all others.
+        let (key, _) = entry?;
+        let Some(id) = key.strip_prefix(prefix) else { break };
+        tenants.push(Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)?);
+    }
+    Ok(tenants)
+}
+
 impl Store {
     /// Every tenant, whether or not it has events.
     ///
     /// # Errors
     /// Fails if the scan fails.
     pub fn tenants(&self) -> Result<Vec<Uuid>, StoreError> {
-        self.tenants_at(&self.snapshot())
+        let prefix = tenant_prefix();
+        let mode = IteratorMode::From(&prefix, Direction::Forward);
+        tenant_ids(self.db.iterator_cf(self.family(ACCESS)?, mode), &prefix)
     }
 
     pub(crate) fn tenants_at(&self, view: &Snapshot<'_>) -> Result<Vec<Uuid>, StoreError> {
-        let prefix = Key::global(Kind::Tenant).into_bytes();
-        let mut tenants = Vec::new();
+        let prefix = tenant_prefix();
         let mode = IteratorMode::From(&prefix, Direction::Forward);
-        for entry in view.iterator_cf(self.family(ACCESS)?, mode) {
-            // Its value says nothing, so damage there must not stop all others.
-            let (key, _) = entry?;
-            let Some(id) = key.strip_prefix(prefix.as_slice()) else { break };
-            tenants.push(Uuid::from_slice(id).map_err(|_| StoreError::Corrupt)?);
-        }
-        Ok(tenants)
+        tenant_ids(view.iterator_cf(self.family(ACCESS)?, mode), &prefix)
     }
 
     /// The sequence of the tenant's newest change, or 0 before the first.
