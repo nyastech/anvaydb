@@ -608,7 +608,7 @@ def check_lifecycle(workload: dict, rows: list, metrics: dict) -> list[str]:
     checks = ("resent_once", "old_token_refused", "second_refused", "same_history", "same_search", "withdrawn_elsewhere")
     if [row.get("cycle") for row in rows] != list(range(workload["lifecycle_cycles"])):
         return ["raw report does not have every cycle"]
-    numbers = ("cycle", "stored", "resent", "exported", "lost", "different", "disk_bytes")
+    numbers = ("cycle", "stored_before", "stored", "resent", "exported", "lost", "different", "disk_bytes")
     stored = workload["events_before"]
     for row in rows:
         if set(row) != {*numbers, *times, *checks} or {type(row[name]) for name in numbers} != {int}:
@@ -619,7 +619,7 @@ def check_lifecycle(workload: dict, rows: list, metrics: dict) -> list[str]:
         if not 0 <= row["lost"] <= row["stored"] or not 0 <= row["different"] <= row["stored"]:
             return ["raw report holds an unusable cycle"]
         # Something was stored during each.
-        if row["stored"] <= stored:
+        if not stored <= row["stored_before"] < row["stored"]:
             return ["raw report does not store events in every cycle"]
         stored = row["stored"]
     return unlike(metrics, {

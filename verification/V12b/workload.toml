@@ -1,5 +1,5 @@
 lifecycle_cycles = 5
-# Stored before the first cycle. A client goes on during all of them.
+# At least this many are stored before the first cycle. A client goes on during all of them.
 events_before = 2000
 
 # Checked against metrics.json by the merge gate. See acceptance.md.

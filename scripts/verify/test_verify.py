@@ -545,10 +545,10 @@ class GateTest(unittest.TestCase):
         workload = {"lifecycle_cycles": 2, "events_before": 5}
         row = {
             "restart_ms": 9.5, "resize_ms": 20, "rollback_ms": 8, "upgrade_ms": 7, "stored": 6, "lost": 0, "different": 0,
-            "disk_bytes": 100, "resent": 3, "exported": 6, "resent_once": True, "old_token_refused": True, "second_refused": True, "same_history": True,
+            "disk_bytes": 100, "stored_before": 5, "resent": 3, "exported": 6, "resent_once": True, "old_token_refused": True, "second_refused": True, "same_history": True,
             "same_search": True, "withdrawn_elsewhere": True,
         }
-        rows = [row | {"cycle": 0}, row | {"cycle": 1, "stored": 9, "exported": 9, "disk_bytes": 50}]
+        rows = [row | {"cycle": 0}, row | {"cycle": 1, "stored_before": 6, "stored": 9, "exported": 9, "disk_bytes": 50}]
         metrics = {
             "lifecycle_cycles": 2, "lifecycle_events": 9, "lifecycle_resent": 6, "lifecycle_stored_twice": 0, "lifecycle_lost": 0, "lifecycle_different": 0,
             "lifecycle_failed_checks": 0, "lifecycle_max_downtime_ms": 20, "lifecycle_peak_disk_bytes": 100,
@@ -559,6 +559,8 @@ class GateTest(unittest.TestCase):
             self.assertEqual(len(check(metrics=metrics | {name: metrics[name] + 1})), 1)
         self.assertIn("every cycle", check(rows[:1])[0])
         self.assertIn("in every cycle", check([rows[0], rows[1] | {"stored": 6}])[0])
+        self.assertIn("in every cycle", check([rows[0], rows[1] | {"stored_before": 5}])[0])
+        self.assertIn("in every cycle", check([rows[0] | {"stored_before": 4}, rows[1]])[0])
         for bad in ({"lost": -1}, {"lost": 10}, {"different": True}, {"restart_ms": 0}, {"same_history": 1}, {"more": 1}, {"stored": 9.5}, {"cycle": True}, {"resent": 0}):
             self.assertIn("unusable cycle", check([rows[0], rows[1] | bad])[0])
         for bad, name in (({"lost": 1}, "lost"), ({"exported": 10}, "stored_twice"), ({"different": 1}, "different"), ({"second_refused": False}, "failed_checks")):

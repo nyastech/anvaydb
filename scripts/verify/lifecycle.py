@@ -152,8 +152,8 @@ class Client(threading.Thread):
             }
             # Holding it ends only with an answer, so that what is stored is known then.
             with self.held:
-                status = 0
-                while status in (0, 503) and not self.ended.is_set():
+                status, reply, deadline = 0, {}, time.monotonic() + PATIENCE_SECONDS
+                while status in (0, 503) and not self.ended.is_set() and time.monotonic() < deadline:
                     status, reply = self.host.ask("/v1/experience?wait=captured", body)
                     time.sleep(0.02 if status in (0, 503) else 0)
                 if status == 202:
@@ -206,7 +206,7 @@ def history(host: Host) -> list[dict]:
 
 
 def search(host: Host, wanted: str) -> list:
-    """What a search finds first, once the index has what was stored last."""
+    """All that a search finds, in its order, once the index has what was stored last."""
     deadline = time.monotonic() + PATIENCE_SECONDS
     while host.ask(f"/v1/events/{wanted}/status")[1].get("status") != "indexed":
         require(time.monotonic() < deadline, "never indexed")
@@ -214,8 +214,7 @@ def search(host: Host, wanted: str) -> list:
     asked = {"scope": SCOPE, "query": "atlas-7.example", "include": ["events"]}
     status, reply = host.ask("/v1/recall", asked)
     require(status == 200 and reply["layers"]["events"], f"nothing found: {status} {reply}")
-    first = reply["layers"]["events"][0]
-    return [first["id"], first["text"], first["context"]]
+    return [[event["id"], event["text"], event["context"]] for event in reply["layers"]["events"]]
 
 
 def away(host: Host, client: Client, change) -> float:
@@ -229,7 +228,7 @@ def away(host: Host, client: Client, change) -> float:
 
 
 def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict:
-    row, resent = {"cycle": number}, client.resent
+    row, resent = {"cycle": number, "stored_before": len(client.stored)}, client.resent
     row["restart_ms"] = away(host, client, lambda: None)
     client.goes_on()
 
@@ -273,6 +272,7 @@ def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict
 
     # Nothing is stored until both have answered, since a search depends on all that is there.
     with client.held:
+        require(not client.wrong, f"refused: {client.wrong}")
         host.down()
         stored = dict(client.stored)
         said = host.once("export", *STORE, "--to", f"/host/checkpoints/export-{number}")
