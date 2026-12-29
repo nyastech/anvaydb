@@ -604,7 +604,7 @@ def check_access(workload: dict, steps: list, rotations: list, metrics: dict) ->
 
 def check_lifecycle(workload: dict, rows: list, metrics: dict) -> list[str]:
     """Each cycle holds how long the server was away for each change, and what was lost or differs after them."""
-    times = ("restart_ms", "resize_ms", "rollback_ms", "upgrade_ms")
+    times = ("restart_ms", "resize_ms", "rollback_ms", "upgrade_ms", "export_ms")
     checks = ("resent_once", "old_token_refused", "second_refused", "same_history", "same_search", "withdrawn_elsewhere")
     if [row.get("cycle") for row in rows] != list(range(workload["lifecycle_cycles"])):
         return ["raw report does not have every cycle"]

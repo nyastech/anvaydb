@@ -82,20 +82,26 @@ one is taken otherwise:
 docker compose run --rm anvaydb restore --data-dir /data/store --checkpoint <ID>
 ```
 
-Go on as after the loss of a disk. The newest 7 checkpoints are kept, one a day, so this works for about a week.
-`ANVAY_BACKUP_KEEP` in `settings.env` changes that.
+Do this in place of the restore below, with all the rest that is said there.
+
+**Only the newest 7 checkpoints are kept, and those that you make yourself count too.** So the one from before the upgrade can
+be gone within a day. Before you upgrade, set `ANVAY_BACKUP_KEEP` in `settings.env` high enough for as long as you may want to
+go back, such as to 30. Older checkpoints also keep what was erased since, so lower it again afterwards.
 
 Never start two servers on copies of one disk. On the same disk, the second one refuses to start. That does not hold for network
 file systems without locks, so do not use those.
 
 ## If the disk is lost
 Make sure that the old server is stopped. Make an empty folder on a new disk as above. In `.env`, set `ANVAY_DATA` to it and
-`ANVAY_ADDRESS` to `127.0.0.1:3141`, so that no application reaches the server yet:
+`ANVAY_ADDRESS` to one that no proxy or application uses, such as `127.0.0.1:3999`:
 
 ```bash
-docker compose run --rm anvaydb restore --data-dir /data/store
-docker compose up -d --wait
+docker compose run --rm anvaydb restore --data-dir /data/store &&
+  docker compose up -d --wait
 ```
+
+**Do not start the server if the restore failed.** It could make a new and empty store in that folder. Look at the message,
+and run the same command again.
 
 **Erasures and changes of access that were not stored outside yet are undone.** Look at `access list`, and repeat what is
 missing. A token that you withdrew just before the loss could work again. Only then set the old address and start again.
@@ -114,8 +120,8 @@ places of its own for backups.** With those of the old store, a later restore wo
 user 65532 can read it, and then:
 
 ```bash
-docker compose run --rm -v /mnt/export:/export anvaydb import --from /export/shop --data-dir /data/store
-docker compose up -d --wait
+docker compose run --rm -v /mnt/export:/export anvaydb import --from /export/shop --data-dir /data/store &&
+  docker compose up -d --wait
 ```
 
 Issue new tokens there. Do not start the old server again, since nothing merges what both would store. Delete the export

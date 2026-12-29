@@ -544,7 +544,7 @@ class GateTest(unittest.TestCase):
     def test_lifecycle_reports_must_support_their_metrics(self):
         workload = {"lifecycle_cycles": 2, "events_before": 5}
         row = {
-            "restart_ms": 9.5, "resize_ms": 20, "rollback_ms": 8, "upgrade_ms": 7, "stored": 6, "lost": 0, "different": 0,
+            "restart_ms": 9.5, "resize_ms": 20, "rollback_ms": 8, "upgrade_ms": 7, "export_ms": 6, "stored": 6, "lost": 0, "different": 0,
             "disk_bytes": 100, "stored_before": 5, "resent": 3, "exported": 6, "resent_once": True, "old_token_refused": True, "second_refused": True, "same_history": True,
             "same_search": True, "withdrawn_elsewhere": True,
         }
@@ -563,7 +563,7 @@ class GateTest(unittest.TestCase):
         self.assertIn("in every cycle", check([rows[0] | {"stored_before": 4}, rows[1]])[0])
         for bad in ({"lost": -1}, {"lost": 10}, {"different": True}, {"restart_ms": 0}, {"same_history": 1}, {"more": 1}, {"stored": 9.5}, {"cycle": True}, {"resent": 0}):
             self.assertIn("unusable cycle", check([rows[0], rows[1] | bad])[0])
-        for bad, name in (({"lost": 1}, "lost"), ({"exported": 10}, "stored_twice"), ({"different": 1}, "different"), ({"second_refused": False}, "failed_checks")):
+        for bad, name in (({"lost": 1}, "lost"), ({"exported": 10}, "stored_twice"), ({"export_ms": 70_000}, "max_downtime_ms"), ({"different": 1}, "different"), ({"second_refused": False}, "failed_checks")):
             self.assertIn(f"lifecycle_{name}", check([rows[0], rows[1] | bad])[0])
 
     def test_transfer_reports_must_support_their_metrics(self):

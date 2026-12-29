@@ -16,4 +16,4 @@
 | V12b-12 | Repeat V12b-04 to V12b-11 and V12b-15 five times | The same each time |
 | V12b-13 | Lose the disk after a backup, and restore to a new one | Every event and the history of the fact are there, and the token works |
 | V12b-14 | Go back with the published release and the checkpoint from before, although there is a newer one | Everything from before is there, and what was stored after is not |
-| V12b-15 | Send confirmed events again after each change | The same event comes back, and nothing is stored twice |
+| V12b-15 | Send confirmed events again after each change, to the other host after an import, and after each restore | The same event comes back, and nothing is stored twice |

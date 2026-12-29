@@ -32,7 +32,7 @@ SCOPE = "org:acme/dept:sales/agent:prospector"
 STORE = ("--data-dir", "/data/store")
 PATIENCE_SECONDS = 60
 PLACES = ("checkpoints", "ledger", "mark")
-DOWNTIMES = ("restart_ms", "resize_ms", "rollback_ms", "upgrade_ms")
+DOWNTIMES = ("restart_ms", "resize_ms", "rollback_ms", "upgrade_ms", "export_ms")
 PROBLEMS = ("lifecycle_lost", "lifecycle_stored_twice", "lifecycle_different", "lifecycle_failed_checks")
 CHECKS = ("resent_once", "old_token_refused", "second_refused", "same_history", "same_search", "withdrawn_elsewhere")
 
@@ -174,8 +174,12 @@ class Client(threading.Thread):
             time.sleep(0.02)
         # As if the answers of the last ones from before the change had been lost.
         mark, self.mark = before if self.mark is None else self.mark, None
+        self.resend(self.host, mark)
+
+    def resend(self, host: Host, mark: int) -> None:
+        """Sends the last ones before this again, which must not store them again."""
         for body, event in self.sent[max(mark - 5, 0):mark]:
-            status, reply = self.host.ask("/v1/experience?wait=captured", body)
+            status, reply = host.ask("/v1/experience?wait=captured", body)
             self.resent += 1
             self.resent_once &= (status, reply.get("event_id"), reply.get("replayed")) == (202, event, True)
 
@@ -273,23 +277,27 @@ def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict
     # Nothing is stored until both have answered, since a search depends on all that is there.
     with client.held:
         require(not client.wrong, f"refused: {client.wrong}")
+        began = time.monotonic()
         host.down()
         stored = dict(client.stored)
         said = host.once("export", *STORE, "--to", f"/host/checkpoints/export-{number}")
         # While it is stopped, since a server that runs also removes files.
         row["disk_bytes"] = int(host.shell(f"du -sk /host/{host.data.name}").split()[0]) * 1024
         row["exported"] = int(re.search(r" with (\d+) events ", said)[1])
+        host.up()
+        row["export_ms"] = (time.monotonic() - began) * 1000
         other = Host(lab, root, f"elsewhere-{number}")
         host.shell(f"mv /host/checkpoints/export-{number} /host/export-{number}")
         lab.run("run", "--rm", "--network", "none", "-v", f"{root}:/all", HELPER, "sh", "-ec",
                 f"mv /all/{host.root.name}/export-{number} /all/{other.root.name}/export")
         other.once("import", "--from", "/host/export", *STORE)
-        host.up()
         other.up()
         other.issue()
         other.known_at = host.known_at
         here, lost = answers(host, stored)
         there, _ = answers(other, stored)
+        client.resend(host, len(client.sent))
+        client.resend(other, len(client.sent))
         row |= {"resent": client.resent - resent, "resent_once": client.resent_once}
         row |= {"stored": len(stored), "lost": lost, "different": sum(here[event] != there[event] for event in stored)}
         row["same_history"] = history(host) == history(other)
@@ -328,15 +336,17 @@ def refuses_to_start(lab: Lab, root: Path) -> None:
     host.compose("down")
 
 
-def disk_is_lost(host: Host, stored: dict[str, str]) -> None:
+def disk_is_lost(host: Host, client: Client) -> None:
     """V12b-13 and V12b-14: a new disk gets everything from the last checkpoint or from a chosen one."""
     def restore(name: str, *words: str) -> None:
         host.shell(f"rm -r /host/{host.data.name}")
         host.data = host.disk(name)
         host.once("restore", *STORE, *words)
         host.up()
-        _, lost = answers(host, stored)
+        _, lost = answers(host, client.stored)
         require(lost == 0, f"{lost} events are lost")
+        client.resend(host, len(client.sent))
+        require(client.resent_once, "an event that was sent again is stored twice")
         history(host)
 
     def store(key: str) -> str:
@@ -381,7 +391,7 @@ def lifecycle(lab: Lab, root: Path, cycles: int, events: int, rows: list[dict]) 
     finally:
         client.ended.set()
         client.join()
-    disk_is_lost(host, client.stored)
+    disk_is_lost(host, client)
     told = summary(rows)
     require(not any(told[name] for name in PROBLEMS), f"not as before: {told}")
 
