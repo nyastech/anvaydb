@@ -33,6 +33,8 @@ CLIENTS = 6
 # Of the events from before the last start, how many are looked up after a kill. The export checks all.
 OLDER = 200
 START_SECONDS = 60
+# Then a new store is begun, or the checks would take longer than the work.
+MOST_MINUTES = 3
 
 
 class Lost(Exception):
@@ -69,7 +71,9 @@ class Writer:
         self.number, self.random = number, random.Random(f"{seed}/{number}")
         self.made = 0
         self.stored: dict[str, str] = {}
-        self.erased: set[str] = set()
+        # With their first words, which nothing else has.
+        self.erased: dict[str, str] = {}
+        self.lost_at = 0.0
         # What had no reply when the server was killed.
         self.capturing: dict | None = None
         self.erasing: str | None = None
@@ -80,7 +84,7 @@ class Writer:
     def event(self) -> dict:
         self.made += 1
         # One word that no other event has, and a size that spreads over several blocks at times.
-        text = f"word{self.number}x{self.made} " + "filler " * self.random.choice((1, 20, 3000))
+        text = f"word{self.number}x{self.made} " + "filler " * self.random.choices((1, 20, 3000), (10, 10, 1))[0]
         return {
             "scope": SCOPE, "modality": "feedback", "content": {"kind": "text", "text": text},
             "context": {"observed_at": "2026-12-23T06:00:00Z"}, "idempotency_key": f"{self.number}-{self.made}",
@@ -95,8 +99,10 @@ class Writer:
     def erase(self, client: Client) -> None:
         self.erasing = self.erasing or self.random.choice(list(self.stored))
         client.expect(202, "POST", "events/erase", {"scope": SCOPE, "event_ids": [self.erasing]})
-        self.erased.add(self.erasing)
-        del self.stored[self.erasing]
+        self.forget(self.erasing)
+
+    def forget(self, event: str) -> None:
+        self.erased[event] = self.stored.pop(event).split()[0]
         self.erasing = None
 
     def claim(self) -> dict:
@@ -126,7 +132,7 @@ class Writer:
                 else:
                     self.capture(client)
         except Lost:
-            pass
+            self.lost_at = time.monotonic()
         except BaseException as error:
             self.failure = error
 
@@ -154,9 +160,7 @@ class Writer:
         event = self.erasing
         client.ask("POST", "events/erase", {"scope": SCOPE, "event_ids": [event]})
         client.expect(404, "GET", f"events/{event}")
-        self.erased.add(event)
-        del self.stored[event]
-        self.erasing = None
+        self.forget(event)
 
     def check_fact(self, client: Client) -> None:
         claims = client.expect(200, "POST", "facts/ask", self.claim())["claims"]
@@ -171,6 +175,7 @@ class Writer:
         """The newest events are each found once, and an erased one not at all."""
         client = Client(address)
         wanted = {self.stored[event].split()[0]: [event] for event in list(self.stored)[-3:]}
+        wanted |= {word: [] for word in list(self.erased.values())[-3:]}
         for word, ids in wanted.items():
             query = {"scope": SCOPE, "query": word, "include": ["events"]}
             for _ in range(300):
@@ -223,7 +228,7 @@ def work_until_killed(process: subprocess.Popen, address: str, writers: list[Wri
     for thread in threads:
         thread.start()
     time.sleep(seconds)
-    ended = process.poll()
+    ended, killed_at = process.poll(), time.monotonic()
     kill(process)
     for thread in threads:
         thread.join()
@@ -232,6 +237,8 @@ def work_until_killed(process: subprocess.Popen, address: str, writers: list[Wri
     for writer in writers:
         if writer.failure:
             raise writer.failure
+        if writer.lost_at < killed_at:
+            raise AssertionError(f"client {writer.number} lost its connection before the server was killed")
 
 
 def kill_while_starting(server: Path, data: Path, log, seconds: float) -> None:
@@ -296,14 +303,17 @@ def main() -> None:
     options = parser.parse_args()
     options.output.mkdir(parents=True, exist_ok=True)
     print(f"[INFO] seed {options.seed}", flush=True)
-    folder = Path(tempfile.mkdtemp(prefix="run-", dir=options.output))
-    try:
-        result = run(options.server.resolve(), folder, options.minutes, options.seed)
-    except BaseException:
-        print(f"[ERROR] seed {options.seed}; the store and the log are in {folder}", file=sys.stderr)
-        raise
-    subprocess.run(["rm", "-rf", "--", folder], check=True)
-    print(json.dumps(result))
+    left, seed = options.minutes, options.seed
+    while left > 0:
+        folder = Path(tempfile.mkdtemp(prefix="run-", dir=options.output))
+        try:
+            result = run(options.server.resolve(), folder, min(left, MOST_MINUTES), seed)
+        except BaseException:
+            print(f"[ERROR] seed {seed}; the store and the log are in {folder}", file=sys.stderr)
+            raise
+        subprocess.run(["rm", "-rf", "--", folder], check=True)
+        print(json.dumps(result), flush=True)
+        left, seed = left - MOST_MINUTES, seed + 1
     print("[OK] nothing was lost, brought back or stored twice")
 
 

@@ -57,6 +57,12 @@ def judge_prompt(key: Key, response: str) -> str:
     )
 
 
+def is_official(judge: dict, questions: int) -> bool:
+    """Whether the figures can stand beside those of others: all questions, and the judge as it was set there."""
+    settings = {"temperature": 0}
+    return (judge["model"], judge["max_output_tokens"], judge["options"], questions) == (JUDGE, 10, settings, 500)
+
+
 def label(reply: str) -> bool:
     return "yes" in reply.lower()
 

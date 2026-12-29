@@ -99,18 +99,21 @@ class Release(unittest.TestCase):
             def run(self, *args, check=True):
                 if "rm" in args:
                     self.removed.append(args)
-                output = self.holder if args[0] == "inspect" else self.listed if args[0] in ("ps", "volume") else ""
+                output = self.holder if "--no-trunc" in args else self.listed if args[0] in ("ps", "volume") else ""
                 return subprocess.CompletedProcess(args, 0, output)
 
-        steps = ["echo made-by-the-guide", "exit 3"]
-        for listed, holder, error, removed in (
-            (f"other\n{guide.NAME}\n", "", "already", 0),
-            (f"{guide.NAME}-2\n", "made-by-another", "exit 3", 0),
-            ("", "made-by-the-guide", "exit 3", 2),
+        made, other = "ab" * 32, "cd" * 32
+        for listed, printed, holder, error, removed in (
+            (f"other\n{guide.NAME}\n", made, "", "already", 0),
+            (f"{guide.NAME}-2\n", made, other, "exit 3", 0),
+            ("", "nothing", "", "exit 3", 0),
+            ("", made, made, "exit 3", 2),
+            # The guide has removed the container, and failed at its volume.
+            ("", made, "", "exit 3", 2),
         ):
             lab = Lab(listed, holder)
             with self.assertRaisesRegex(AssertionError, error):
-                guide.follow(lab, steps)
+                guide.follow(lab, [f"echo {printed}", "exit 3"])
             self.assertEqual(len(lab.removed), removed)
 
 

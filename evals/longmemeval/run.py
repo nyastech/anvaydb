@@ -7,10 +7,12 @@ First every question is answered, by code that never gets the key. Then the answ
 The same command goes on with a run that was stopped."""
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
 import platform
+import signal
 import subprocess
 import sys
 import threading
@@ -20,8 +22,12 @@ from pathlib import Path
 import memory
 import score
 from dataset import History, Key, Unusable, load
-from models import Ledger, LimitReached, Model, ModelFailed
+from models import Ledger, LimitReached, Model, ModelFailed, NoAnswer, complete_lines
 
+# What the server accepts.
+MOST = {"events": 50, "context_bytes": 262_144}
+# These change what a run costs or how long it takes, and not what comes out.
+FREE = {"usd_limit", "workers", "pause_s", "key_env", "usd_per_million_tokens"}
 BACKENDS = ("lexical", "hybrid", "full-history", "no-memory")
 FIELDS = {
     "seed", "backends", "workers", "limits", "embedding", "reader", "judge", "judge_again", "usd_limit",
@@ -42,12 +48,7 @@ class Records:
     """Lines that are each complete on the disk before the next step."""
 
     def __init__(self, path: Path):
-        self.path, self.lock = path, threading.Lock()
-        lines = path.read_bytes().split(b"\n") if path.exists() else [b""]
-        # A line that was cut off has no end. It is dropped, so that nothing is added to it.
-        if lines[-1]:
-            path.write_bytes(b"".join(line + b"\n" for line in lines[:-1]))
-        self.all = [json.loads(line) for line in lines[:-1]]
+        self.path, self.lock, self.all = path, threading.Lock(), complete_lines(path)
 
     def add(self, record: dict) -> None:
         with self.lock, self.path.open("a") as file:
@@ -63,9 +64,22 @@ class Run:
         self.ledger = Ledger(output / "spending.jsonl", config["usd_limit"])
         self.reader = Model("reader", config["reader"], self.ledger)
         self.judge = Model("judge", config["judge"], self.ledger)
-        self.answers, self.labels = Records(output / "answers.jsonl"), Records(output / "labels.jsonl")
+        self.found, self.answers, self.labels = (
+            Records(output / f"{name}.jsonl") for name in ("found", "answers", "labels")
+        )
 
     def remember(self, backend: str, history: History) -> memory.Found:
+        """What was found before is not looked for again, since its vectors were paid for."""
+        for had in list(self.found.all):
+            if (had["backend"], had["alias"]) == (backend, history.alias):
+                return memory.Found(had["context"], tuple(had["sessions"]), had["figures"])
+        found = self.look(backend, history)
+        # The whole history is in the dataset already.
+        if backend in ("lexical", "hybrid"):
+            self.found.add({"backend": backend, "alias": history.alias, **vars(found)})
+        return found
+
+    def look(self, backend: str, history: History) -> memory.Found:
         if backend == "no-memory":
             return memory.Found()
         if backend == "full-history":
@@ -86,24 +100,36 @@ class Run:
             today = history.asked_at.strftime("%Y-%m-%d %H:%M")
             text = self.reader.ask(READER.format(context=context, today=today, question=history.question))
             error = None if text else "the reader answered nothing"
-        except (memory.MemoryFailed, ModelFailed) as failure:
+        except (memory.MemoryFailed, NoAnswer) as failure:
             error = str(failure)
         ranked = backend in ("lexical", "hybrid")
         self.answers.add({
             "backend": backend, "alias": history.alias, "answer": text, "error": error,
-            "sessions": list(found.sessions) if ranked else None, "context": found.context, **found.figures,
+            "sessions": list(found.sessions) if ranked else None, **found.figures,
         })
 
     def judge_one(self, answer: dict, key: Key, turn: int) -> None:
         # Without an answer there is nothing to judge, and nothing to pay for.
-        correct = answer["error"] is None and score.label(self.judge.ask(score.judge_prompt(key, answer["answer"])))
+        correct = answer["error"] is None and self.ask_judge(score.judge_prompt(key, answer["answer"]))
         self.labels.add({"backend": answer["backend"], "alias": answer["alias"], "round": turn, "correct": correct})
 
+    def ask_judge(self, prompt: str) -> bool:
+        """Whatever keeps the judge from judging is its failure, and not the answer's."""
+        try:
+            reply = self.judge.ask(prompt)
+        except NoAnswer as error:
+            raise ModelFailed(str(error)) from error
+        if not reply:
+            raise ModelFailed("the judge answered nothing")
+        return score.label(reply)
+
     def side_by_side(self, calls: list) -> None:
-        """Ends at the first failure, once the calls that are under way are done."""
+        """Ends at the first failure or Ctrl-C, once the calls that are under way are done."""
         with ThreadPoolExecutor(self.config["workers"]) as pool:
-            done, _ = wait([pool.submit(*call) for call in calls], return_when=FIRST_EXCEPTION)
-            pool.shutdown(cancel_futures=True)
+            try:
+                done, _ = wait([pool.submit(*call) for call in calls], return_when=FIRST_EXCEPTION)
+            finally:
+                pool.shutdown(cancel_futures=True)
         for each in done:
             each.result()
 
@@ -137,8 +163,7 @@ def report(run: Run, keys: dict[str, Key]) -> dict:
     seed, names = run.config["seed"], run.config["backends"]
     again = [(place, labels[(*place[:2], 0)]) for place in labels if place[2] == 1]
     return {
-        # The figures of others were judged by this model.
-        "comparable": run.config["judge"]["model"] == score.JUDGE,
+        "comparable": score.is_official(run.config["judge"], len(keys)),
         "judge": run.config["judge"]["model"], "reader": run.config["reader"]["model"],
         "backends": {name: score.summary(each_backend[name], by_id, seed) for name in names},
         "differences": {
@@ -151,7 +176,7 @@ def report(run: Run, keys: dict[str, Key]) -> dict:
 
 
 def manifest(config: dict, checksum: str, server: Path) -> dict:
-    """All that the result depends on. A run only goes on if none of it has changed."""
+    """All that the result depends on, and the machine."""
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     version = subprocess.run([server, "--version"], capture_output=True, text=True, check=True).stdout.strip()
     here = Path(__file__).resolve().parent
@@ -162,6 +187,14 @@ def manifest(config: dict, checksum: str, server: Path) -> dict:
     }
 
 
+def fixed(manifest: dict) -> dict:
+    """A run only goes on if none of this has changed."""
+    keep = lambda part: {
+        name: keep(value) if isinstance(value, dict) else value for name, value in part.items() if name not in FREE
+    }
+    return keep({name: value for name, value in manifest.items() if name != "machine"})
+
+
 def check(config: dict) -> None:
     if config.keys() != FIELDS:
         raise Unusable(f"the settings lack or do not know: {sorted(config.keys() ^ FIELDS)}")
@@ -170,14 +203,30 @@ def check(config: dict) -> None:
         raise Unusable(f"backends are some of {BACKENDS}, each once")
     if ("hybrid" in names) != bool(config["embedding"]):
         raise Unusable("hybrid needs an embedding model, and nothing else does")
+    limits = config["limits"]
+    if limits.keys() != MOST.keys() or not all(1 <= limits[name] <= most for name, most in MOST.items()):
+        raise Unusable(f"the limits are from 1 to {MOST}")
+    models = [config[name] for name in ("embedding", "reader", "judge") if config[name]]
+    if unset := [each["key_env"] for each in models if each.get("key_env") and each["key_env"] not in os.environ]:
+        raise Unusable(f"not in the environment: {unset}")
 
 
 def execute(config: dict, dataset: Path, output: Path, server: Path, client_class=memory.Client) -> dict:
     check(config)
     pairs, checksum = load(dataset, config["seed"])
     output.mkdir(parents=True, exist_ok=True)
+    # Two at once would each spend up to the limit.
+    with (output / "lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError as error:
+            raise Unusable(f"another run uses {output}") from error
+        return carry_out(config, pairs, checksum, output, server, client_class)
+
+
+def carry_out(config: dict, pairs: list, checksum: str, output: Path, server: Path, client_class) -> dict:
     file, now = output / "manifest.json", manifest(config, checksum, server)
-    if file.exists() and json.loads(file.read_text()) != now:
+    if file.exists() and fixed(json.loads(file.read_text())) != fixed(now):
         raise Unusable(f"{output} has a run with other settings, data or programs")
     file.write_text(json.dumps(now, indent=2) + "\n")
     run = Run(config, output, server, client_class)
@@ -202,12 +251,17 @@ def main() -> int:
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--server", type=Path, default=Path("target/release/anvaydb"))
     options = parser.parse_args()
+    # So that the servers are stopped then too.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     try:
         config = json.loads(options.config.read_text())
         result = execute(config, options.dataset, options.output, options.server.resolve())
-    except (Unusable, LimitReached, ModelFailed) as error:
+    except (Unusable, LimitReached, ModelFailed, memory.SetupFailed, ValueError) as error:
         print(f"[ERROR] {error}", file=sys.stderr)
         return 1
+    except KeyboardInterrupt:
+        print("[INFO] stopped; the same command goes on", file=sys.stderr)
+        return 130
     print(json.dumps(result, indent=2))
     return 0
 

@@ -3,8 +3,12 @@
 Writes JUnit and metrics for the evidence record. `./bolt evals` builds the server and runs it."""
 
 import argparse
+import fcntl
 import json
 import math
+import os
+import signal
+import subprocess
 import sys
 import tempfile
 import tomllib
@@ -18,7 +22,7 @@ import run
 import score
 import synthetic
 from dataset import FIELDS, TYPES, Key, Unusable, load
-from memory import Client
+from memory import Client, full_history
 from models import Ledger, LimitReached, ModelFailed
 
 WORKLOAD = Path(__file__).resolve().parents[2] / "verification/V13a/workload.toml"
@@ -36,7 +40,7 @@ def recorder() -> tuple[type, list[tuple[str, dict]]]:
 
         def recall(self, scope, query, **more):
             pack = super().recall(scope, query, **more)
-            log.append((self._token, {"query": query, "up_to_date": pack.up_to_date} | more))
+            log.append((self._token, {"query": query, "ready": (pack.up_to_date, pack.semantic)} | more))
             return pack
 
     return Recorder, log
@@ -107,23 +111,30 @@ def turns_arrive_in_order(server: Path) -> None:
     for item in items:
         for name in ("haystack_session_ids", "haystack_dates", "haystack_sessions"):
             item[name].reverse()
-    client, log = recorder()
-    with Lab(server, items) as lab:
-        lab.run(["lexical"], client)
-    stores = {}
-    for token, entry in log:
-        stores.setdefault(token, []).append(entry)
-    require(len(stores) == len(items), "not one store for each history")
-    questions = set()
-    for entries in stores.values():
-        times = [entry["observed_at"] for entry in entries if "stored" in entry]
-        require(times == sorted(times) and len(set(times)) == len(times), "the turns are not in order")
-        asked = [entry for entry in entries if "query" in entry]
-        item = next(item for item in items if item["question"] == asked[-1]["query"])
-        require(len(times) == sum(map(len, item["haystack_sessions"])), "a turn is missing")
-        require(entries.index(asked[0]) == len(times) and asked[-2]["up_to_date"], "it was asked too early")
-        questions.add(item["question_id"])
-    require(len(questions) == len(items), "a history got another question")
+    # So slow that a question asked at once would come before the vectors.
+    slow = lambda name, texts: sleep(0.3) if name == "embedding" and len(texts) > 1 else None
+    for backend, semantic in (("lexical", "off"), ("hybrid", "ok")):
+        client, log = recorder()
+        with Lab(server, items, slow) as lab:
+            lab.run([backend], client)
+        stores = {}
+        for token, entry in log:
+            stores.setdefault(token, []).append(entry)
+        require(len(stores) == len(items), "not one store for each history")
+        asked = {check_store(items, entries, (True, semantic)) for entries in stores.values()}
+        require(len(asked) == len(items), "a history got another question")
+
+
+def check_store(items: list[dict], entries: list[dict], ready: tuple[bool, str]) -> str:
+    times = [entry["observed_at"] for entry in entries if "stored" in entry]
+    require(times == sorted(times) and len(set(times)) == len(times), "the turns are not in order")
+    recalls = [entry for entry in entries if "query" in entry]
+    item = next(item for item in items if item["question"] == recalls[-1]["query"])
+    require(len(times) == sum(map(len, item["haystack_sessions"])), "a turn is missing")
+    require(entries.index(recalls[0]) == len(times), "it was asked before all was stored")
+    before = [entry["ready"] for entry in recalls if entry["query"] != item["question"]]
+    require(before[-1] == ready, f"it was asked too early: {before}")
+    return item["question_id"]
 
 
 def scores_are_right(_: Path) -> None:
@@ -156,36 +167,51 @@ def scores_are_right(_: Path) -> None:
 
 def failures_count_as_wrong(server: Path) -> None:
     def behave(name: str, number: int):
-        # Each question gets two tries, one after the other: refused, failing twice, and empty.
-        return {1: (400, ""), 2: (500, ""), 3: (503, ""), 4: (200, "")}.get(number) if name == "reader" else None
+        if name == "reader" and number == 3:
+            sleep(1)
+        return {1: (400, ""), 2: (200, "")}.get(number) if name == "reader" else None
 
     with Lab(server, synthetic.make(7, 3, 13), behave) as lab:
-        total = lab.run(["full-history"], workers=1, judge_again=0)["backends"]["full-history"]
-        require((total["questions"], total["failed"], total["accuracy"]) == (7, 3, 4 / 7), total)
-        errors = [each["error"] for each in lab.lines("answers.jsonl") if each["error"]]
-        require(errors == ["reader: status 400", "reader: status 503", "the reader answered nothing"], errors)
-        require(len(lab.models.prompts["judge"]) == 4, "a missing answer was judged")
-        require(len(lab.lines("hypotheses-full-history.jsonl")) == 7, "a question is missing")
-    slow = lambda name, number: sleep(1) if name == "reader" and number == 1 else None
-    with Lab(server, synthetic.make(3, 3, 14), slow) as lab:
-        config = synthetic.config(lab.models.url, ["full-history"], workers=1)
+        config = synthetic.config(lab.models.url, ["full-history"], workers=1, judge_again=0)
         config["reader"] |= {"timeout_s": 0.3, "tries": 1}
         total = run.execute(config, lab.dataset, lab.output, server)["backends"]["full-history"]
-        require((total["questions"], total["failed"]) == (3, 1), total)
-        require("TimeoutError" in lab.lines("answers.jsonl")[0]["error"], "another error")
+        require((total["questions"], total["failed"], total["accuracy"]) == (7, 3, 4 / 7), total)
+        errors = [each["error"] for each in lab.lines("answers.jsonl") if each["error"]]
+        require(errors == ["reader: status 400", "the reader answered nothing", "reader: too late"], errors)
+        require(len(lab.models.prompts["judge"]) == 4, "a missing answer was judged")
+        require(len(lab.lines("hypotheses-full-history.jsonl")) == 7, "a question is missing")
 
 
-def judges_are_never_replaced(server: Path) -> None:
-    broken = lambda name, number: (500, "") if name == "judge" and number > 2 else None
-    with Lab(server, synthetic.make(7, 3, 15), broken) as lab:
-        refused(ModelFailed, lambda: lab.run(["full-history"]))
-        require(not (lab.output / "report.json").exists(), "a score without a judge")
-        lab.models.behave = None
-        require(lab.run(["full-history"])["comparable"] is False, "another judge passes for the official one")
-    with Lab(server, synthetic.make(7, 3, 15)) as lab:
-        config = synthetic.config(lab.models.url, ["full-history"])
-        config["judge"]["model"] = score.JUDGE
-        require(run.execute(config, lab.dataset, lab.output, server)["comparable"] is True, "the official judge")
+def broken_models_stop_the_run(server: Path) -> None:
+    for name, reply in [("reader", (401, "")), ("reader", (429, "")), ("reader", (503, ""))] + [
+        ("judge", reply) for reply in ((500, ""), (400, ""), (200, ""))
+    ]:
+        broken = lambda model, number, name=name, reply=reply: reply if model == name and number > 2 else None
+        with Lab(server, synthetic.make(7, 3, 15), broken) as lab:
+            refused(ModelFailed, lambda: lab.run(["full-history"], workers=1))
+            require(not (lab.output / "report.json").exists(), f"a score with {name} at {reply}")
+            require(not any(each["error"] for each in lab.lines("answers.jsonl")), "it was held against a question")
+            lab.models.behave = None
+            total = lab.run(["full-history"], workers=1)
+            require(total["backends"]["full-history"]["accuracy"] == 1 and not total["comparable"], total)
+    official = {"model": score.JUDGE, "max_output_tokens": 10, "options": {"temperature": 0}}
+    require(score.is_official(official, 500), "the official judge")
+    for change, count in (({}, 7), ({"model": "other"}, 500), ({"options": {"temperature": 1}}, 500)):
+        require(not score.is_official(official | change, count), (change, count))
+
+
+def slow_vectors_are_not_held_against_a_question(server: Path) -> None:
+    items = synthetic.make(2, 3, 19)
+    questions, times = {item["question"] for item in items}, [2]
+
+    def slow(name: str, texts: list[str]) -> None:
+        if name == "embedding" and questions & set(texts) and times[0] > 0:
+            times[0] -= 1
+            sleep(1.2)
+
+    with Lab(server, items, slow) as lab:
+        require(lab.run(["hybrid"], workers=1)["backends"]["hybrid"]["failed"] == 0, "a slow vector")
+        require(lab.lines("answers.jsonl")[0]["recall_tries"] == 3, "words alone passed for meaning")
 
 
 def spending_stays_within_its_limit(server: Path) -> None:
@@ -194,37 +220,84 @@ def spending_stays_within_its_limit(server: Path) -> None:
         spent = Ledger(lab.output / "spending.jsonl", 0).spent()
         require(0 < spent <= 0.003, spent)
         require(0 < len(lab.models.prompts["reader"]) < 7, "all or none were asked")
+        # The rest needs only a higher limit.
+        lab.run(["full-history"], usd_limit=1)
+        require(len(lab.models.prompts["reader"]) == 7, "asked again")
+    with Lab(server, synthetic.make(7, 3, 16)) as lab:
+        config = synthetic.config(lab.models.url, ["hybrid"], usd_limit=0.01)
+        config["embedding"]["usd_per_million_tokens"] = 1000
+        refused(LimitReached, lambda: run.execute(config, lab.dataset, lab.output, server))
+        require(not lab.models.prompts["embedding"], "vectors beyond the limit")
+    with Lab(server, synthetic.make(1, 3, 16), lambda name, number: (503, "")) as lab:
+        refused(ModelFailed, lambda: lab.run(["no-memory"]))
+        calls = lab.lines("spending.jsonl")
+        # 100 tokens of output at 4 USD per million, and the prompt, for each of two tries.
+        require(len(calls) == 2 and all(call["usd"] > 0.0004 for call in calls), calls)
+    for options in ({"max_tokens": 50_000}, {"n": 5}):
+        config = synthetic.config("http://127.0.0.1:1", ["no-memory"])
+        with tempfile.TemporaryDirectory() as folder:
+            refused(ValueError, lambda: run.Model("reader", config["reader"] | {"options": options}, Ledger(Path(folder) / "x", 1)))
+    lost_calls_count()
+
+
+def lost_calls_count() -> None:
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "spending.jsonl"
         first = Ledger(path, 1)
         first.settle(first.reserve(0.5, "reader"), 0.1, {})
-        # The program ends before the reply of the second is written down.
+        # The program ends before the reply of the second is written down, and while a third is.
         first.reserve(0.6, "reader")
+        with path.open("a") as file:
+            file.write('{"call": 2, "us')
         again = Ledger(path, 1)
         require(math.isclose(again.spent(), 0.7), again.spent())
         refused(LimitReached, lambda: again.reserve(0.31, "reader"))
         again.reserve(0.29, "reader")
+        require(math.isclose(Ledger(path, 1).spent(), 0.99), "the line after the cut one")
 
 
 def runs_go_on_without_asking_twice(server: Path) -> None:
-    items = synthetic.make(7, 3, 17)
-    broken = lambda name, number: (400, "") if name == "judge" and number == 4 else None
+    items, backends = synthetic.make(7, 3, 17), ["hybrid", "no-memory"]
+    broken = lambda name, number: {("reader", 3): (401, ""), ("judge", 4): (401, "")}.get((name, number)) if name != "embedding" else None
     with Lab(server, items, broken) as lab:
-        refused(ModelFailed, lambda: lab.run(["lexical", "no-memory"], workers=1))
+        again = lambda **changes: lab.run(backends, **{"workers": 1} | changes)
+        refused(ModelFailed, again)
+        refused(ModelFailed, again)
         # The last line was cut off while it was written.
         with (lab.output / "labels.jsonl").open("a") as file:
-            file.write('{"backend": "lex')
-        lab.models.behave = None
-        first = lab.run(["lexical", "no-memory"], workers=1)
-        for name in ("reader", "judge"):
-            prompts = lab.models.prompts[name]
-            # The judge is asked twice about the same answer on purpose, and once more after its failure.
-            require(len(prompts) == {"reader": 14, "judge": 29}[name], (name, len(prompts)))
-        require(lab.run(["lexical", "no-memory"], workers=1) == first, "another report")
-        require(len(lab.models.prompts["judge"]) == 29, "asked again")
-        refused(Unusable, lambda: lab.run(["lexical", "no-memory"], workers=1, judge_again=1))
+            file.write('{"backend": "hyb')
+        first = again()
+        # The judge gets each of 14 answers twice on purpose, and both once more after a failure.
+        require(lab.models.order == ["reader"] * 15 + ["judge"] * 29, lab.models.order)
+        stored = [text for text in lab.models.prompts["embedding"] if text.startswith(("user: ", "assistant: "))]
+        require(len(stored) == sum(len(turns) for item in items for turns in item["haystack_sessions"]), "vectors were made twice")
+        require(again(workers=2) == first and len(lab.models.order) == 44, "asked again")
+        refused(Unusable, lambda: again(judge_again=1))
+        with (lab.output / "lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            require("another run" in refused(Unusable, again), "two runs at once")
         lab.dataset.write_text(json.dumps(items[1:]))
-        refused(Unusable, lambda: lab.run(["lexical", "no-memory"], workers=1))
+        refused(Unusable, again)
+    stopping_by_hand(server)
+
+
+def stopping_by_hand(server: Path) -> None:
+    """Ctrl-C reaches all programs of a terminal."""
+    with Lab(server, synthetic.make(21, 3, 20), lambda name, _: sleep(0.2) if name == "reader" else None) as lab:
+        file = lab.dataset.with_name("config.json")
+        file.write_text(json.dumps(synthetic.config(lab.models.url, ["lexical"], workers=2)))
+        command = [sys.executable, "-B", run.__file__]
+        for name, value in (("config", file), ("dataset", lab.dataset), ("output", lab.output), ("server", server)):
+            command += [f"--{name}", value]
+        process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        while len(lab.models.prompts["reader"]) < 4 and process.poll() is None:
+            sleep(0.01)
+        os.killpg(process.pid, signal.SIGINT)
+        require(process.wait(timeout=30) == 130, process.returncode)
+        asked, answers = len(lab.models.prompts["reader"]), lab.lines("answers.jsonl")
+        require(asked == len(answers) <= 8 and not any(each["error"] for each in answers), (asked, answers))
+        subprocess.run(command, check=True, stdout=subprocess.DEVNULL, timeout=60)
+        require(len(lab.models.prompts["reader"]) == 21, "asked twice")
 
 
 def unusable_files_are_refused(server: Path) -> None:
@@ -242,6 +315,11 @@ def unusable_files_are_refused(server: Path) -> None:
         require(len(load(lab.dataset, 1)[0]) == 2, "the good file")
         refused(Unusable, lambda: lab.run(["full-history"], more=1))
         refused(Unusable, lambda: lab.run(["hybrid"], embedding=None))
+        refused(Unusable, lambda: lab.run(["lexical"], limits={"events": 51, "context_bytes": 1}))
+        config = synthetic.config(lab.models.url, ["hybrid"])
+        config["embedding"]["key_env"] = "NOT_SET_IN_ANY_TEST"
+        refused(Unusable, lambda: run.execute(config, lab.dataset, lab.output, server))
+        require(not lab.output.exists(), "something was done")
 
 
 CASES = (
@@ -249,7 +327,8 @@ CASES = (
     ("v13a_02_turns_arrive_in_order_before_the_question", turns_arrive_in_order),
     ("v13a_03_scores_are_right", scores_are_right),
     ("v13a_04_failures_count_as_wrong", failures_count_as_wrong),
-    ("v13a_05_judges_are_never_replaced", judges_are_never_replaced),
+    ("v13a_05_broken_models_stop_the_run", broken_models_stop_the_run),
+    ("slow_vectors_are_not_held_against_a_question", slow_vectors_are_not_held_against_a_question),
     ("v13a_06_spending_stays_within_its_limit", spending_stays_within_its_limit),
     ("v13a_07_runs_go_on_without_asking_twice", runs_go_on_without_asking_twice),
     ("v13a_08_unusable_files_are_refused", unusable_files_are_refused),
@@ -267,13 +346,16 @@ def measure(server: Path) -> dict:
         report = lab.run(backends, client, limits=limits)
         answers = lab.lines("answers.jsonl")
         labels = {(each["backend"], each["alias"]): each["correct"] for each in lab.lines("labels.jsonl")}
-        keys = {history.alias: key for history, key in load(lab.dataset, 1)[0]}
+        pairs = load(lab.dataset, 1)[0]
+        keys = {history.alias: key for history, key in pairs}
+        given = {(each["backend"], each["alias"]): each["context"] for each in lab.lines("found.jsonl")}
+        given |= {("full-history", history.alias): full_history(history).context for history, _ in pairs}
         sent = [json.dumps(entry, default=str) for _, entry in log]
         leaked = leaks(items, sent + lab.models.prompts["reader"] + lab.models.prompts["embedding"])
     rows = []
     for answer in answers:
         key = keys[answer["alias"]]
-        there = all(part in answer["context"] for part in key.answer.split(" and "))
+        there = all(part in given.get((answer["backend"], answer["alias"]), "") for part in key.answer.split(" and "))
         rows.append([answer["backend"], key.kind, key.has_no_answer, there, labels[answer["backend"], answer["alias"]]])
     asked = [row for row in rows if not row[2]]
     return {

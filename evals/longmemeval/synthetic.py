@@ -95,10 +95,13 @@ def embed(text: str) -> list[float]:
 
 class Models:
     """All three on one address. `prompts` has what each was sent. `behave`, if it is set, gets the
-    model and the number of its call, and gives a status and a text instead."""
+    model and the number of its call, and can give a status and a text instead. It also gets the texts to embed, and
+    can take its time."""
 
     def __init__(self, behave=None):
         self.prompts: dict[str, list[str]] = {"reader": [], "judge": [], "embedding": []}
+        # The names of the models, in the order of the calls.
+        self.order: list[str] = []
         self.behave, self.lock = behave, threading.Lock()
         outer = self
 
@@ -132,11 +135,14 @@ class Models:
             texts = [body["input"]] if isinstance(body["input"], str) else body["input"]
             with self.lock:
                 self.prompts["embedding"] += texts
+            if self.behave:
+                self.behave("embedding", texts)
             return 200, {"data": [{"index": place, "embedding": embed(text)} for place, text in enumerate(texts)]}
         name, prompt = body["model"].split("/")[-1], body["messages"][0]["content"]
         name = "reader" if name == "reader" else "judge"
         with self.lock:
             self.prompts[name].append(prompt)
+            self.order.append(name)
             number = len(self.prompts[name])
         status, text = self.behave and self.behave(name, number) or (200, None)
         text = {"reader": read, "judge": judge}[name](prompt) if text is None else text

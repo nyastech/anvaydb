@@ -13,15 +13,22 @@ from pathlib import Path
 from dataset import History
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sdk/python/src"))
-from anvaydb import AnvayError, Client  # noqa: E402
+from anvaydb import AnvayError, Client, Pack  # noqa: E402
 
 # The demo profile gives access to this scope only. Histories are kept apart by a store for each.
 SCOPE = "org:demo/dept:sales/agent:prospector"
 START_SECONDS, INDEX_SECONDS = 60, 600
+# The server waits 800 ms for the vector of a question, and then searches by words alone.
+RECALL_TRIES = 8
 
 
 class MemoryFailed(Exception):
-    """The question cannot be answered from memory. It counts as wrong."""
+    """AnvayDB refused something. The question counts as wrong."""
+
+
+class SetupFailed(Exception):
+    """The server is gone, or its embedding model does not work. That says nothing about the question, so
+    the run stops."""
 
 
 @dataclass(frozen=True)
@@ -49,6 +56,8 @@ class Server:
             env["ANVAY_EMBEDDING_KEY"] = os.environ[embedding["key_env"]]
         self.process = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env,
+            # Ctrl-C is for the harness, which stops the server itself.
+            start_new_session=True,
         )
         limit = threading.Timer(START_SECONDS, self.process.kill)
         limit.start()
@@ -56,7 +65,7 @@ class Server:
         limit.cancel()
         if not line.startswith("listening on "):
             self.stop()
-            raise MemoryFailed("the server did not start")
+            raise SetupFailed("the server did not start")
         self.base = line.strip().removeprefix("listening on ")
 
     def stop(self) -> None:
@@ -78,7 +87,7 @@ def ingest(client: Client, history: History) -> tuple[dict[str, str], float]:
     return sessions, time.monotonic() - started
 
 
-def wait_until_found(client: Client, semantic: str) -> float:
+def wait_until_found(client: Client, server: Server, semantic: str) -> float:
     """The question is asked only once the search has every event, and every vector if there are any."""
     started, state = time.monotonic(), "no answer"
     while time.monotonic() - started < INDEX_SECONDS:
@@ -89,8 +98,25 @@ def wait_until_found(client: Client, semantic: str) -> float:
             state = f"up to date: {pack.up_to_date}, vectors: {pack.semantic}"
         except AnvayError as error:
             state = repr(error)
+            if server.process.poll() is not None:
+                break
         time.sleep(0.05)
-    raise MemoryFailed(f"the search did not catch up: {state}")
+    raise SetupFailed(f"the search did not catch up: {state}")
+
+
+def ask(client: Client, question: str, limits: dict, semantic: str) -> tuple[Pack, dict]:
+    """Words alone must not pass for a search by meaning, so a slow provider is asked again."""
+    for number in range(1, RECALL_TRIES + 1):
+        started = time.monotonic()
+        pack = client.recall(
+            SCOPE, question, include=["events"], limits={"events": limits["events"]},
+            max_text_bytes=limits["context_bytes"], timeout=60,
+        )
+        took = time.monotonic() - started
+        if pack.semantic == semantic:
+            return pack, {"recall_ms": round(took * 1000, 3), "recall_tries": number}
+        time.sleep(0.2 * number)
+    raise SetupFailed(f"the search by meaning was {pack.semantic}, {RECALL_TRIES} times")
 
 
 def recall(history: History, binary: Path, embedding: dict | None, limits: dict, client_class=Client) -> Found:
@@ -100,25 +126,19 @@ def recall(history: History, binary: Path, embedding: dict | None, limits: dict,
         try:
             client = client_class(server.base, server.token)
             sessions, stored = ingest(client, history)
-            waited = wait_until_found(client, semantic)
-            started = time.monotonic()
-            pack = client.recall(
-                SCOPE, history.question, include=["events"], limits={"events": limits["events"]},
-                max_text_bytes=limits["context_bytes"], timeout=60,
-            )
-            took = time.monotonic() - started
+            waited = wait_until_found(client, server, semantic)
+            pack, asked = ask(client, history.question, limits, semantic)
         except AnvayError as error:
+            if server.process.poll() is not None:
+                raise SetupFailed(f"the server ended with {server.process.returncode}") from error
             raise MemoryFailed(repr(error)) from error
         finally:
             server.stop()
-    # Words alone must not pass for a search by meaning.
-    if pack.semantic != semantic:
-        raise MemoryFailed(f"the search by meaning was {pack.semantic}")
     context = "\n".join(as_line(event.observed_at, event.text) for event in pack.events)
     figures = {
         "events_stored": len(sessions), "events_found": len(pack.events), "context_bytes": len(context.encode()),
-        "ingest_s": round(stored, 3), "index_wait_s": round(waited, 3), "recall_ms": round(took * 1000, 3),
-    }
+        "ingest_s": round(stored, 3), "index_wait_s": round(waited, 3),
+    } | asked
     return Found(context, tuple(dict.fromkeys(sessions[event.id] for event in pack.events)), figures)
 
 
