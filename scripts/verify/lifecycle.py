@@ -276,6 +276,8 @@ def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict
         host.down()
         stored = dict(client.stored)
         said = host.once("export", *STORE, "--to", f"/host/checkpoints/export-{number}")
+        # While it is stopped, since a server that runs also removes files.
+        row["disk_bytes"] = int(host.shell(f"du -sk /host/{host.data.name}").split()[0]) * 1024
         row["exported"] = int(re.search(r" with (\d+) events ", said)[1])
         other = Host(lab, root, f"elsewhere-{number}")
         host.shell(f"mv /host/checkpoints/export-{number} /host/export-{number}")
@@ -295,7 +297,6 @@ def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict
         row["same_search"] = search(host, last) == search(other, last)
         # Tokens do not move with an export.
         row["withdrawn_elsewhere"] = other.ask(f"/v1/events/{last}", token=host.token)[0] == 401
-    row["disk_bytes"] = int(host.shell(f"du -sk /host/{host.data.name}").split()[0]) * 1024
     other.compose("down")
     return row
 
