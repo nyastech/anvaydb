@@ -133,7 +133,7 @@ outbox.switch_reads("acme", "anvaydb", reason="first tenant", comparisons=1000)
 
 It refuses, and says why, unless everything has arrived, the history is closed, a clean check is less than an hour old, and
 enough comparisons were made. **Nothing may be waiting at that moment,** so call it a few times if events keep coming. What
-arrived after the check began is not checked. Go on with other tenants after a quiet week. **Stop if data is missing without a
+was stored after the check began is not checked. Go on with other tenants after a quiet week. **Stop if data is missing without a
 reason, if a tenant sees what it may not, or if AnvayDB stays slower than you allow.** Nothing measures the last one for you.
 
 ## Go back

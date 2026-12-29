@@ -255,7 +255,7 @@ class Moves(unittest.TestCase):
         self.assertFalse(found.clean)
         # A check that stops early hides nothing.
         early = self.box.reconcile("acme", NEW, self.new)
-        self.assertEqual((early.watermark, early.checked, early.clean), (0, 0, False))
+        self.assertEqual((early.watermark, early.checked, early.clean), (0, 2, False))
         self.assertEqual(self.deliver(), (0, 2))
         found = self.box.reconcile("acme", NEW, self.new)
         self.assertEqual((found.missing, found.different, found.left_over, found.unsolved), ((), ("b",), (), 1))
@@ -679,6 +679,13 @@ class Moves(unittest.TestCase):
         shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now())
         shadow.close()
         self.assertEqual(self.comparisons()[-1][2:], (1, 0))
+        # Also after a check found that it is gone.
+        self.deliver()
+        self.assertTrue(self.box.reconcile("acme", NEW, self.new).clean)
+        shadow = self.shadow()
+        shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now())
+        shadow.close()
+        self.assertEqual(self.comparisons()[-1][2:], (1, 0))
 
     def test_09_a_copy_that_is_told_during_a_check_is_not_forgotten(self):
         self.put("r1")
@@ -698,6 +705,34 @@ class Moves(unittest.TestCase):
         self.assertEqual(self.box.reconcile("acme", NEW, Told()).checked, 0)
         self.deliver()
         self.assertEqual(self.new.events, {})
+
+    def test_09_an_erasure_during_a_check_sends_nothing_again(self):
+        self.put("r1")
+        self.deliver()
+        test = self
+
+        class Erases(Service):
+            def fetch(self, *words):
+                db = test.connect()
+                with db:
+                    Outbox(db).erase("acme", "r1")
+                db.close()
+                return None
+
+        self.box.reconcile("acme", NEW, Erases(), repair=True)
+        self.assertEqual(self.box.status("acme", NEW).waiting, 1)
+        self.deliver()
+        self.assertEqual(self.new.calls, 1)
+
+    def test_12_an_event_from_before_the_check_has_to_be_in_it(self):
+        self.box.close_history("acme", gaps=[])
+        self.put("r1")
+        self.now += 1
+        self.box.reconcile("acme", NEW, self.new)
+        self.deliver()
+        with self.assertRaises(NotReady) as refused:
+            self.box.switch_reads("acme", NEW, reason="move", comparisons=0, check_age_seconds=9999)
+        self.assertEqual(refused.exception.reasons, ["the last check of new left out 1 events"])
 
     def test_09_each_known_copy_is_checked(self):
         self.put("r1")

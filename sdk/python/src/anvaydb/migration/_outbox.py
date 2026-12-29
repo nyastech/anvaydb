@@ -35,6 +35,7 @@ CREATE TABLE IF NOT EXISTS memory_deliveries (
 CREATE INDEX IF NOT EXISTS memory_due ON memory_deliveries (backend, state, number, next_at, tenant);
 CREATE INDEX IF NOT EXISTS memory_unsettled ON memory_deliveries (tenant, backend, state, number);
 CREATE INDEX IF NOT EXISTS memory_stored ON memory_deliveries (backend, stored_id);
+-- Other IDs of erased events. They stay, so that a later hit is known to be wrong.
 CREATE TABLE IF NOT EXISTS memory_copies (
     number INTEGER NOT NULL, backend TEXT NOT NULL, stored_id TEXT NOT NULL,
     PRIMARY KEY (number, backend, stored_id)
@@ -101,7 +102,8 @@ class Status:
 
 @dataclass(frozen=True)
 class Check:
-    """What :meth:`Outbox.reconcile` found up to ``watermark``. What comes later was not checked."""
+    """What :meth:`Outbox.reconcile` found. Up to ``watermark``, everything had arrived when it
+    began. What was still on its way then is checked only if it arrived in time."""
 
     watermark: int
     checked: int
@@ -535,17 +537,18 @@ class Outbox:
     # ----- Reconciliation -----
 
     def reconcile(self, tenant: str, name: str, backend: Backend, *, repair: bool = False) -> Check:
-        """Reads each event up to the watermark from the backend, and compares it. With
+        """Reads each event that has arrived from the backend, and compares it. With
         ``repair``, what is missing is sent again, and what is left over is erased again. Then
         deliver that, and check once more."""
         since = self._require(tenant, name)
-        started, watermark = self._clock(), self.status(tenant, name).watermark
+        started, status = self._clock(), self.status(tenant, name)
+        watermark = status.watermark
         found: dict[str, list[str]] = {"missing": [], "different": [], "left_over": []}
         checked = last = 0
         while rows := self._db.execute(
             "SELECT number, key FROM memory_items WHERE tenant = ? AND kind = 'event' "
             "AND number > ? AND number <= ? ORDER BY number LIMIT 200",
-            (tenant, last, watermark),
+            (tenant, last, status.head),
         ).fetchall():
             last = rows[-1][0]
             seen = [(number, key, *self._compare(tenant, name, backend, number, since)) for number, key in rows]
@@ -584,8 +587,6 @@ class Outbox:
             "AND w.state IN ('done', 'skipped') WHERE i.number = memory_deliveries.number)",
             (self._clock(), None if verdict == "same" else verdict, number, name, was_erased, was_erased, erasure),
         ).rowcount
-        if noted and was_erased and verdict == "same":
-            self._db.execute("DELETE FROM memory_copies WHERE number = ? AND backend = ?", (number, name))
         if noted and repair and verdict == "missing":
             self._db.execute(
                 "UPDATE memory_deliveries SET state = 'waiting', next_at = 0 WHERE number = ? AND backend = ?", (number, name)
@@ -718,7 +719,7 @@ class Outbox:
         until :meth:`resolve_wrong_hits`.
 
         Nothing may be waiting at that moment, so repeat it a few times if events keep coming.
-        What arrived after the check began is not checked."""
+        What the application stored after the check began is not checked."""
         with self._own():
             reasons = self._obstacles(tenant, to, comparisons, check_age_seconds)
             if reasons:
@@ -747,8 +748,8 @@ class Outbox:
             unchecked = self._one(
                 "SELECT COUNT(*) FROM memory_deliveries d JOIN memory_items i ON i.number = d.number "
                 "WHERE d.tenant = ? AND d.backend = ? AND i.kind = 'event' AND d.state = 'done' "
-                f"AND d.checked_at IS NULL AND d.settled_at < ? AND NOT {_ERASED}",
-                tenant, to, check[1],
+                f"AND d.checked_at IS NULL AND (i.enqueued_at < ? OR d.settled_at < ?) AND NOT {_ERASED}",
+                tenant, to, check[1], check[1],
             )
             unchecked += self._one(
                 # An erasure from before the check, which was carried out only after its event was looked at.
