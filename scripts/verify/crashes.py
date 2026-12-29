@@ -302,6 +302,8 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=random.SystemRandom().randrange(2**32))
     parser.add_argument("--output", type=Path, default=Path("target/crashes"), help="where a failed store is kept")
     options = parser.parse_args()
+    if not 0 < options.minutes < 24 * 60:
+        parser.error("--minutes has to be above 0, and less than a day")
     options.output.mkdir(parents=True, exist_ok=True)
     print(f"[INFO] seed {options.seed}", flush=True)
     left, seed = options.minutes, options.seed

@@ -1,5 +1,6 @@
 """One history in one AnvayDB server of its own."""
 
+import contextlib
 import secrets
 import subprocess
 import sys
@@ -10,28 +11,30 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from dataset import History
-from models import Gateway
+from models import Gateway, Meter
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sdk/python/src"))
 import anvaydb  # noqa: E402
-from anvaydb import AnvayError, Client, Pack  # noqa: E402
+from anvaydb import AnvayError, Client, Pack, Unavailable  # noqa: E402
 
 # The demo profile gives access to this scope only. Histories are kept apart by a store for each.
 SCOPE = "org:demo/dept:sales/agent:prospector"
 START_SECONDS, INDEX_SECONDS = 60, 600
 # The server waits 800 ms for the vector of a question, and then searches by words alone.
 RECALL_TRIES = 8
+# Asked until all can be found. No event is only this.
+READY = "ready"
 # What `as_line` and the end of the line add to a text.
 LINE_BYTES = len("[2023-05-20 02:21] \n")
 
 
 class MemoryFailed(Exception):
-    """AnvayDB refused something. The question counts as wrong."""
+    """AnvayDB refused something, was too slow or ended. The question counts as wrong."""
 
 
 class SetupFailed(Exception):
-    """The server is gone, or its embedding model does not work. That says nothing about the question, so
-    the run stops."""
+    """The server did not start, or its embedding model does not work. That says nothing about the question,
+    so the run stops."""
 
 
 @dataclass(frozen=True)
@@ -48,7 +51,7 @@ def as_line(time: str, role_and_text: str) -> str:
 
 
 class Server:
-    def __init__(self, binary: Path, folder: Path, embedding: Gateway | None):
+    def __init__(self, binary: Path, folder: Path, embedding: Meter | None):
         self.token = secrets.token_hex(32)
         command = [binary, "serve", "--data-dir", folder / "data", "--profile", "demo", "--listen", "127.0.0.1:0"]
         if embedding:
@@ -90,30 +93,31 @@ def ingest(client: Client, history: History) -> tuple[dict[str, str], float]:
     return sessions, time.monotonic() - started
 
 
-def wait_until_found(client: Client, server: Server, embedding: Gateway | None) -> float:
+def wait_until_found(client: Client, embedding: Meter | None) -> float:
     """The question is asked only once the search has every event, and every vector if there are any."""
     started, state, semantic = time.monotonic(), "no answer", "ok" if embedding else "off"
-    failure: type[Exception] = MemoryFailed
+    has_words = False
     while time.monotonic() - started < INDEX_SECONDS:
         if embedding:
             embedding.check()
         try:
-            pack = client.recall(SCOPE, "ready", include=["events"], limits={"events": 1}, timeout=60)
+            pack = client.recall(SCOPE, READY, include=["events"], limits={"events": 1}, timeout=60)
+        except Unavailable as error:
+            # It says itself that it is not ready. No answer at all is a failure, which nothing makes good.
+            state, has_words = repr(error), False
+        else:
             if pack.up_to_date and pack.semantic == semantic:
                 return time.monotonic() - started
-            state = f"up to date: {pack.up_to_date}, vectors: {pack.semantic}"
-            # The words are AnvayDB's own work. The vectors need the embedding model.
-            failure = SetupFailed if pack.up_to_date else MemoryFailed
-        except AnvayError as error:
-            state, failure = repr(error), MemoryFailed
-            if server.process.poll() is not None:
-                raise SetupFailed(f"the server ended with {server.process.returncode}") from error
+            state, has_words = f"up to date: {pack.up_to_date}, vectors: {pack.semantic}", pack.up_to_date
         time.sleep(0.05)
-    raise failure(f"the search did not catch up: {state}")
+    # The words are AnvayDB's own work. The vectors need the embedding model.
+    is_model = has_words and embedding and embedding.delivered() is False
+    raise (SetupFailed if is_model else MemoryFailed)(f"the search did not catch up: {state}")
 
 
-def ask(client: Client, question: str, limits: dict, embedding: Gateway | None) -> tuple[Pack, dict]:
-    """Words alone must not pass for a search by meaning, so a slow provider is asked again."""
+def ask(client: Client, question: str, limits: dict, embedding: Meter | None) -> tuple[Pack, dict]:
+    """Words alone must not pass for a search by meaning, so if the model is slow or fails, it is asked again."""
+    began = time.monotonic()
     for number in range(1, RECALL_TRIES + 1):
         started = time.monotonic()
         pack = client.recall(
@@ -123,24 +127,31 @@ def ask(client: Client, question: str, limits: dict, embedding: Gateway | None) 
         took = time.monotonic() - started
         if pack.semantic == ("ok" if embedding else "off"):
             return pack, {"recall_ms": round(took * 1000, 3), "recall_tries": number}
-        if embedding:
-            embedding.check()
+        if not embedding or embedding.delivered(question, started):
+            break
+        embedding.check()
         time.sleep(0.2 * number)
-    raise SetupFailed(f"the search by meaning was {pack.semantic}, {RECALL_TRIES} times")
+    worked = embedding.delivered(question, began) if embedding else None
+    if embedding and worked is None:
+        # The server did not even try, which it may owe to an earlier failure.
+        worked = embedding.delivered()
+    raise (SetupFailed if worked is False else MemoryFailed)(f"the search by meaning was {pack.semantic}, {number} times")
 
 
-def recall(history: History, binary: Path, embedding: Gateway | None, limits: dict, client_class=Client) -> Found:
-    with tempfile.TemporaryDirectory(prefix="anvay-eval-") as folder:
+def recall(history: History, binary: Path, gateway: Gateway | None, limits: dict, client_class=Client) -> Found:
+    meter = gateway.meter((READY, history.question)) if gateway else contextlib.nullcontext()
+    with tempfile.TemporaryDirectory(prefix="anvay-eval-") as folder, meter as embedding:
         server = Server(binary, Path(folder), embedding)
         try:
             client = client_class(server.base, server.token)
             sessions, stored = ingest(client, history)
-            waited = wait_until_found(client, server, embedding)
+            waited = wait_until_found(client, embedding)
             pack, asked = ask(client, history.question, limits, embedding)
+            if any(event.id not in sessions for event in pack.events):
+                raise MemoryFailed("it found an event that was never stored")
         except AnvayError as error:
-            if server.process.poll() is not None:
-                raise SetupFailed(f"the server ended with {server.process.returncode}") from error
-            raise MemoryFailed(repr(error)) from error
+            ended = server.process.poll()
+            raise MemoryFailed(repr(error) if ended is None else f"the server ended with {ended}") from error
         finally:
             server.stop()
     context = "\n".join(as_line(event.observed_at, event.text) for event in pack.events)
