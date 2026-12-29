@@ -319,12 +319,18 @@ impl Store {
         self.db.compact_range_cf_opt(self.family(family)?, Some(from), Some(to), &options);
         // A file that has keys only before and after the range is rightly left alone.
         let inside = |key: &Option<Vec<u8>>| key.as_ref().is_some_and(|k| from <= k && k <= to);
-        let left = self.db.live_files()?.iter().any(|file| {
+        let mut left = self.db.live_files()?;
+        left.retain(|file| {
             file.column_family_name == *family
                 && number(&file.name) <= newest
                 && (inside(&file.start_key) || inside(&file.end_key))
         });
-        Ok(!left && errors()? == before)
+        let failed = errors()? != before;
+        if failed || !left.is_empty() {
+            let left: Vec<_> = left.iter().map(|file| (&file.name, file.level)).collect();
+            tracing::warn!(family, newest, ?left, failed, "files have to be rewritten again");
+        }
+        Ok(!failed && left.is_empty())
     }
 
     /// Notes that no file has the contents of these erasures.
