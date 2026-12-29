@@ -111,3 +111,6 @@ client.wait_until_erased(erased)  # No file of the server has the data of those 
 | `ApiError` | Any other answer. The errors above with a status are kinds of it |
 
 All of them are kinds of `AnvayError`.
+
+`anvaydb.migration` moves an application from another memory service, with a way back. See
+[the guide](../../docs/moving-to-anvaydb.md).

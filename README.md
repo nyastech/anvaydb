@@ -89,6 +89,7 @@ A grant is for exactly one scope, and none below it. To replace a token, issue a
 [decision 0019](docs/decisions/0019-managing-access.md).
 
 For one server with real data, with Docker, see [deploy/single-host](deploy/single-host/README.md).
+To bring an application from another memory service, see [the guide](docs/moving-to-anvaydb.md).
 
 ## Facts that can be corrected
 

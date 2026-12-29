@@ -635,6 +635,37 @@ def check_lifecycle(workload: dict, rows: list, metrics: dict) -> list[str]:
     })
 
 
+def check_moves(workload: dict, rows: list, faults: dict, metrics: dict) -> list[str]:
+    """Each tenant holds what both services have in the end, compared with what the application has."""
+    counts = ("tenant", "kept", "erased", "lost", "extra", "twice", "compared", "unauthorized", "unknown", "dropped")
+    checks = ("switched", "went_back", "early_refused", "checks_clean")
+    kinds = {"failed", "answers_lost", "workers_died", "kills"}
+    if [row.get("tenant") for row in rows] != list(range(workload["move_tenants"])):
+        return ["raw report does not have every tenant"]
+    if set(faults) != kinds or not all(is_count(count) for count in faults.values()) or faults["kills"] != workload["kills"]:
+        return ["raw report does not have every kind of fault"]
+    for row in rows:
+        if set(row) != {*counts, *checks} or {type(row[name]) for name in counts} != {int}:
+            return ["raw report holds an unusable tenant"]
+        if min(row[name] for name in counts) < 0 or {type(row[name]) for name in checks} != {bool}:
+            return ["raw report holds an unusable tenant"]
+        # The application stored no more than this, and compared exactly as often.
+        most = workload["history"] + workload["live"] + workload["after"]
+        if row["kept"] + row["erased"] > most or row["compared"] != workload["comparisons"]:
+            return ["raw report does not measure the workload"]
+    return unlike(metrics, {
+        "move_tenants": len(rows),
+        "move_events": sum(row["kept"] for row in rows),
+        "move_erased": sum(row["erased"] for row in rows),
+        "move_faults": sum(faults.values()),
+        "move_comparisons": sum(row["compared"] for row in rows),
+        "move_lost": sum(row["lost"] for row in rows),
+        "move_extra": sum(row["extra"] + row["twice"] for row in rows),
+        "move_unauthorized": sum(row["unauthorized"] for row in rows),
+        "move_failed_checks": sum(not row[name] for row in rows for name in checks),
+    })
+
+
 def check_vectors(workload: dict, runs: list, metrics: dict) -> list[str]:
     if problem := problem_in_runs(runs, ("run", "events", "dimension", "peak_rss_kib"), ()):
         return [problem]
@@ -1084,7 +1115,7 @@ def check_raw(
     beliefs, decided, answers, restores = [], [], [], []
     transfers, histories, builds, scales = [], [], [], []
     copies, graphs, evals = [], [], []
-    steps, rotations, cycles = [], [], []
+    steps, rotations, cycles, moves, faults = [], [], [], [], {}
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -1122,6 +1153,8 @@ def check_raw(
         steps += report.get("access_steps", [])
         rotations += report.get("rotations", [])
         cycles += report.get("lifecycle", [])
+        moves += report.get("moves", [])
+        faults |= report.get("move_faults", {})
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
@@ -1135,6 +1168,8 @@ def check_raw(
         return check_access(workload, steps, rotations, metrics)
     if "lifecycle_cycles" in workload:
         return check_lifecycle(workload, cycles, metrics)
+    if "move_tenants" in workload:
+        return check_moves(workload, moves, faults, metrics)
     if "queries_per_group" in workload:
         return check_vectors(workload, vectors, metrics)
     if "batches_per_second" in workload:

@@ -1,0 +1,43 @@
+move_tenants = 2
+history = 200
+live = 800
+after = 100
+comparisons = 50
+kills = 3
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "move_tenants"
+min = 2
+
+[[gate]]
+metric = "move_events"
+min = 1500
+
+[[gate]]
+metric = "move_erased"
+min = 40
+
+[[gate]]
+metric = "move_faults"
+min = 100
+
+[[gate]]
+metric = "move_comparisons"
+min = 100
+
+[[gate]]
+metric = "move_lost"
+max = 0
+
+[[gate]]
+metric = "move_extra"
+max = 0
+
+[[gate]]
+metric = "move_unauthorized"
+max = 0
+
+[[gate]]
+metric = "move_failed_checks"
+max = 0
