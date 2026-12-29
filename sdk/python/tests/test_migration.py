@@ -861,6 +861,44 @@ class Moves(unittest.TestCase):
         self.box.deliver(NEW, slow)
         self.assertEqual(slow.events, {})
 
+    def test_07_no_service_is_enabled_while_history_is_added(self):
+        test = self
+
+        class Enables(Outbox):
+            """Another process enables a service right after this one looked which there are."""
+
+            def backends(self, tenant):
+                found = super().backends(tenant)
+                if OLD not in found:
+                    db = sqlite3.connect(test.path, timeout=0)
+                    try:
+                        Outbox(db).enable(tenant, OLD, holds_history=True)
+                    except sqlite3.OperationalError:
+                        pass
+                    finally:
+                        db.close()
+                return found
+
+        self.box.enable("beta", NEW, holds_history=False)
+        self.old.events["beta", "a"] = event("note h1")
+        with self.db:
+            Enables(self.db).add_history("beta", "h1", event("note h1"), stored={})
+        self.assertEqual(self.box.backends("beta"), {NEW: False})
+
+    def test_08_a_lease_begins_once_the_database_is_free(self):
+        self.put("r1")
+        own = self.box._own
+
+        def waits():
+            self.now += 500
+            return own()
+
+        self.box._own = waits
+        row = self.box._claim(NEW, [])
+        self.assertIsNotNone(row)
+        until = self.db.execute("SELECT next_at FROM memory_deliveries WHERE backend = ?", (NEW,)).fetchone()[0]
+        self.assertEqual(until, self.now + 120)
+
     def test_14_an_id_that_arrives_after_the_end_is_kept(self):
         self.put("r1")
         test = self

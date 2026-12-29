@@ -304,10 +304,10 @@ class Outbox:
 
         It can be repeated. Returns whether the event is new here. One that was erased is not added
         again, but erased in those backends."""
+        self._lock()
         holding = {name for name, holds in self.backends(tenant).items() if holds}
         if set(stored) != holding:
             raise ValueError(f"stored has to name the backends that hold history: {', '.join(sorted(holding))}")
-        self._lock()
         if self._is_erased(tenant, key):
             # It may not be known here. Then only its IDs are kept.
             number = self._add(tenant, key, "event", event["scope"], None)
@@ -444,7 +444,8 @@ class Outbox:
                 taken = self._db.execute(
                     "UPDATE memory_deliveries SET attempts = attempts + 1, next_at = ?, unsure = 1 "
                     "WHERE number = ? AND backend = ? AND state = 'waiting' AND attempts = ?",
-                    (now + self._lease, number, name, attempts),
+                    # From now, since the wait for the lock can be long.
+                    (self._clock() + self._lease, number, name, attempts),
                 ).rowcount
             if taken:
                 return number, attempts + 1, tenant, key, kind, bool(unsure)
