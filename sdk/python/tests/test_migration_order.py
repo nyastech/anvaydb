@@ -8,7 +8,7 @@ import random
 import sqlite3
 import unittest
 
-from anvaydb.migration import Outbox, Refused
+from anvaydb.migration import Found, Hit, Outbox, Refused, Shadow
 
 NAMES = ("old", "new")
 SCOPE = "org:acme/ws:one"
@@ -139,11 +139,29 @@ class World:
                 self.given_up.add((name, key))
             self.box.skip("acme", name, key, reason="accepted")
 
+    def look(self):
+        """What is there although its erasure was noted as done has to count as a wrong hit."""
+        missed = []
+        for name in NAMES:
+            for stored, (key, _) in self.services[name].events.items():
+                state = self.db.execute(
+                    "SELECT d.state FROM memory_items i JOIN memory_deliveries d USING (number) "
+                    "WHERE i.key = ? AND i.kind = 'erase' AND d.backend = ?", (key, name)).fetchone()
+                if state != ("done",):
+                    continue
+                shadow = object.__new__(Shadow)
+                shadow._backends = self.services
+                found = Found((Hit(stored, SCOPE),))
+                if shadow._keys(self.db, "acme", name, found, frozenset({SCOPE}), self.now + 1)[1] != 1:
+                    missed.append((name, key, stored))
+        return missed
+
     def settle(self):
         """All works again."""
         self.calm = True
         for name in NAMES:
             self.box.enable("acme", name, holds_history=False)
+        self.unnoticed = self.look()
         for _ in range(6):
             for name in NAMES:
                 self.now += 5000
@@ -165,6 +183,7 @@ class Orders(unittest.TestCase):
                 world.step()
             world.settle()
             with self.subTest(seed=seed):
+                self.assertEqual(world.unnoticed, [])
                 for name in NAMES:
                     status, check = world.box.status("acme", name), world.reconcile(name)
                     self.assertEqual((status.watermark, check.unsolved), (status.head, 0))

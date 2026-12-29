@@ -642,6 +642,63 @@ class Moves(unittest.TestCase):
             self.deliver()
             self.assertEqual(self.new.events, {})
 
+    def test_08_a_repair_in_doubt_is_erased_by_hand(self):
+        self.put("r1")
+        self.deliver()
+        self.new.events.clear()
+        self.new.ids.clear()
+        self.new.ids["acme", "other"] = "m0"
+        self.box.reconcile("acme", NEW, self.new, repair=True)
+        self.new.fail_after = True
+        self.deliver()
+        self.new.fail_after, self.new.refuse = False, {"r1"}
+        self.deliver()
+        self.erase("r1")
+        self.deliver()
+        self.assertEqual(len(self.new.events), 1)
+        self.assertEqual([row[:2] for row in self.box.refused("acme", NEW)], [("r1", "erase")])
+
+    def copied(self):
+        """An erased event with a second ID that a late worker told."""
+        self.put("r1")
+        self.deliver()
+        self.erase("r1")
+        self.deliver()
+        self.add_copy(self.db)
+
+    def add_copy(self, db):
+        with db:
+            db.execute("INSERT INTO memory_copies SELECT number, 'new', 'copy' FROM memory_items WHERE kind = 'event'")
+            db.execute("UPDATE memory_deliveries SET state = 'waiting', next_at = 0, attempts = attempts + 1 WHERE backend = 'new' "
+                       "AND number = (SELECT number FROM memory_items WHERE kind = 'erase')")
+
+    def test_11_a_hit_with_another_id_of_an_erased_event_is_wrong(self):
+        self.copied()
+        self.new.answer = Found((Hit("copy", SCOPE),))
+        shadow = self.shadow()
+        shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now())
+        shadow.close()
+        self.assertEqual(self.comparisons()[-1][2:], (1, 0))
+
+    def test_09_a_copy_that_is_told_during_a_check_is_not_forgotten(self):
+        self.put("r1")
+        self.deliver()
+        self.erase("r1")
+        self.deliver()
+        test = self
+
+        class Told(Service):
+            def fetch(self, *words):
+                db = test.connect()
+                test.add_copy(db)
+                db.close()
+                test.new.events["acme", "copy"] = event("note r1")
+                return None
+
+        self.assertEqual(self.box.reconcile("acme", NEW, Told()).checked, 0)
+        self.deliver()
+        self.assertEqual(self.new.events, {})
+
     def test_09_each_known_copy_is_checked(self):
         self.put("r1")
         self.deliver()
