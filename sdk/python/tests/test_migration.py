@@ -673,6 +673,31 @@ class Moves(unittest.TestCase):
         self.assertTrue(shadow.close())
         self.assertIsNone(self.box.route("acme"))
 
+    def test_11_an_erased_hit_stays_wrong_while_it_is_erased_again(self):
+        self.put("r1")
+        self.deliver()
+        self.erase("r1")
+        self.deliver()
+        stored = self.old.ids["acme", "r1"]
+        self.old.events["acme", stored] = event("note r1")
+        self.box.reconcile("acme", OLD, self.old, repair=True)
+        self.assertEqual(self.box.status("acme", OLD).waiting, 1)
+        shadow = self.shadow()
+        shadow.compare("acme", OLD, NEW, SCOPE, "note", Found((Hit(stored, SCOPE),)), **now())
+        shadow.close()
+        self.assertIsNone(self.box.route("acme"))
+
+    def test_12_comparisons_from_before_a_change_do_not_count(self):
+        shadow = self.shadow()
+        for asked_at in (self.now - 1, self.now + 1):
+            shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), asked_at=asked_at, took_ms=1)
+        # The reads do not come from there.
+        shadow.compare("acme", NEW, OLD, SCOPE, "x", Found(()), **now())
+        shadow.close()
+        self.assertEqual(len(self.comparisons()), 1)
+        self.box.disable("acme", NEW)
+        self.assertEqual(self.comparisons(), [])
+
     def test_11_a_late_finding_does_not_stop_another_backend(self):
         self.box.stop_reads("acme", reason="a hit from before the switch", only_from=NEW)
         self.assertEqual(self.box.route("acme"), OLD)

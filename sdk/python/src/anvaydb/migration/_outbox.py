@@ -405,10 +405,12 @@ class Outbox:
             if state == "refused" and kind == "event" and erase is not None:
                 state = "skipped"
             noted = self._db.execute(
-                "UPDATE memory_deliveries SET state = ?, stored_id = ?, note = ?, unsure = ?, settled_at = ? "
+                "UPDATE memory_deliveries SET state = ?, stored_id = ?, note = ?, unsure = ?, "
+                # If an erasure is repeated and refused, the time of the first one stays.
+                "settled_at = COALESCE(?, settled_at) "
                 # If the lease has ended and another worker took it, that one notes the result.
                 "WHERE number = ? AND backend = ? AND state = 'waiting' AND attempts = ?",
-                (state, stored_id, note, unsure, self._clock(), number, name, attempts),
+                (state, stored_id, note, unsure, self._clock() if state == "done" else None, number, name, attempts),
             ).rowcount
             if noted and kind == "erase" and state == "done":
                 # Only a check can say that something left over is gone.
@@ -456,9 +458,10 @@ class Outbox:
         """Accepts that a backend never gets what it refused. This is a gap that stays."""
         with self._own():
             skipped = self._db.execute(
-                "UPDATE memory_deliveries SET state = 'skipped', note = ?, problem = NULL WHERE backend = ? AND state = 'refused' "
+                "UPDATE memory_deliveries SET state = 'skipped', note = ?, problem = NULL, settled_at = ? "
+                "WHERE backend = ? AND state = 'refused' "
                 "AND number IN (SELECT number FROM memory_items WHERE tenant = ? AND key = ?)",
-                (reason, backend, tenant, key),
+                (reason, self._clock(), backend, tenant, key),
             ).rowcount
             if not skipped:
                 raise LookupError(f"{backend} did not refuse {key}")
@@ -595,9 +598,9 @@ class Outbox:
 
     # ----- Reads -----
 
-    def _route(self, tenant: str) -> tuple[int, str | None]:
+    def _route(self, tenant: str) -> tuple[int, str | None, float]:
         row = self._db.execute(
-            "SELECT id, backend FROM memory_reads WHERE tenant = ? ORDER BY id DESC LIMIT 1", (tenant,)
+            "SELECT id, backend, changed_at FROM memory_reads WHERE tenant = ? ORDER BY id DESC LIMIT 1", (tenant,)
         ).fetchone()
         if row is None:
             raise LookupError(f"start_reads was not called for {tenant}")
@@ -646,7 +649,7 @@ class Outbox:
             self._read_from(tenant, to, reason)
 
     def _obstacles(self, tenant: str, to: str, comparisons: int, check_age: float) -> list[str]:
-        route, _ = self._route(tenant)
+        route, _, changed_at = self._route(tenant)
         holds_history = self.backends(tenant).get(to)
         if holds_history is None:
             return [f"{to} is not enabled for {tenant}"]
@@ -657,7 +660,6 @@ class Outbox:
         history = self._one("SELECT last_number FROM memory_history WHERE tenant = ?", tenant)
         if history is None and not holds_history:
             reasons.append("the history is not closed")
-        changed_at = self._one("SELECT changed_at FROM memory_reads WHERE id = ?", route)
         check = self._db.execute(
             "SELECT watermark, started_at FROM memory_checks WHERE tenant = ? AND backend = ? ORDER BY id DESC LIMIT 1",
             (tenant, to),
@@ -706,10 +708,11 @@ class Outbox:
                 "WHERE tenant = ? AND backend = ? AND state IN ('waiting', 'refused')",
                 (tenant, backend),
             )
-            # What it had may be deleted now, so no earlier check counts.
+            # What it had may be deleted now, so no earlier check or comparison counts.
             self._db.execute(
                 "UPDATE memory_deliveries SET checked_at = NULL, problem = NULL WHERE tenant = ? AND backend = ?",
                 (tenant, backend),
             )
-            self._db.execute("DELETE FROM memory_checks WHERE tenant = ? AND backend = ?", (tenant, backend))
+            for table in ("memory_checks", "memory_comparisons"):
+                self._db.execute(f"DELETE FROM {table} WHERE tenant = ? AND backend = ?", (tenant, backend))
             self._db.execute("DELETE FROM memory_backends WHERE tenant = ? AND backend = ?", (tenant, backend))
