@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -85,6 +86,32 @@ class Release(unittest.TestCase):
             self.assertNotIn(files.IMAGE, step)
         self.assertIn("guide.py --published", workflow)
         self.assertIn(f"IMAGE: {files.IMAGE}\n", workflow)
+
+    def test_following_the_guide_removes_only_what_it_made(self):
+        class Lab:
+            """Stands in for Docker. The one step prints an id and fails."""
+
+            docker = ["docker"]
+
+            def __init__(self, listed: str, holder: str):
+                self.listed, self.holder, self.removed = listed, holder, []
+
+            def run(self, *args, check=True):
+                if "rm" in args:
+                    self.removed.append(args)
+                output = self.holder if args[0] == "inspect" else self.listed if args[0] in ("ps", "volume") else ""
+                return subprocess.CompletedProcess(args, 0, output)
+
+        steps = ["echo made-by-the-guide", "exit 3"]
+        for listed, holder, error, removed in (
+            (f"other\n{guide.NAME}\n", "", "already", 0),
+            (f"{guide.NAME}-2\n", "made-by-another", "exit 3", 0),
+            ("", "made-by-the-guide", "exit 3", 2),
+        ):
+            lab = Lab(listed, holder)
+            with self.assertRaisesRegex(AssertionError, error):
+                guide.follow(lab, steps)
+            self.assertEqual(len(lab.removed), removed)
 
 
 # Also run with the container, whose results are kept as evidence.
