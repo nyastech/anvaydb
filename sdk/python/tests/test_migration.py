@@ -960,7 +960,7 @@ class Moves(unittest.TestCase):
             self.box.reconcile("acme", NEW, self.new)
         with self.assertRaises(NotReady) as caught:
             self.box.switch_reads("acme", NEW, reason="test", comparisons=0)
-        self.assertIn("reconciled", str(caught.exception))
+        self.assertIn("the last check of new did not end", str(caught.exception))
 
     def test_07_a_doubt_that_comes_while_an_event_is_taken_is_kept(self):
         self.put("h1")
@@ -1057,6 +1057,18 @@ class Moves(unittest.TestCase):
         shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now())
         self.assertTrue(shadow.close())
         self.assertEqual(self.db.execute("SELECT backend FROM memory_wrong_hits").fetchall(), [(NEW,)])
+
+    def test_14_what_was_asked_before_a_service_was_enabled_is_not_sent_to_it(self):
+        asked = []
+        self.new.recall = lambda *words: asked.append(words) or Found(())
+        before = now()
+        self.box.disable("acme", NEW)
+        Outbox(self.db).enable("acme", NEW, holds_history=False)
+        for words in (before, now()):
+            shadow = Shadow(self.connect, {OLD: self.old, NEW: self.new})
+            shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **words)
+            self.assertTrue(shadow.close())
+        self.assertEqual((len(asked), len(self.comparisons())), (1, 1))
 
     def test_14_an_id_that_arrives_after_the_end_is_kept(self):
         self.put("r1")

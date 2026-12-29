@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS memory_copies (
 CREATE INDEX IF NOT EXISTS memory_copy ON memory_copies (backend, stored_id);
 CREATE TABLE IF NOT EXISTS memory_backends (
     tenant TEXT NOT NULL, backend TEXT NOT NULL, holds_history INTEGER NOT NULL,
-    enabled TEXT NOT NULL,
+    enabled TEXT NOT NULL, enabled_at REAL NOT NULL,
     PRIMARY KEY (tenant, backend)
 );
 CREATE TABLE IF NOT EXISTS memory_history (
@@ -234,8 +234,8 @@ class Outbox:
                     raise ValueError(f"{backend} is enabled for {tenant} with another holds_history")
                 return
             self._db.execute(
-                "INSERT INTO memory_backends VALUES (?, ?, ?, ?)",
-                (tenant, backend, holds_history, secrets.token_hex(8)),
+                "INSERT INTO memory_backends VALUES (?, ?, ?, ?, ?)",
+                (tenant, backend, holds_history, secrets.token_hex(8), self._clock()),
             )
             # Not what is erased, since that has no content any more. If it was enabled before, it
             # keeps what it has.
@@ -839,11 +839,13 @@ class Outbox:
         if history is None and not holds_history:
             reasons.append("the history is not closed")
         check = self._db.execute(
-            "SELECT watermark, started_at FROM memory_checks WHERE tenant = ? AND backend = ? AND checked IS NOT NULL ORDER BY id DESC LIMIT 1",
+            "SELECT watermark, started_at, checked FROM memory_checks WHERE tenant = ? AND backend = ? ORDER BY id DESC LIMIT 1",
             (tenant, to),
         ).fetchone()
         if check is None or check[0] < (history or 0) or check[1] < changed_at or self._clock() - check[1] > check_age:
             reasons.append(f"{to} was not reconciled lately")
+        elif check[2] is None:
+            reasons.append(f"the last check of {to} did not end")
         else:
             unchecked = self._one(
                 "SELECT COUNT(*) FROM memory_deliveries d JOIN memory_items i ON i.number = d.number "

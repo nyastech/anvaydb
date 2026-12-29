@@ -127,6 +127,10 @@ class Shadow:
         if other not in outbox.backends(tenant):
             return
         since = outbox._require(tenant, other)
+        enabled_at = outbox._one("SELECT enabled_at FROM memory_backends WHERE tenant = ? AND backend = ?", tenant, other)
+        if enabled_at is None or enabled_at > asked.asked_at:
+            # The tenant had not agreed yet when this was asked.
+            return
         route, reads_from, changed_at = outbox._route(tenant)
         if reads_from != asked.serving or changed_at > asked.asked_at:
             # It is from before the last change, so it says nothing about the time since.
