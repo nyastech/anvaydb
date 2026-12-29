@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
@@ -74,31 +75,119 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-class Model:
-    """An endpoint that accepts `POST /chat/completions`."""
+class Endpoint:
+    """Where a model is, and what it costs. The key goes nowhere else."""
 
     def __init__(self, purpose: str, config: dict, ledger: Ledger):
         url = urllib.parse.urlsplit(config["url"])
         if url.scheme != "https" and url.hostname not in ("127.0.0.1", "::1", "localhost"):
             raise ValueError(f"the {purpose} needs https, unless it is on this machine")
-        if refused := FIXED & config["options"].keys():
-            raise ValueError(f"the options of the {purpose} cannot set {sorted(refused)}")
         self.purpose, self.config, self.ledger = purpose, config, ledger
         self.key = os.environ[config["key_env"]] if config.get("key_env") else None
         self.opener = urllib.request.build_opener(_NoRedirect)
+
+    def send(self, body: bytes, timeout: float) -> bytes:
+        headers = {"Content-Type": "application/json"} | ({"Authorization": f"Bearer {self.key}"} if self.key else {})
+        request = urllib.request.Request(self.config["url"], body, headers)
+        with self.opener.open(request, timeout=timeout) as reply:
+            return reply.read()
+
+
+class Gateway(Endpoint):
+    """The server sends its texts to be embedded here, so that each call is counted before it is made,
+    also those that the server repeats."""
+
+    SECONDS = 60
+
+    def __init__(self, config: dict, ledger: Ledger):
+        super().__init__("embedding", config, ledger)
+        #: Why no call can succeed any more.
+        self.problem: Exception | None = None
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                status, content = outer.forward(self.rfile.read(int(self.headers["Content-Length"])))
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(content)))
+                    self.end_headers()
+                    self.wfile.write(content)
+                except OSError:
+                    # The server waits for the vector of a question for less than a second.
+                    self.close_connection = True
+
+            def log_message(self, *_):
+                pass
+
+        self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        self.url = f"http://127.0.0.1:{self.server.server_port}/v1/embeddings"
+        threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
+
+    def forward(self, body: bytes) -> tuple[int, bytes]:
+        # No token is shorter than a byte.
+        cost = lambda tokens: tokens * self.config["usd_per_million_tokens"] / 1e6
+        try:
+            call = self.ledger.reserve(cost(len(body)), self.purpose)
+        except LimitReached as error:
+            self.problem = error
+            return 503, b"{}"
+        try:
+            content = self.send(body, self.SECONDS)
+            usage = json.loads(content).get("usage") or {}
+        except urllib.error.HTTPError as error:
+            if error.code in (401, 403, 404):
+                self.problem = ModelFailed(f"embedding: status {error.code}")
+            return error.code, b"{}"
+        except (OSError, ValueError, AttributeError, http.client.HTTPException):
+            return 503, b"{}"
+        if isinstance(tokens := usage.get("prompt_tokens"), int) and tokens >= 0:
+            self.ledger.settle(call, cost(tokens), usage)
+        return 200, content
+
+    def check(self) -> None:
+        if self.problem:
+            raise self.problem
+
+    def close(self) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class Model(Endpoint):
+    """An endpoint that accepts `POST /chat/completions`."""
+
+    def __init__(self, purpose: str, config: dict, ledger: Ledger):
+        super().__init__(purpose, config, ledger)
+        if refused := FIXED & config["options"].keys():
+            raise ValueError(f"the options of the {purpose} cannot set {sorted(refused)}")
+        #: It has answered with these settings.
+        self.worked = False
 
     def _cost(self, tokens_in: int, tokens_out: int) -> float:
         prices = self.config["usd_per_million_tokens"]
         return (tokens_in * prices["input"] + tokens_out * prices["output"]) / 1e6
 
     def _once(self, body: bytes) -> tuple[str, dict]:
-        headers = {"Content-Type": "application/json"} | ({"Authorization": f"Bearer {self.key}"} if self.key else {})
-        request = urllib.request.Request(self.config["url"], body, headers)
-        with self.opener.open(request, timeout=self.config["timeout_s"]) as reply:
-            found = json.load(reply)
+        found = json.loads(self.send(body, self.config["timeout_s"]))
         return found["choices"][0]["message"]["content"] or "", found.get("usage") or {}
 
-    def ask(self, prompt: str) -> str:
+    def _refusal(self, status: int, is_probe: bool) -> Exception:
+        """A prompt can be too long, for example. But a wrong setting is refused in the same way, for every prompt.
+        So a harmless one shows which it is."""
+        failure = ModelFailed(f"{self.purpose}: status {status}")
+        if is_probe:
+            return failure
+        if not self.worked:
+            try:
+                self.ask("Say yes.", is_probe=True)
+            except (ModelFailed, NoAnswer):
+                return failure
+        return NoAnswer(str(failure))
+
+    def ask(self, prompt: str, is_probe: bool = False) -> str:
         """Tries again after a failure, a few times. Each try counts in full."""
         output = self.config["max_output_tokens"]
         fields = {"model": self.config["model"], "messages": [{"role": "user", "content": prompt}]}
@@ -114,7 +203,7 @@ class Model:
             except urllib.error.HTTPError as error:
                 # Such as a prompt that is too long. A refused key or model stays refused for all.
                 if error.code in (400, 413, 422):
-                    raise NoAnswer(f"{self.purpose}: status {error.code}") from error
+                    raise self._refusal(error.code, is_probe) from error
                 failure = ModelFailed(f"{self.purpose}: status {error.code}")
                 if error.code < 500 and error.code not in (408, 429):
                     break
@@ -124,6 +213,7 @@ class Model:
                 late = isinstance(getattr(error, "reason", error), TimeoutError)
                 failure = (NoAnswer if late else ModelFailed)(f"{self.purpose}: {'too late' if late else repr(error)}")
             else:
+                self.worked = True
                 counts = usage.get("prompt_tokens"), usage.get("completion_tokens")
                 known = all(isinstance(count, int) and count >= 0 for count in counts)
                 self.ledger.settle(call, self._cost(*counts) if known else most, usage)

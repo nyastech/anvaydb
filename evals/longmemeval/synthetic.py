@@ -64,6 +64,8 @@ def _item(number: int, kind: str, sessions: int, chance: random.Random) -> dict:
 
 def read(prompt: str) -> str:
     """Answers from the records alone, by the time that each has."""
+    if "Records:\n" not in prompt:
+        return "Yes."
     records, question = prompt.split("Records:\n")[1].split("\n\nToday is ")
     question = question.split("Question: ")[1]
     known: dict[str, list] = {}
@@ -102,6 +104,7 @@ class Models:
         self.prompts: dict[str, list[str]] = {"reader": [], "judge": [], "embedding": []}
         # The names of the models, in the order of the calls.
         self.order: list[str] = []
+        self.embedded = 0
         self.behave, self.lock = behave, threading.Lock()
         outer = self
 
@@ -135,9 +138,11 @@ class Models:
             texts = [body["input"]] if isinstance(body["input"], str) else body["input"]
             with self.lock:
                 self.prompts["embedding"] += texts
+                self.embedded += 1
             if self.behave:
                 self.behave("embedding", texts)
-            return 200, {"data": [{"index": place, "embedding": embed(text)} for place, text in enumerate(texts)]}
+            return 200, {"data": [{"index": place, "embedding": embed(text)} for place, text in enumerate(texts)],
+                         "usage": {"prompt_tokens": sum(map(len, texts)) // 4}}
         name, prompt = body["model"].split("/")[-1], body["messages"][0]["content"]
         name = "reader" if name == "reader" else "judge"
         with self.lock:

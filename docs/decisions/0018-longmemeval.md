@@ -19,7 +19,7 @@ Status: accepted for phase 8. The run with all questions needs its own approval.
 ## How it is scored
 - The judge's prompts, and how its reply becomes a label, are those of the official evaluator. A report is `comparable`
   only with its judge, `gpt-4o-2024-08-06`, set as there, and 500 questions.
-- A question counts as wrong if the reader refuses it, takes too long or answers nothing, or if AnvayDB refuses
+- A question counts as wrong if the reader refuses it but not a harmless prompt with the same settings, takes too long or answers nothing, or if AnvayDB refuses
   something of it. It is listed, and none is left out.
 - **A model that is out of order stops the run**, such as one with a wrong key, too many requests or no connection. That
   says nothing about the questions, and must not become a low score. No other model takes its place. The run can go on
@@ -34,5 +34,5 @@ Status: accepted for phase 8. The run with all questions needs its own approval.
   afterwards. A call that was cut off, or failed, counts in full.
 - No token is shorter than a byte, so the size of a text in bytes is more than its tokens. This makes the reserve about
   four times too high for English, and a run can stop early.
-- The server calls the embedding model itself. The harness counts all texts in bytes for that, and does not see
-  calls that the server repeats.
+- The server sends the texts that it embeds through the harness, which counts each call in the same way, also those
+  that the server repeats. Only the harness has the key.

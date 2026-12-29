@@ -916,24 +916,27 @@ def check_suggestions(workload: dict, answers: list, metrics: dict) -> list[str]
 
 
 def check_evals(workload: dict, rows: list, metrics: dict) -> list[str]:
-    """Each answer holds how it was made, the type of its question, whether that has no answer,
+    """Each answer holds how it was made, the number and type of its question, whether that has no answer,
     whether the answer was in what the reader got, and whether it was scored as correct."""
     names = workload["backends"] + workload["controls"]
-    if not all(len(row) == 5 and row[0] in names and all(type(value) is bool for value in row[2:]) for row in rows):
+    if not all(len(row) == 6 and row[0] in names and all(type(value) is bool for value in row[3:]) for row in rows):
         return ["raw report holds an unusable answer"]
-    asked = lambda name: sorted((kind, none) for backend, kind, none, *_ in rows if backend == name)
+    asked = {name: sorted(tuple(row[1:4]) for row in rows if row[0] == name) for name in names}
+    first = asked[names[0]]
+    kinds = [(kind, none) for _, kind, none in first]
     # The six types and those without an answer are equally many.
-    each = {kind: asked(names[0]).count(kind) for kind in asked(names[0])}
-    if any(asked(name) != asked(names[0]) for name in names) or sorted(each.values()) != [workload["questions"] // 7] * 7:
+    even = sorted(kinds.count(kind) for kind in set(kinds)) == [workload["questions"] // 7] * 7
+    whole = [number for number, *_ in first] == list(range(workload["questions"]))
+    if not even or not whole or any(each != first for each in asked.values()):
         return ["raw report does not hold each question for each backend"]
-    needed = [row for row in rows if not row[2]]
+    needed = [row for row in rows if not row[3]]
     whole = [correct for backend, *_, correct in rows if backend == "full-history"]
     return unlike(metrics, {
         "eval_questions": workload["questions"],
         "eval_backends": len(workload["backends"]),
         "eval_missing": len(names) * workload["questions"] - len(rows),
-        "eval_label_mismatches": sum(correct is not (none or there) for _, _, none, there, correct in rows),
-        "eval_missed_evidence": sum(backend in workload["backends"] and not there for backend, _, _, there, _ in needed),
+        "eval_label_mismatches": sum(correct is not (none or there) for *_, none, there, correct in rows),
+        "eval_missed_evidence": sum(backend in workload["backends"] and not there for backend, *_, there, _ in needed),
         "eval_no_memory_correct": sum(backend == "no-memory" and correct for backend, *_, correct in needed),
         "eval_full_history_accuracy": sum(whole) / len(whole),
     })

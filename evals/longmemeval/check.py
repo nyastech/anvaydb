@@ -22,7 +22,7 @@ import run
 import score
 import synthetic
 from dataset import FIELDS, TYPES, Key, Unusable, load
-from memory import Client, full_history
+from memory import Client, Server, full_history
 from models import Ledger, LimitReached, ModelFailed
 
 WORKLOAD = Path(__file__).resolve().parents[2] / "verification/V13a/workload.toml"
@@ -167,18 +167,21 @@ def scores_are_right(_: Path) -> None:
 
 def failures_count_as_wrong(server: Path) -> None:
     def behave(name: str, number: int):
-        if name == "reader" and number == 3:
+        if name == "reader" and number == 4:
             sleep(1)
-        return {1: (400, ""), 2: (200, "")}.get(number) if name == "reader" else None
+        # The second only asks whether the reader works at all.
+        return {1: (400, ""), 3: (200, "")}.get(number) if name == "reader" else None
 
     with Lab(server, synthetic.make(7, 3, 13), behave) as lab:
-        config = synthetic.config(lab.models.url, ["full-history"], workers=1, judge_again=0)
+        config = synthetic.config(lab.models.url, ["full-history"], workers=1)
         config["reader"] |= {"timeout_s": 0.3, "tries": 1}
         total = run.execute(config, lab.dataset, lab.output, server)["backends"]["full-history"]
         require((total["questions"], total["failed"], total["accuracy"]) == (7, 3, 4 / 7), total)
         errors = [each["error"] for each in lab.lines("answers.jsonl") if each["error"]]
         require(errors == ["reader: status 400", "the reader answered nothing", "reader: too late"], errors)
-        require(len(lab.models.prompts["judge"]) == 4, "a missing answer was judged")
+        require(len(lab.models.prompts["judge"]) == 8, "a missing answer was judged")
+        report = json.loads((lab.output / "report.json").read_text())
+        require(report["judged_again"] == {"answers": 4, "changed": 0}, "a missing answer passes for judged again")
         require(len(lab.lines("hypotheses-full-history.jsonl")) == 7, "a question is missing")
 
 
@@ -194,6 +197,10 @@ def broken_models_stop_the_run(server: Path) -> None:
             lab.models.behave = None
             total = lab.run(["full-history"], workers=1)
             require(total["backends"]["full-history"]["accuracy"] == 1 and not total["comparable"], total)
+    # A wrong setting is refused like a prompt that is too long, but for every prompt.
+    with Lab(server, synthetic.make(2, 3, 15), lambda name, _: (400, "")) as lab:
+        refused(ModelFailed, lambda: lab.run(["full-history"], workers=1))
+        require(not (lab.output / "answers.jsonl").exists(), "a wrong setting was held against a question")
     official = {"model": score.JUDGE, "max_output_tokens": 10, "options": {"temperature": 0}}
     require(score.is_official(official, 500), "the official judge")
     for change, count in (({}, 7), ({"model": "other"}, 500), ({"options": {"temperature": 1}}, 500)):
@@ -228,6 +235,12 @@ def spending_stays_within_its_limit(server: Path) -> None:
         config["embedding"]["usd_per_million_tokens"] = 1000
         refused(LimitReached, lambda: run.execute(config, lab.dataset, lab.output, server))
         require(not lab.models.prompts["embedding"], "vectors beyond the limit")
+    with Lab(server, synthetic.make(2, 3, 16)) as lab:
+        lab.run(["hybrid"])
+        paid = [call["usage"]["prompt_tokens"] for call in lab.lines("spending.jsonl") if "prompt_tokens" in call.get("usage", {})]
+        # Also the questions, and the texts that only show whether the vectors are there.
+        made = sum(len(lab.models.prompts[name]) for name in ("reader", "judge")) + lab.models.embedded
+        require(len(paid) == made, (len(paid), made))
     with Lab(server, synthetic.make(1, 3, 16), lambda name, number: (503, "")) as lab:
         refused(ModelFailed, lambda: lab.run(["no-memory"]))
         calls = lab.lines("spending.jsonl")
@@ -283,6 +296,11 @@ def runs_go_on_without_asking_twice(server: Path) -> None:
 
 def stopping_by_hand(server: Path) -> None:
     """Ctrl-C reaches all programs of a terminal."""
+    with tempfile.TemporaryDirectory() as folder:
+        started = Server(server, Path(folder), None)
+        apart = os.getpgid(started.process.pid) != os.getpgid(0)
+        started.stop()
+        require(apart, "Ctrl-C would reach the server")
     with Lab(server, synthetic.make(21, 3, 20), lambda name, _: sleep(0.2) if name == "reader" else None) as lab:
         file = lab.dataset.with_name("config.json")
         file.write_text(json.dumps(synthetic.config(lab.models.url, ["lexical"], workers=2)))
@@ -352,12 +370,12 @@ def measure(server: Path) -> dict:
         given |= {("full-history", history.alias): full_history(history).context for history, _ in pairs}
         sent = [json.dumps(entry, default=str) for _, entry in log]
         leaked = leaks(items, sent + lab.models.prompts["reader"] + lab.models.prompts["embedding"])
-    rows = []
+    rows, places = [], {item["question_id"]: place for place, item in enumerate(items)}
     for answer in answers:
         key = keys[answer["alias"]]
         there = all(part in given.get((answer["backend"], answer["alias"]), "") for part in key.answer.split(" and "))
-        rows.append([answer["backend"], key.kind, key.has_no_answer, there, labels[answer["backend"], answer["alias"]]])
-    asked = [row for row in rows if not row[2]]
+        rows.append([answer["backend"], places[key.question_id], key.kind, key.has_no_answer, there, labels[answer["backend"], answer["alias"]]])
+    asked = [row for row in rows if not row[3]]
     return {
         "evals": rows, "report": report,
         "metrics": {
@@ -365,9 +383,9 @@ def measure(server: Path) -> dict:
             "eval_backends": len(workload["backends"]),
             "eval_missing": len(backends) * len(items) - len(rows),
             "eval_leaks": leaked,
-            "eval_label_mismatches": sum(correct is not (none or there) for _, _, none, there, correct in rows),
-            "eval_missed_evidence": sum(row[0] in workload["backends"] and not row[3] for row in asked),
-            "eval_no_memory_correct": sum(row[0] == "no-memory" and row[4] for row in asked),
+            "eval_label_mismatches": sum(correct is not (none or there) for *_, none, there, correct in rows),
+            "eval_missed_evidence": sum(row[0] in workload["backends"] and not row[4] for row in asked),
+            "eval_no_memory_correct": sum(row[0] == "no-memory" and row[5] for row in asked),
             "eval_full_history_accuracy": report["backends"]["full-history"]["accuracy"],
         },
     }

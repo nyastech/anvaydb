@@ -22,7 +22,7 @@ from pathlib import Path
 import memory
 import score
 from dataset import History, Key, Unusable, load
-from models import Ledger, LimitReached, Model, ModelFailed, NoAnswer, complete_lines
+from models import Gateway, Ledger, LimitReached, Model, ModelFailed, NoAnswer, complete_lines
 
 # What the server accepts.
 MOST = {"events": 50, "context_bytes": 262_144}
@@ -62,6 +62,7 @@ class Run:
     def __init__(self, config: dict, output: Path, server: Path, client_class=memory.Client):
         self.config, self.server, self.client_class = config, server, client_class
         self.ledger = Ledger(output / "spending.jsonl", config["usd_limit"])
+        self.embedding = Gateway(config["embedding"], self.ledger) if config["embedding"] else None
         self.reader = Model("reader", config["reader"], self.ledger)
         self.judge = Model("judge", config["judge"], self.ledger)
         self.found, self.answers, self.labels = (
@@ -84,12 +85,7 @@ class Run:
             return memory.Found()
         if backend == "full-history":
             return memory.full_history(history)
-        embedding = self.config["embedding"] if backend == "hybrid" else None
-        if embedding:
-            # The server makes these calls. No token is shorter than a byte.
-            size = sum(len(text.encode()) + 16 for each in history.sessions for _, _, text in each.turns)
-            most = (size + len(history.question.encode())) * embedding["usd_per_million_tokens"] / 1e6
-            self.ledger.reserve(most, "embedding")
+        embedding = self.embedding if backend == "hybrid" else None
         return memory.recall(history, self.server, embedding, self.config["limits"], self.client_class)
 
     def answer(self, backend: str, history: History) -> None:
@@ -147,7 +143,7 @@ class Run:
         self.side_by_side([
             (self.judge_one, answer, keys[answer["alias"]], turn)
             for answer in list(self.answers.all) for turn in (0, 1)
-            if (turn == 0 or answer["alias"] in again) and (answer["backend"], answer["alias"], turn) not in had
+            if (turn == 0 or (answer["alias"] in again and answer["error"] is None)) and (answer["backend"], answer["alias"], turn) not in had
         ])
 
 
@@ -230,10 +226,18 @@ def carry_out(config: dict, pairs: list, checksum: str, output: Path, server: Pa
         raise Unusable(f"{output} has a run with other settings, data or programs")
     file.write_text(json.dumps(now, indent=2) + "\n")
     run = Run(config, output, server, client_class)
+    try:
+        return go_on(run, pairs, output)
+    finally:
+        if run.embedding:
+            run.embedding.close()
+
+
+def go_on(run: Run, pairs: list, output: Path) -> dict:
     run.answer_all([history for history, _ in pairs])
     keys = {history.alias: key for history, key in pairs}
     # In the format of the official evaluator.
-    for name in config["backends"]:
+    for name in run.config["backends"]:
         lines = [
             json.dumps({"question_id": keys[each["alias"]].question_id, "hypothesis": each["answer"]})
             for each in run.answers.all if each["backend"] == name
@@ -251,8 +255,9 @@ def main() -> int:
         parser.add_argument(f"--{name}", type=Path, required=True)
     parser.add_argument("--server", type=Path, default=Path("target/release/anvaydb"))
     options = parser.parse_args()
-    # So that the servers are stopped then too.
-    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    # So that the servers are stopped then too. A shell lets programs in the background ignore the first.
+    for name in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(name, signal.default_int_handler)
     try:
         config = json.loads(options.config.read_text())
         result = execute(config, options.dataset, options.output, options.server.resolve())

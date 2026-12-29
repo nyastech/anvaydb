@@ -690,8 +690,8 @@ class GateTest(unittest.TestCase):
         workload = {"backends": ["lexical"], "controls": ["full-history", "no-memory"], "questions": 7}
         kinds = [(kind, False) for kind in "abcdef"] + [("a", True)]
         rows = [
-            [backend, kind, none, found, found or none]
-            for backend in ("lexical", "full-history", "no-memory") for kind, none in kinds
+            [backend, number, kind, none, found, found or none]
+            for backend in ("lexical", "full-history", "no-memory") for number, (kind, none) in enumerate(kinds)
             for found in [not none and (backend == "full-history" or (backend, kind) == ("lexical", "a"))]
         ]
         metrics = {
@@ -702,11 +702,14 @@ class GateTest(unittest.TestCase):
         self.assertEqual(check(rows), [])
         for name in metrics:
             self.assertIn(name, check(rows, metrics | {name: metrics[name] + 1})[0])
-        self.assertIn("eval_label_mismatches", check([rows[0][:4] + [False], *rows[1:]])[0])
-        self.assertIn("eval_no_memory_correct", "".join(check(rows[:14] + [["no-memory", "a", False, True, True]] + rows[15:])))
+        self.assertIn("eval_label_mismatches", check([rows[0][:5] + [False], *rows[1:]])[0])
+        self.assertIn("eval_no_memory_correct", "".join(check(rows[:14] + [["no-memory", 0, "a", False, True, True]] + rows[15:])))
         self.assertIn("each question", check(rows[1:])[0])
         self.assertIn("each question", check(rows + rows[:1])[0])
-        self.assertIn("unusable answer", check([rows[0][:4] + [1], *rows[1:]])[0])
+        self.assertIn("unusable answer", check([rows[0][:5] + [1], *rows[1:]])[0])
+        # One twice and another of its type not at all.
+        double = [[backend, 0 if number == 1 else number, *more] for backend, number, *more in rows]
+        self.assertIn("each question", check(double)[0])
 
     def test_vector_reports_must_support_their_metrics(self):
         workload = {"runs": 2, "selectivity": ["largest", "smallest"], "queries_per_group": 5, "workspaces": 10}

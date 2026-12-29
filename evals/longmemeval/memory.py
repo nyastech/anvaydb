@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from dataset import History
+from models import Gateway
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sdk/python/src"))
 from anvaydb import AnvayError, Client, Pack  # noqa: E402
@@ -45,15 +46,15 @@ def as_line(time: str, role_and_text: str) -> str:
 
 
 class Server:
-    def __init__(self, binary: Path, folder: Path, embedding: dict | None):
+    def __init__(self, binary: Path, folder: Path, embedding: Gateway | None):
         self.token = secrets.token_hex(32)
         command = [binary, "serve", "--data-dir", folder / "data", "--profile", "demo", "--listen", "127.0.0.1:0"]
-        for name in ("url", "model", "dimension") if embedding else ():
-            command += [f"--embedding-{name}", str(embedding[name])]
+        if embedding:
+            command += ["--embedding-url", embedding.url]
+            for name in ("model", "dimension"):
+                command += [f"--embedding-{name}", str(embedding.config[name])]
         env = {name: value for name, value in os.environ.items() if not name.startswith("ANVAY_")}
         env["ANVAY_DEMO_TOKEN"] = self.token
-        if embedding and embedding.get("key_env"):
-            env["ANVAY_EMBEDDING_KEY"] = os.environ[embedding["key_env"]]
         self.process = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env,
             # Ctrl-C is for the harness, which stops the server itself.
@@ -87,10 +88,12 @@ def ingest(client: Client, history: History) -> tuple[dict[str, str], float]:
     return sessions, time.monotonic() - started
 
 
-def wait_until_found(client: Client, server: Server, semantic: str) -> float:
+def wait_until_found(client: Client, server: Server, embedding: Gateway | None) -> float:
     """The question is asked only once the search has every event, and every vector if there are any."""
-    started, state = time.monotonic(), "no answer"
+    started, state, semantic = time.monotonic(), "no answer", "ok" if embedding else "off"
     while time.monotonic() - started < INDEX_SECONDS:
+        if embedding:
+            embedding.check()
         try:
             pack = client.recall(SCOPE, "ready", include=["events"], limits={"events": 1}, timeout=60)
             if pack.up_to_date and pack.semantic == semantic:
@@ -104,7 +107,7 @@ def wait_until_found(client: Client, server: Server, semantic: str) -> float:
     raise SetupFailed(f"the search did not catch up: {state}")
 
 
-def ask(client: Client, question: str, limits: dict, semantic: str) -> tuple[Pack, dict]:
+def ask(client: Client, question: str, limits: dict, embedding: Gateway | None) -> tuple[Pack, dict]:
     """Words alone must not pass for a search by meaning, so a slow provider is asked again."""
     for number in range(1, RECALL_TRIES + 1):
         started = time.monotonic()
@@ -113,21 +116,22 @@ def ask(client: Client, question: str, limits: dict, semantic: str) -> tuple[Pac
             max_text_bytes=limits["context_bytes"], timeout=60,
         )
         took = time.monotonic() - started
-        if pack.semantic == semantic:
+        if pack.semantic == ("ok" if embedding else "off"):
             return pack, {"recall_ms": round(took * 1000, 3), "recall_tries": number}
+        if embedding:
+            embedding.check()
         time.sleep(0.2 * number)
     raise SetupFailed(f"the search by meaning was {pack.semantic}, {RECALL_TRIES} times")
 
 
-def recall(history: History, binary: Path, embedding: dict | None, limits: dict, client_class=Client) -> Found:
-    semantic = "ok" if embedding else "off"
+def recall(history: History, binary: Path, embedding: Gateway | None, limits: dict, client_class=Client) -> Found:
     with tempfile.TemporaryDirectory(prefix="anvay-eval-") as folder:
         server = Server(binary, Path(folder), embedding)
         try:
             client = client_class(server.base, server.token)
             sessions, stored = ingest(client, history)
-            waited = wait_until_found(client, server, semantic)
-            pack, asked = ask(client, history.question, limits, semantic)
+            waited = wait_until_found(client, server, embedding)
+            pack, asked = ask(client, history.question, limits, embedding)
         except AnvayError as error:
             if server.process.poll() is not None:
                 raise SetupFailed(f"the server ended with {server.process.returncode}") from error
