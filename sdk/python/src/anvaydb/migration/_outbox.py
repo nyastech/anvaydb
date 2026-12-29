@@ -315,6 +315,13 @@ class Outbox:
                 "UPDATE memory_deliveries SET state = 'skipped', note = 'erased before it was known' WHERE number = ?", (number,)
             )
             for name, stored_id in stored.items():
+                # A backend that was enabled after the erasure did not get the event.
+                self._db.execute(
+                    "INSERT OR IGNORE INTO memory_deliveries (number, backend, tenant, state, note) "
+                    "SELECT number, ?, tenant, 'skipped', 'erased before it was known' FROM memory_items "
+                    "WHERE tenant = ? AND key = ? AND kind = 'event'",
+                    (name, tenant, key),
+                )
                 if self._learn(tenant, key, name, stored_id):
                     # It was erased without knowing this. An erasure that is under way does not count.
                     self._db.execute(
@@ -326,7 +333,7 @@ class Outbox:
         new = self.enqueue(tenant, key, event)
         for name, stored_id in stored.items():
             known = stored_id is not None and self._db.execute(
-                "UPDATE memory_deliveries SET state = 'done', stored_id = ?, settled_at = ? WHERE backend = ? AND state = 'waiting' "
+                "UPDATE memory_deliveries SET state = 'done', stored_id = ?, unsure = 0, settled_at = ? WHERE backend = ? AND state = 'waiting' "
                 "AND attempts = 0 AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
                 (stored_id, self._clock(), name, tenant, key),
             ).rowcount
@@ -522,6 +529,9 @@ class Outbox:
                         # If it is disabled, this waits until it is enabled again.
                         ("waiting" if name in self.backends(tenant) else "disabled", erase[0], name),
                     )
+                else:
+                    # Another worker is sending it. The erasure comes after that, and needs this ID too.
+                    self._add_copy(tenant, key, name, stored_id)
             elif not noted and stored_id is not None:
                 # It was disabled meanwhile, or another worker was faster. A later erasure needs this ID.
                 self._add_copy(tenant, key, name, stored_id)

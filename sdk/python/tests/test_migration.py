@@ -810,6 +810,57 @@ class Moves(unittest.TestCase):
         self.deliver()
         self.assertEqual((self.old.events, self.box.refused("beta", OLD)), ({}, []))
 
+    def test_07_an_id_is_used_if_its_event_was_erased_before_its_service_was_enabled(self):
+        self.box.enable("beta", NEW, holds_history=False)
+        self.put("h1", "beta", stored={})
+        self.erase("h1", "beta")
+        self.deliver()
+        self.box.enable("beta", OLD, holds_history=True)
+        self.old.events["beta", "a"] = event("note h1")
+        self.put("h1", "beta", stored={OLD: "a"})
+        self.deliver()
+        self.assertEqual((self.old.events, self.box.refused("beta", OLD)), ({}, []))
+
+    def test_07_an_id_that_becomes_known_ends_the_doubt(self):
+        self.old.events["acme", "a"] = event("note h1")
+        self.put("h1", stored={OLD: None})
+        self.put("h1", stored={OLD: "a"})
+        self.erase("h1")
+        self.deliver()
+        self.assertEqual((self.old.events, self.box.refused("acme", OLD)), ({}, []))
+
+    def test_08_an_id_that_comes_late_is_kept_while_another_worker_sends(self):
+        self.put("r1")
+        test = self
+
+        class Slow(Service):
+            """Its first answer takes longer than the lease. Another worker begins meanwhile, and fails."""
+
+            def store(self, tenant, key, item):
+                self.calls += 1
+                if self.calls > 1:
+                    raise ConnectionError("down")
+                self.events[tenant, "first"] = dict(item)
+                test.now += 1000
+                db = test.connect()
+                other = Outbox(db, clock=lambda: test.now)
+                other.deliver(NEW, self, limit=1)
+                with db:
+                    other.erase("acme", "r1")
+                db.close()
+                return "first"
+
+        slow = Slow()
+        self.box.deliver(NEW, slow, limit=1)
+
+        def refuses(*words):
+            raise Refused("not valid")
+
+        slow.store = refuses
+        self.now += 1000
+        self.box.deliver(NEW, slow)
+        self.assertEqual(slow.events, {})
+
     def test_14_an_id_that_arrives_after_the_end_is_kept(self):
         self.put("r1")
         test = self
