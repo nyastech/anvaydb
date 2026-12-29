@@ -3,6 +3,7 @@
 Writes JUnit and metrics for the evidence record. `./bolt evals` builds the server and runs it."""
 
 import argparse
+import dataclasses
 import fcntl
 import json
 import math
@@ -26,8 +27,8 @@ import run
 import score
 import synthetic
 from dataset import FIELDS, TYPES, Key, Unusable, load
-from memory import Client, Server, full_history
-from models import Gateway, Ledger, LimitReached, ModelFailed, NoAnswer
+from memory import anvaydb, Client, MemoryFailed, Server, SetupFailed, full_history, without_vectors
+from models import Endpoint, Gateway, Ledger, LimitReached, ModelFailed, NoAnswer
 
 WORKLOAD = Path(__file__).resolve().parents[2] / "verification/V13a/workload.toml"
 
@@ -204,6 +205,71 @@ def failures_count_as_wrong(server: Path) -> None:
         report = json.loads((lab.output / "report.json").read_text())
         require(report["judged_again"] == {"answers": 4, "changed": 0}, "a missing answer passes for judged again")
         require(len(lab.lines("hypotheses-full-history.jsonl")) == 7, "a question is missing")
+
+
+def failures_of_the_server_count_as_wrong(server: Path) -> None:
+    class Dropped(Client):
+        def recall(self, scope, query, **more):
+            if query == "ready":
+                raise anvaydb.ConnectionFailed("reset")
+            return super().recall(scope, query, **more)
+
+    class Damaged(Client):
+        """The model works, but the server cannot read its vectors."""
+
+        def recall(self, scope, query, **more):
+            pack = super().recall(scope, query, **more)
+            return pack if query == "ready" else dataclasses.replace(pack, semantic="unavailable")
+
+    items = synthetic.make(1, 2, 23)
+    with tempfile.TemporaryDirectory() as folder:
+        ending = Path(folder) / "server"
+        ending.write_text("#!/bin/sh\necho listening on http://127.0.0.1:1\n")
+        ending.chmod(0o755)
+        for binary, backend, client, wanted in (
+            (server, "lexical", Dropped, "reset"), (server, "hybrid", Damaged, "was unavailable"), (ending, "lexical", Client, ""),
+        ):
+            with Lab(binary, items) as lab:
+                total = lab.run([backend], client, workers=1)["backends"][backend]
+                error = lab.lines("answers.jsonl")[0]["error"]
+                require((total["questions"], total["failed"]) == (1, 1) and wanted in error, (total, error))
+    with Lab(server, items) as lab:
+        config = synthetic.config(lab.models.url, ["hybrid"])
+        gateway = Gateway(config["embedding"], Ledger(Path(lab.folder.name) / "ledger", 1, PRICES))
+        try:
+            body, vector = json.dumps({"input": ["one", "two"]}).encode(), [0.5] * config["embedding"]["dimension"]
+            for vectors, usable in (([vector] * 2, True), ([vector], False), ([vector[1:]] * 2, False)):
+                content = json.dumps({"data": [{"embedding": each} for each in vectors]}).encode()
+                require(gateway.has_vectors(body, content) == usable, vectors)
+            require(without_vectors(gateway, 0) is MemoryFailed, "a working model was blamed")
+            gateway.troubles += 1
+            require(without_vectors(gateway, 0) is SetupFailed, "a broken model was held against AnvayDB")
+        finally:
+            gateway.close()
+
+
+def slow_replies_are_too_late(_: Path) -> None:
+    """Each byte comes in time, but not all of them."""
+    with socket.create_server(("127.0.0.1", 0)) as listener, tempfile.TemporaryDirectory() as folder:
+        def trickle() -> None:
+            connection, _ = listener.accept()
+            with connection:
+                connection.recv(65536)
+                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n")
+                try:
+                    for _ in range(40):
+                        connection.sendall(b" ")
+                        sleep(0.05)
+                except OSError:
+                    pass
+
+        config = {"url": f"http://127.0.0.1:{listener.getsockname()[1]}"}
+        endpoint = Endpoint("reader", config, Ledger(Path(folder) / "ledger", 1, PRICES))
+        with ThreadPoolExecutor() as pool:
+            pool.submit(trickle)
+            started = monotonic()
+            refused(TimeoutError, lambda: endpoint.send(b"{}", 0.3))
+            require(monotonic() - started < 1, "it waited for the rest")
 
 
 def broken_models_stop_the_run(server: Path) -> None:
@@ -446,6 +512,8 @@ CASES = (
     ("the_context_keeps_its_limit", the_context_keeps_its_limit),
     ("v13a_03_scores_are_right", scores_are_right),
     ("v13a_04_failures_count_as_wrong", failures_count_as_wrong),
+    ("v13a_04_failures_of_the_server_count_as_wrong", failures_of_the_server_count_as_wrong),
+    ("v13a_04_slow_replies_are_too_late", slow_replies_are_too_late),
     ("v13a_05_broken_models_stop_the_run", broken_models_stop_the_run),
     ("slow_vectors_are_not_held_against_a_question", slow_vectors_are_not_held_against_a_question),
     ("v13a_06_spending_stays_within_its_limit", spending_stays_within_its_limit),

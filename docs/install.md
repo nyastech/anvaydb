@@ -2,7 +2,7 @@
 
 **This is an alpha.** Use it with synthetic data only. The storage format may still change without a migration.
 
-You need Linux with Docker (macOS should work too, but was not tried), `curl` and `openssl`, about 100 MB of disk space, and port 3141 of this machine.
+You need Linux or macOS (tried on x86_64) with Docker, `curl` and `openssl`, about 100 MB of disk space, and port 3141 of this machine.
 No account, model or key is needed. There are images for 64-bit Intel or AMD processors, and for ARM.
 
 If your user may not use Docker, run `sudo -s` first. Run all commands in the same shell, since later ones use what
@@ -59,11 +59,11 @@ within a minute, press Ctrl+C and look at `docker logs anvaydb-guide`.
 ## 4. Store something
 
 ```bash
-ask() {
+call_api() {
   curl -fsS -X POST "http://127.0.0.1:3141/v1/$1" -H "Authorization: Bearer $ANVAY_DEMO_TOKEN" \
     -H 'Content-Type: application/json' -d "$2"; echo
 }
-ask 'experience?wait=captured' '{
+call_api 'experience?wait=captured' '{
   "scope": "org:demo/dept:sales/agent:prospector", "modality": "feedback",
   "content": {"kind": "text", "text": "Rejected atlas.example: directory listing."},
   "context": {"observed_at": "2026-12-23T06:00:00Z", "labels": ["review"]},
@@ -77,7 +77,7 @@ The reply has an `event_id`. The event is safely stored by then. Send it again, 
 
 ```bash
 sleep 2
-ask recall '{
+call_api recall '{
   "scope": "org:demo/dept:sales/agent:prospector", "query": "directory listing",
   "include": ["events"], "budgets": {"per_layer_limits": {"events": 3}}
 }'
@@ -91,7 +91,7 @@ The reply has the event with its text. The words of a new event can be found wit
 docker restart anvaydb-guide
 until docker exec anvaydb-guide anvaydb health; do sleep 1; done
 sleep 2
-ask recall '{
+call_api recall '{
   "scope": "org:demo/dept:sales/agent:prospector", "query": "directory listing",
   "include": ["events"], "budgets": {"per_layer_limits": {"events": 3}}
 }'

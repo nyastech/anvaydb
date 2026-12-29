@@ -110,8 +110,16 @@ class Endpoint:
     def send(self, body: bytes, timeout: float) -> bytes:
         headers = {"Content-Type": "application/json"} | ({"Authorization": f"Bearer {self.key}"} if self.key else {})
         request = urllib.request.Request(self.config["url"], body, headers)
+        # The timeout of a socket starts again with each byte, so a slow reply needs a limit of its own.
+        end, content = time.monotonic() + timeout, b""
         with self.opener.open(request, timeout=timeout) as reply:
-            return reply.read()
+            while part := reply.read1(65536):
+                content += part
+                if time.monotonic() > end:
+                    break
+        if time.monotonic() > end:
+            raise TimeoutError("the reply took too long")
+        return content
 
 
 class Gateway(Endpoint):
@@ -119,11 +127,15 @@ class Gateway(Endpoint):
     also those that the server repeats."""
 
     SECONDS = 60
+    #: Well below what the server waits for the vector of a question.
+    PROMPT_SECONDS = 0.5
 
     def __init__(self, config: dict, ledger: Ledger):
         super().__init__("embedding", config, ledger)
         #: Why no call can succeed any more.
         self.problem: Exception | None = None
+        #: How many calls failed, were slow or had no usable vectors.
+        self.troubles = 0
         #: Only the servers of this run get it, so that no other program of this machine can spend anything.
         self.token = secrets.token_hex(32)
         outer = self
@@ -135,7 +147,12 @@ class Gateway(Endpoint):
             def do_POST(self):
                 allowed = secrets.compare_digest(self.headers.get("Authorization", "").encode(), f"Bearer {outer.token}".encode())
                 size = int(self.headers.get("Content-Length", 0))
-                status, content = outer.forward(self.rfile.read(size)) if allowed else (401, b"{}")
+                body, started = self.rfile.read(size), time.monotonic()
+                status, content = outer.forward(body) if allowed else (401, b"{}")
+                if allowed and not (
+                    status == 200 and time.monotonic() - started < outer.PROMPT_SECONDS and outer.has_vectors(body, content)
+                ):
+                    outer.troubles += 1
                 try:
                     self.send_response(status)
                     self.send_header("Content-Type", "application/json")
@@ -174,6 +191,15 @@ class Gateway(Endpoint):
         if isinstance(tokens := usage.get("prompt_tokens"), int) and tokens >= 0:
             self.ledger.settle(call, tokens, 0, usage)
         return 200, content
+
+    def has_vectors(self, body: bytes, content: bytes) -> bool:
+        """Whether there is one of the right length for each text."""
+        try:
+            texts, found = json.loads(body)["input"], json.loads(content)["data"]
+            count = 1 if isinstance(texts, str) else len(texts)
+            return len(found) == count and all(len(each["embedding"]) == self.config["dimension"] for each in found)
+        except (ValueError, LookupError, TypeError):
+            return False
 
     def check(self) -> None:
         if self.problem:
