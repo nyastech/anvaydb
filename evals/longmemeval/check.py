@@ -309,7 +309,12 @@ def vectors_are_checked_like_in_the_server(_: Path) -> None:
             ):
                 content = json.dumps({"data": [good | other, good]}).encode()
                 require(gateway.has_vectors(body, content) == usable, other)
-            meter, now = gateway.meter(["ready", "why"]), monotonic()
+            padded = json.dumps({"data": [good | {"index": 1}, good], "more": " " * 66000}).encode()
+            require(not gateway.has_vectors(json.dumps({"input": ["one", "two"]}).encode(), padded), "more than the server reads")
+            with gateway.meter() as meter:
+                require(list(gateway.meters.values()) == [meter], "a server without a meter")
+            require(not gateway.meters, "it keeps the texts, and the token still works")
+            meter, now = models.Meter(gateway, ["ready", "why"]), monotonic()
             body = lambda *texts: json.dumps({"input": texts}).encode()
             require([meter.begin(now, body(*each)).within for each in (["why"], ["why", "a"], ["a"])] == [0.5, 29, 29], "limits")
             why, batch = lambda *more: Call(now - 5, frozenset(["why"]), 0.5, *more), lambda *more: Call(now - 4, frozenset("ab"), 29, *more)
@@ -450,7 +455,8 @@ def late_calls_are_waited_for() -> None:
     with tempfile.TemporaryDirectory() as folder:
         ledger = Ledger(Path(folder) / "x", 1, PRICES)
         gateway = Gateway(synthetic.config(models.url, ["hybrid"])["embedding"], ledger)
-        token = gateway.meter().token
+        lent = gateway.meter()
+        token = lent.__enter__().token
         body = json.dumps({"model": "m", "input": ["a word " * 9]}).encode()
         send = lambda token: urllib.request.urlopen(
             urllib.request.Request(gateway.url, body, {"Authorization": f"Bearer {token}"}), timeout=0.2,

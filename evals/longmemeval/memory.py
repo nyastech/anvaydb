@@ -1,5 +1,6 @@
 """One history in one AnvayDB server of its own."""
 
+import contextlib
 import secrets
 import subprocess
 import sys
@@ -138,8 +139,8 @@ def ask(client: Client, question: str, limits: dict, embedding: Meter | None) ->
 
 
 def recall(history: History, binary: Path, gateway: Gateway | None, limits: dict, client_class=Client) -> Found:
-    with tempfile.TemporaryDirectory(prefix="anvay-eval-") as folder:
-        embedding = gateway.meter((READY, history.question)) if gateway else None
+    meter = gateway.meter((READY, history.question)) if gateway else contextlib.nullcontext()
+    with tempfile.TemporaryDirectory(prefix="anvay-eval-") as folder, meter as embedding:
         server = Server(binary, Path(folder), embedding)
         try:
             client = client_class(server.base, server.token)

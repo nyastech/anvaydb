@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -295,6 +295,8 @@ class Gateway(Endpoint):
         try:
             texts, found = json.loads(body)["input"], json.loads(content)["data"]
             count = 1 if isinstance(texts, str) else len(texts)
+            if len(content) > count * self.config["dimension"] * 32 + 65536:
+                return False
             places, vectors = [each["index"] for each in found], [each["embedding"] for each in found]
             # Python takes `true` and `1.0` for 1 too.
             if {*map(type, places)} - {int} or {type(number) for each in vectors for number in each} - {int, float}:
@@ -306,10 +308,16 @@ class Gateway(Endpoint):
         except (ValueError, LookupError, TypeError, OverflowError):
             return False
 
-    def meter(self, questions: Iterable[str] = ()) -> Meter:
+    @contextlib.contextmanager
+    def meter(self, questions: Iterable[str] = ()) -> Iterator[Meter]:
+        """For as long as its server runs, since it keeps all texts."""
         meter = Meter(self, questions)
-        self.meters[f"Bearer {meter.token}".encode()] = meter
-        return meter
+        name = f"Bearer {meter.token}".encode()
+        self.meters[name] = meter
+        try:
+            yield meter
+        finally:
+            del self.meters[name]
 
     def check(self) -> None:
         if self.problem:
