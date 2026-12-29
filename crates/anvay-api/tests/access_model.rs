@@ -321,7 +321,8 @@ fn a_list_shows_one_moment() {
             ended.store(true, Ordering::Relaxed);
         });
         while !ended.load(Ordering::Relaxed) {
-            let [Access { credentials, grants, .. }] = &store.access(&[tenant]).unwrap()[..] else {
+            let [Access { credentials, grants, .. }] = &store.access(Some(tenant)).unwrap()[..]
+            else {
                 panic!()
             };
             // The grant is made before each token and withdrawn with it.
@@ -335,16 +336,13 @@ fn a_list_shows_one_moment() {
 fn only_what_still_worked_is_counted_as_removed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path(), Options::default()).unwrap();
-    let id = store.create_tenant().unwrap();
-    let tenant = Some(id);
+    let tenant = Some(store.create_tenant().unwrap());
     let run = |now, command| run_access_command(&store, command, Timestamp::from_micros(now));
     for (place, until) in [(0, None), (1, Some(Timestamp::from_micros(50)))] {
         let (scopes, actions) = (vec![scope(place)], vec![Action::Capture]);
         run(10, AccessCommand::Grant { tenant, actor: actor(0), scopes, actions, until }).unwrap();
         run(10, AccessCommand::Issue { tenant, actor: actor(0), until }).unwrap();
     }
-    let twice = store.access(&[id; 2]).unwrap();
-    assert_eq!((twice[0].credentials.len(), &twice[0]), (2, &twice[1]));
     let removed = run(60, AccessCommand::Remove { tenant, actor: actor(0) }).unwrap();
     let counted = [&removed["credentials_withdrawn"], &removed["grants_withdrawn"]];
     assert_eq!(counted, [&json!(1), &json!(1)]);
@@ -464,7 +462,7 @@ async fn v02c_03_tokens_are_replaced_under_load() {
     let (tokens, sent) = (load.tokens.lock().unwrap(), load.sent.lock().unwrap());
     // For each token that was replaced: the time, then how many requests had it while it was valid,
     // how many of those were refused, how many began after it was withdrawn, and how many of
-    // those were answered.
+    // those were answered. The last token is never replaced, so it counts with the one before.
     let rows: Vec<_> = tokens
         .iter()
         .zip(&times)
@@ -474,7 +472,10 @@ async fn v02c_03_tokens_are_replaced_under_load() {
             let of = |late: bool, answered: Option<bool>| {
                 let is_meant = |(token, began, ended, got): &&Sent| {
                     let in_time = if late { *began > done } else { *ended < asked };
-                    *token == which && in_time && answered.is_none_or(|wanted| wanted == *got)
+                    let is_last = *token == ROTATIONS && which + 1 == ROTATIONS && !late;
+                    (*token == which || is_last)
+                        && in_time
+                        && answered.is_none_or(|wanted| wanted == *got)
                 };
                 sent.iter().filter(is_meant).count()
             };
@@ -498,6 +499,7 @@ async fn v02c_03_tokens_are_replaced_under_load() {
         "rotations": rows,
     });
     write_metrics(dir.path(), "v02c-rotation-metrics.json", &report);
+    assert!(sent.iter().any(|(token, ..)| *token == ROTATIONS));
     assert_eq!((sum(2), sum(4)), (0, 0));
     assert!(rows.iter().all(|row| row[1].as_u64() > Some(0) && row[3].as_u64() > Some(0)));
 }

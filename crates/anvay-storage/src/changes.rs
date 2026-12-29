@@ -2,7 +2,7 @@
 //! `docs/decisions/0007-text-search.md`.
 
 use anvay_core::Content;
-use rocksdb::{Direction, IteratorMode, WriteBatch};
+use rocksdb::{Direction, IteratorMode, Snapshot, WriteBatch};
 use uuid::Uuid;
 
 use crate::capture::{event_key, location_key};
@@ -31,10 +31,14 @@ impl Store {
     /// # Errors
     /// Fails if the scan fails.
     pub fn tenants(&self) -> Result<Vec<Uuid>, StoreError> {
+        self.tenants_at(&self.snapshot())
+    }
+
+    pub(crate) fn tenants_at(&self, view: &Snapshot<'_>) -> Result<Vec<Uuid>, StoreError> {
         let prefix = Key::global(Kind::Tenant).into_bytes();
         let mut tenants = Vec::new();
         let mode = IteratorMode::From(&prefix, Direction::Forward);
-        for entry in self.db.iterator_cf(self.family(ACCESS)?, mode) {
+        for entry in view.iterator_cf(self.family(ACCESS)?, mode) {
             // Its value says nothing, so damage there must not stop all others.
             let (key, _) = entry?;
             let Some(id) = key.strip_prefix(prefix.as_slice()) else { break };

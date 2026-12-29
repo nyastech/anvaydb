@@ -579,7 +579,8 @@ def check_batches(batches: list, metrics: dict) -> list[str]:
 def check_access(workload: dict, steps: list, rotations: list, metrics: dict) -> list[str]:
     """Each step holds what a reference expected and what happened. Each rotation holds the time that
     replacing a token took in ms, then how many requests had it while it was valid, how many of those
-    were refused, how many had it after its withdrawal, and how many of those were answered."""
+    were refused, how many had it after its withdrawal, and how many of those were answered. The last
+    one also counts the requests with the token that is left."""
     if any(len(step) != 2 or {type(answer) for answer in step} != {bool} for step in steps):
         return ["raw report holds an unusable step"]
     allowed = sum(expected for expected, _ in steps)

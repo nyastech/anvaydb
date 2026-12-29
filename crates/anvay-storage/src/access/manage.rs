@@ -59,12 +59,15 @@ impl Store {
         name(&credential_key(&hash(token)))
     }
 
-    /// All access of these tenants at one moment, in their order, also what was withdrawn.
+    /// All access that a store has given at one moment, or that one tenant has, also what was
+    /// withdrawn. Empty if there is no such tenant.
     ///
     /// # Errors
     /// Fails if it cannot be read.
-    pub fn access(&self, tenants: &[Uuid]) -> Result<Vec<Access>, StoreError> {
+    pub fn access(&self, wanted: Option<Uuid>) -> Result<Vec<Access>, StoreError> {
         let view = self.snapshot();
+        let mut tenants = self.tenants_at(&view)?;
+        tenants.retain(|tenant| wanted.is_none_or(|wanted| *tenant == wanted));
         // Keys of credentials do not have the tenant, so one pass is for all of them.
         let mut credentials: BTreeMap<Uuid, Vec<CredentialInfo>> = BTreeMap::new();
         let prefix = Key::global(Kind::Credential).into_bytes();
@@ -77,16 +80,16 @@ impl Store {
                 revoked: record.revoked,
             });
         }
-        let access = |tenant: &Uuid| {
-            let prefix = Key::tenant(Kind::Grant, *tenant).into_bytes();
+        let access = |tenant| {
+            let prefix = Key::tenant(Kind::Grant, tenant).into_bytes();
             let grants: Vec<Row<Grant>> = self.scan_at(&view, ACCESS, &prefix)?;
             Ok(Access {
-                tenant: *tenant,
-                credentials: credentials.get(tenant).cloned().unwrap_or_default(),
+                tenant,
+                credentials: credentials.remove(&tenant).unwrap_or_default(),
                 grants: grants.into_iter().map(|(_, grant)| grant).collect(),
             })
         };
-        tenants.iter().map(access).collect()
+        tenants.into_iter().map(access).collect()
     }
 
     fn grants_of(

@@ -113,12 +113,10 @@ fn list(access: &Access) -> Value {
 }
 
 fn list_all(store: &Store, wanted: Option<Uuid>) -> Result<Value, Refusal> {
-    let mut tenants = store.tenants().map_err(failed)?;
-    tenants.retain(|tenant| wanted.is_none_or(|wanted| *tenant == wanted));
-    if wanted.is_some() && tenants.is_empty() {
+    let access = store.access(wanted).map_err(failed)?;
+    if wanted.is_some() && access.is_empty() {
         return Err("the store has no such tenant".to_owned());
     }
-    let access = store.access(&tenants).map_err(failed)?;
     Ok(json!({ "tenants": access.iter().map(list).collect::<Vec<_>>() }))
 }
 
