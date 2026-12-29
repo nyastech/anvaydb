@@ -1,0 +1,37 @@
+seed = 20261229
+# Made-up histories, of every question type and without an answer.
+questions = 70
+sessions_per_history = 12
+backends = ["lexical", "hybrid"]
+controls = ["full-history", "no-memory"]
+events_per_question = 50
+context_bytes = 16384
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "eval_questions"
+min = 70
+
+[[gate]]
+metric = "eval_backends"
+min = 2
+
+[[gate]]
+metric = "eval_missing"
+max = 0
+
+[[gate]]
+metric = "eval_leaks"
+max = 0
+
+[[gate]]
+metric = "eval_label_mismatches"
+max = 0
+
+[[gate]]
+metric = "eval_no_memory_correct"
+max = 0
+
+[[gate]]
+metric = "eval_full_history_accuracy"
+min = 1

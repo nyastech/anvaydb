@@ -122,3 +122,9 @@ id = "V01b"
 parent = "V01"
 phase = 8
 title = "Release files and the install guide"
+
+[[step]]
+id = "V13a"
+parent = "V13"
+phase = 8
+title = "The LongMemEval harness, with made-up conversations"
