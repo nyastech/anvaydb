@@ -18,7 +18,7 @@ def event(text, **more):
 
 
 def now():
-    return {"asked_at": time.time(), "took_ms": 3.0}
+    return {"limit": 5, "asked_at": time.time(), "took_ms": 3.0}
 
 
 class Service:
@@ -706,6 +706,47 @@ class Moves(unittest.TestCase):
         self.deliver()
         self.assertEqual(self.new.events, {})
 
+    def test_08_the_id_from_before_a_repair_is_erased_too(self):
+        self.put("r1")
+        self.deliver()
+        hidden = self.new.events.pop(("acme", "m0"))
+        self.new.ids = {("acme", "other"): "m0"}
+        self.box.reconcile("acme", NEW, self.new, repair=True)
+        self.deliver()
+        # The first one was only not visible for a while.
+        self.new.events["acme", "m0"] = hidden
+        self.assertEqual(len(self.new.events), 2)
+        self.erase("r1")
+        self.deliver()
+        self.assertEqual(self.new.events, {})
+
+    def test_10_the_other_is_asked_for_as_many(self):
+        asked = []
+        self.new.recall = lambda *words: asked.append(words[-1]) or Found(())
+        shadow = self.shadow()
+        shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now() | {"limit": 20})
+        shadow.close()
+        self.assertEqual(asked, [20])
+
+    def test_05_other_kinds_of_connections(self):
+        loose = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(loose.close)
+        connections = [loose]
+        if hasattr(loose, "autocommit"):
+            connections.append(sqlite3.connect(self.path, autocommit=True))
+            self.addCleanup(connections[-1].close)
+            strict = sqlite3.connect(self.path, autocommit=False)
+            self.addCleanup(strict.close)
+            with self.assertRaises(ValueError):
+                Outbox(strict)
+        for number, db in enumerate(connections):
+            box = Outbox(db)
+            db.execute("BEGIN")
+            box.enqueue("acme", f"r{number}", event("x"))
+            db.execute("COMMIT")
+            self.assertEqual(box.deliver(NEW, self.new), 1)
+            self.assertFalse(db.in_transaction)
+
     def test_09_an_erasure_during_a_check_sends_nothing_again(self):
         self.put("r1")
         self.deliver()
@@ -886,7 +927,7 @@ class Moves(unittest.TestCase):
             shadow = self.shadow(waiting=1)
             for _ in range(3):
                 shadow.compare("acme", OLD, NEW, SCOPE, "x", Found((Hit(ids["mine"], SCOPE),)), **now())
-            shadow.compare("acme", OLD, NEW, SCOPE, "x", Found((Hit(stored, SCOPE),)), asked_at=asked_at, took_ms=1)
+            shadow.compare("acme", OLD, NEW, SCOPE, "x", Found((Hit(stored, SCOPE),)), limit=5, asked_at=asked_at, took_ms=1)
             deadline = time.monotonic() + 2
             while self.box.route("acme") != expected and time.monotonic() < deadline:
                 time.sleep(0.01)
@@ -947,7 +988,7 @@ class Moves(unittest.TestCase):
     def test_12_comparisons_from_before_a_change_do_not_count(self):
         shadow = self.shadow()
         for asked_at in (self.now - 1, self.now + 1):
-            shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), asked_at=asked_at, took_ms=1)
+            shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), limit=5, asked_at=asked_at, took_ms=1)
         # The reads do not come from there.
         shadow.compare("acme", NEW, OLD, SCOPE, "x", Found(()), **now())
         shadow.close()

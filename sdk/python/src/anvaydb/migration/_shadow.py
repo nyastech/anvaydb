@@ -19,6 +19,7 @@ class _Asked:
     other: str
     scope: str
     query: str
+    limit: int
     found: Found
     asked_at: float
     took_ms: float
@@ -59,13 +60,13 @@ class Shadow:
 
     def compare(
         self, tenant: str, serving: str, other: str, scope: str, query: str,
-        found: Found, *, asked_at: float, took_ms: float, also_allowed: Iterable[str] = (),
+        found: Found, *, limit: int, asked_at: float, took_ms: float, also_allowed: Iterable[str] = (),
     ) -> None:
-        """``found`` is what ``serving`` answered to a recall that began at ``asked_at``, by
-        ``time.time()``. Hits are expected from ``scope`` and from those in ``also_allowed``."""
+        """``found`` is what ``serving`` answered to a recall of up to ``limit`` hits that began at
+        ``asked_at``, by ``time.time()``. Hits are expected from ``scope`` and from those in ``also_allowed``."""
         allowed = frozenset({scope, *also_allowed})
         try:
-            self._served.put_nowait(_Asked(tenant, serving, other, scope, query, found, asked_at, took_ms, allowed))
+            self._served.put_nowait(_Asked(tenant, serving, other, scope, query, limit, found, asked_at, took_ms, allowed))
         except queue.Full:
             self.unchecked += 1
 
@@ -117,7 +118,7 @@ class Shadow:
         mine = self._keys(connection, tenant, asked.serving, asked.found, asked.allowed, asked.asked_at)[0]
         error, answer, asked_at, began = None, Found(()), time.time(), time.monotonic()
         try:
-            answer = self._backends[other].recall(tenant, asked.scope, asked.query, max(len(asked.found.hits), 1))
+            answer = self._backends[other].recall(tenant, asked.scope, asked.query, asked.limit)
         except Exception as failure:
             error = type(failure).__name__
         other_ms = (time.monotonic() - began) * 1000

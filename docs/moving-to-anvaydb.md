@@ -107,11 +107,12 @@ Your application goes on with the answer of the old service. `Shadow` asks Anvay
 
 ```python
 shadow = Shadow(lambda: sqlite3.connect("app.db", timeout=10), {"cortexdb": cortex_backend, "anvaydb": anvay_backend})
-shadow.compare("acme", "cortexdb", "anvaydb", scope, query, found, asked_at=asked_at, took_ms=took_ms)
+shadow.compare("acme", "cortexdb", "anvaydb", scope, query, found, limit=20, asked_at=asked_at, took_ms=took_ms)
 ```
 
-`found` is the answer of the old service as a `Found`, and `asked_at` is `time.time()` from before that recall. If your
-application reads several scopes at once, name the others in `also_allowed`, or their hits count as wrong.
+`found` is the answer of the old service as a `Found`, `limit` is how many hits your application asked for, and `asked_at` is
+`time.time()` from before that recall. If your application reads several scopes at once, name the others in `also_allowed`, or
+their hits count as wrong.
 
 `memory_comparisons` has for each: how much of the old answer the new one has too (`overlap`), hits that the tenant may not see
 (`unauthorized`), hits that the outbox does not know (`unknown`), the times and cost, and the kind of `error` if it failed. It

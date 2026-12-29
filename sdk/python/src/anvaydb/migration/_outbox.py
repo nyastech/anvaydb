@@ -35,7 +35,7 @@ CREATE TABLE IF NOT EXISTS memory_deliveries (
 CREATE INDEX IF NOT EXISTS memory_due ON memory_deliveries (backend, state, number, next_at, tenant);
 CREATE INDEX IF NOT EXISTS memory_unsettled ON memory_deliveries (tenant, backend, state, number);
 CREATE INDEX IF NOT EXISTS memory_stored ON memory_deliveries (backend, stored_id);
--- Other IDs of erased events. They stay, so that a later hit is known to be wrong.
+-- Other IDs that an event had or has. They stay, so that a later hit is known to be wrong.
 CREATE TABLE IF NOT EXISTS memory_copies (
     number INTEGER NOT NULL, backend TEXT NOT NULL, stored_id TEXT NOT NULL,
     PRIMARY KEY (number, backend, stored_id)
@@ -169,6 +169,8 @@ class Outbox:
     ) -> None:
         self._db = connection
         self._lease, self._longest_wait, self._clock = lease_seconds, longest_wait, clock
+        if getattr(connection, "autocommit", None) is False:
+            raise ValueError("a connection with autocommit=False is always in a transaction: leave that out")
         # What is erased is also overwritten in the file.
         self._db.execute("PRAGMA secure_delete = ON").fetchall()
 
@@ -184,10 +186,12 @@ class Outbox:
         self._db.execute("BEGIN IMMEDIATE")
         try:
             yield
-            # This can fail too, such as while another connection reads.
-            self._db.commit()
+            # This can fail too, such as while another connection reads. As SQL, since the methods do
+            # nothing for a connection with autocommit.
+            self._db.execute("COMMIT")
         except BaseException:
-            self._db.rollback()
+            if self._db.in_transaction:
+                self._db.execute("ROLLBACK")
             raise
 
     def _lock(self) -> None:
@@ -430,6 +434,13 @@ class Outbox:
             ).fetchone()
             if state == "refused" and kind == "event" and erase is not None:
                 state = "skipped"
+            if state == "done" and stored_id is not None:
+                # The ID from before a repair, or from another worker, may still be valid.
+                self._db.execute(
+                    "INSERT OR IGNORE INTO memory_copies SELECT number, backend, stored_id FROM memory_deliveries "
+                    "WHERE number = ? AND backend = ? AND stored_id != ? AND (state != 'waiting' OR attempts = ?)",
+                    (number, name, stored_id, attempts),
+                )
             noted = self._db.execute(
                 "UPDATE memory_deliveries SET state = ?1, stored_id = COALESCE(?2, stored_id), note = ?3, unsure = ?4, "
                 "settled_at = COALESCE(?6, settled_at), "
@@ -450,11 +461,6 @@ class Outbox:
             if not noted and kind == "event" and state == "done" and erase is not None:
                 # This took longer than its lease, and the event may be erased by now. So it may have
                 # been stored again, and is erased again. An erasure that is under way does not count.
-                self._db.execute(
-                    "INSERT OR IGNORE INTO memory_copies SELECT number, backend, stored_id FROM memory_deliveries "
-                    "WHERE number = ? AND backend = ? AND state != 'waiting' AND stored_id != ?",
-                    (number, name, stored_id),
-                )
                 late = self._db.execute(
                     "UPDATE memory_deliveries SET state = 'done', stored_id = ?, unsure = 0 "
                     "WHERE number = ? AND backend = ? AND state != 'waiting'",

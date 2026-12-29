@@ -224,7 +224,7 @@ class Move:
             place, asked_at, began = PLACES[number % 8], time.time(), time.monotonic()
             found = self.backends[OLD].recall(tenant, SCOPE, place, 10)
             took_ms = (time.monotonic() - began) * 1000
-            shadow.compare(tenant, OLD, NEW, SCOPE, place, found, asked_at=asked_at, took_ms=took_ms)
+            shadow.compare(tenant, OLD, NEW, SCOPE, place, found, limit=10, asked_at=asked_at, took_ms=took_ms)
         if not shadow.close(60):
             raise AssertionError("the comparisons did not end")
         return shadow
