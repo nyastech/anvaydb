@@ -149,7 +149,7 @@ class Shadow:
             row = connection.execute(
                 "SELECT i.tenant = ?1 AS own, i.key, i.scope, EXISTS (SELECT 1 FROM memory_items e JOIN memory_deliveries w "
                 "ON w.number = e.number WHERE e.tenant = i.tenant AND e.key = i.key AND e.kind = 'erase' "
-                "AND w.backend = d.backend AND w.settled_at < ?2) AS erased FROM memory_deliveries d "
+                "AND w.backend = d.backend AND w.first_done_at < ?2) AS erased FROM memory_deliveries d "
                 "JOIN memory_items i ON i.number = d.number WHERE d.backend = ?3 AND d.stored_id = ?4 "
                 "ORDER BY own DESC, erased LIMIT 1",
                 (tenant, asked_at, name, hit.id),

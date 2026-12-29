@@ -573,6 +573,56 @@ class Moves(unittest.TestCase):
         self.deliver()
         self.assertEqual(len(self.box.refused("acme", NEW)), 1)
 
+    def test_08_an_erasure_cancels_a_repair(self):
+        self.put("r1")
+        self.deliver()
+        self.new.events.clear()
+        self.box.reconcile("acme", NEW, self.new, repair=True)
+        self.erase("r1")
+        self.assertEqual(self.deliver(), (1, 1))
+        self.assertEqual((self.new.calls, self.new.events), (1, {}))
+        self.assertTrue(self.box.reconcile("acme", NEW, self.new).clean)
+
+    def test_14_a_late_worker_wakes_no_disabled_backend(self):
+        stalled, go_on = threading.Event(), threading.Event()
+        service = self.new
+
+        class Stalls(Service):
+            def store(self, tenant, key, item):
+                stalled.set()
+                go_on.wait(10)
+                service.events[tenant, "late"] = dict(item)
+                return "late"
+
+        def late():
+            db = self.connect()
+            Outbox(db, clock=lambda: self.now).deliver(NEW, Stalls(), limit=1)
+            db.close()
+
+        self.put("r1")
+        thread = threading.Thread(target=late)
+        thread.start()
+        stalled.wait(10)
+        self.deliver()
+        self.erase("r1")
+        self.deliver()
+        self.box.disable("acme", NEW)
+        go_on.set()
+        thread.join()
+        self.assertEqual(self.deliver()[1], 0)
+        self.box.enable("acme", NEW, holds_history=False)
+        self.assertEqual(self.deliver()[1], 1)
+        self.assertEqual(service.events, {})
+
+    def test_09_what_cannot_be_read_is_different(self):
+        with self.assertRaises(ValueError):
+            self.box.enqueue("acme", "r1", event("x", observed_at="2026-12-23T06:00:00.1234561Z"))
+        with self.db:
+            self.box.enqueue("acme", "r1", event("x", observed_at="2026-12-23T06:00:00.1234560Z"))
+        self.deliver()
+        self.new.events["acme", "m0"]["observed_at"] = "2026-12-23T06:00:00.1234569Z"
+        self.assertEqual(self.box.reconcile("acme", NEW, self.new).different, ("r1",))
+
     def test_12_an_erasure_from_before_the_check_has_to_be_in_it(self):
         self.box.close_history("acme", gaps=[])
         self.put("r1")
@@ -728,8 +778,13 @@ class Moves(unittest.TestCase):
         self.old.events["acme", stored] = event("note r1")
         self.box.reconcile("acme", OLD, self.old, repair=True)
         self.assertEqual(self.box.status("acme", OLD).waiting, 1)
+        served = now()
+        # The repair ends before the check of what was served.
+        self.box._clock = time.time
+        self.box.deliver(OLD, self.old)
+        self.assertEqual(self.old.events, {})
         shadow = self.shadow()
-        shadow.compare("acme", OLD, NEW, SCOPE, "note", Found((Hit(stored, SCOPE),)), **now())
+        shadow.compare("acme", OLD, NEW, SCOPE, "note", Found((Hit(stored, SCOPE),)), **served)
         shadow.close()
         self.assertIsNone(self.box.route("acme"))
 

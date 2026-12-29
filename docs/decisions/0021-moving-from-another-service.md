@@ -29,6 +29,7 @@ were used.**
 - Events stay in the outbox as long as the move lasts, since the check needs them.
 - The check reads one event at a time.
 - A worker that takes longer than its lease may store an event again after it was erased. When it returns, that is erased too.
-  If it dies instead, only the adapter could have prevented it. AnvayDB itself refuses such an event.
+  **If it dies instead, that copy stays, and no check finds it.** So a request has to end before the lease does. AnvayDB
+  itself refuses such an event.
 - Nothing may be waiting when reads switch, so a tenant with much traffic needs several tries.
 - Whether a scope is right is decided by comparing its name with the ones that the caller named.

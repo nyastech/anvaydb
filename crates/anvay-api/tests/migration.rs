@@ -21,10 +21,10 @@ fn python(words: &[&str]) -> Command {
 
 #[test]
 fn v13b_01_02_03_04_05_06_07_08_09_10_11_12_13_14_the_outbox_keeps_two_services_alike() {
-    let output = python(&["-m", "unittest", "-v", "test_migration"]).output().unwrap();
+    let output = python(&["-m", "unittest", "-v", "test_migration", "test_migration_order"]).output().unwrap();
     let report = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{report}");
-    assert!(report.contains("Ran 41 tests") && !report.contains("skipped"), "{report}");
+    assert!(report.contains("Ran 45 tests") && !report.contains("skipped"), "{report}");
 }
 
 fn tenant(store: &Store, token: &str) -> String {

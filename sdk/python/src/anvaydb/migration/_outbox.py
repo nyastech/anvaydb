@@ -27,13 +27,17 @@ CREATE TABLE IF NOT EXISTS memory_deliveries (
     backend TEXT NOT NULL, tenant TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('waiting', 'done', 'refused', 'skipped', 'disabled')),
     attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0,
-    stored_id TEXT, note TEXT, settled_at REAL,
+    stored_id TEXT, note TEXT, settled_at REAL, first_done_at REAL,
     unsure INTEGER NOT NULL DEFAULT 0, checked_at REAL, problem TEXT, accepted TEXT,
     PRIMARY KEY (number, backend)
 );
 CREATE INDEX IF NOT EXISTS memory_due ON memory_deliveries (backend, state, number, next_at, tenant);
 CREATE INDEX IF NOT EXISTS memory_unsettled ON memory_deliveries (tenant, backend, state, number);
 CREATE INDEX IF NOT EXISTS memory_stored ON memory_deliveries (backend, stored_id);
+CREATE TABLE IF NOT EXISTS memory_copies (
+    number INTEGER NOT NULL, backend TEXT NOT NULL, stored_id TEXT NOT NULL,
+    PRIMARY KEY (number, backend, stored_id)
+);
 CREATE TABLE IF NOT EXISTS memory_backends (
     tenant TEXT NOT NULL, backend TEXT NOT NULL, holds_history INTEGER NOT NULL,
     PRIMARY KEY (tenant, backend)
@@ -112,6 +116,8 @@ class Check:
 
 def _instant(value: str | datetime) -> datetime:
     if isinstance(value, str):
+        if re.search(r"\.\d{6}\d*[1-9]", value):
+            raise ValueError("observed_at is more exact than a microsecond")
         # Python 3.10 reads fractions only with 3 or 6 digits.
         value = re.sub(r"\.(\d+)", lambda found: f".{found[1][:6]:0<6}", value.replace("Z", "+00:00"))
         value = datetime.fromisoformat(value)
@@ -229,7 +235,7 @@ class Outbox:
                 "SELECT number, ?1, tenant, 'waiting' FROM memory_items gone WHERE tenant = ?2 AND kind = 'erase' "
                 "AND (?3 OR EXISTS (SELECT 1 FROM memory_items e JOIN memory_deliveries d ON d.number = e.number "
                 "WHERE e.tenant = ?2 AND e.key = gone.key AND e.kind = 'event' AND d.backend = ?1 AND (d.state = 'done' OR d.attempts > 0))) "
-                "ON CONFLICT DO NOTHING",
+                "ON CONFLICT (number, backend) DO UPDATE SET state = 'waiting', next_at = 0 WHERE state = 'disabled'",
                 (backend, tenant, holds_history),
             )
 
@@ -294,8 +300,10 @@ class Outbox:
         # What was never sent, or refused, is nowhere. What was tried may be there although no
         # answer came, so it is sent again to learn its ID, and then erased.
         self._db.execute(
-            "UPDATE memory_deliveries SET state = 'skipped', note = 'erased before it was stored' "
-            "WHERE (state = 'refused' OR (state = 'waiting' AND attempts = 0)) "
+            "UPDATE memory_deliveries SET note = 'erased before it was stored', "
+            # A repair that did not begin yet: the ID is known from before.
+            "state = CASE WHEN state = 'waiting' AND stored_id IS NOT NULL THEN 'done' ELSE 'skipped' END "
+            "WHERE (state = 'refused' OR (state = 'waiting' AND NOT unsure)) "
             "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
             (tenant, key),
         )
@@ -387,6 +395,11 @@ class Outbox:
         _, scope, was, stored_id, unsure = row
         if was == "done":
             backend.erase(tenant, stored_id, scope)
+            for (copy,) in self._db.execute(
+                "SELECT stored_id FROM memory_copies WHERE backend = ? AND number = "
+                "(SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')", (name, tenant, key)
+            ).fetchall():
+                backend.erase(tenant, copy, scope)
         elif unsure:
             return "refused", None, "may be there without a known ID: erase it there by hand, and then skip this"
         return "done", None, None
@@ -411,12 +424,14 @@ class Outbox:
             if state == "refused" and kind == "event" and erase is not None:
                 state = "skipped"
             noted = self._db.execute(
-                "UPDATE memory_deliveries SET state = ?, stored_id = ?, note = ?, unsure = ?, "
-                # If an erasure is repeated and refused, the time of the first one stays.
-                "settled_at = COALESCE(?, settled_at) "
+                "UPDATE memory_deliveries SET state = ?1, stored_id = ?2, note = ?3, unsure = ?4, "
+                "settled_at = COALESCE(?6, settled_at), "
+                # If an erasure is repeated, what was served since the first one was still wrong.
+                "first_done_at = COALESCE(first_done_at, ?6) "
                 # If the lease has ended and another worker took it, that one notes the result.
-                "WHERE number = ? AND backend = ? AND state = 'waiting' AND attempts = ?",
-                (state, stored_id, note, unsure and state != "done", self._clock() if state == "done" else None, number, name, attempts),
+                "WHERE number = ?5 AND backend = ?7 AND state = 'waiting' AND attempts = ?8",
+                (state, stored_id, note, unsure and state != "done", number,
+                 self._clock() if state == "done" else None, name, attempts),
             ).rowcount
             if noted and kind == "erase" and state == "done":
                 # Only a check can say that something left over is gone.
@@ -425,9 +440,20 @@ class Outbox:
                     "WHERE backend = ? AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
                     (name, tenant, key),
                 )
+                # None was added since, or this would not be noted.
+                self._db.execute(
+                    "DELETE FROM memory_copies WHERE backend = ? AND number = "
+                    "(SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
+                    (name, tenant, key),
+                )
             if not noted and kind == "event" and state == "done" and erase is not None:
                 # This took longer than its lease, and the event may be erased by now. So it may have
                 # been stored again, and is erased again. An erasure that is under way does not count.
+                self._db.execute(
+                    "INSERT OR IGNORE INTO memory_copies SELECT number, backend, stored_id FROM memory_deliveries "
+                    "WHERE number = ? AND backend = ? AND state = 'done' AND stored_id != ?",
+                    (number, name, stored_id),
+                )
                 late = self._db.execute(
                     "UPDATE memory_deliveries SET state = 'done', stored_id = ? "
                     "WHERE number = ? AND backend = ? AND state != 'waiting'",
@@ -435,9 +461,10 @@ class Outbox:
                 ).rowcount
                 if late:
                     self._db.execute(
-                        "UPDATE memory_deliveries SET state = 'waiting', next_at = 0, attempts = attempts + 1 "
+                        "UPDATE memory_deliveries SET state = ?, next_at = 0, attempts = attempts + 1 "
                         "WHERE number = ? AND backend = ?",
-                        (erase[0], name),
+                        # If it is disabled, this waits until it is enabled again.
+                        ("waiting" if name in self.backends(tenant) else "disabled", erase[0], name),
                     )
             self._forget(tenant, key)
 
@@ -464,9 +491,10 @@ class Outbox:
         """Accepts that a backend never gets what it refused. This is a gap that stays."""
         with self._own():
             skipped = self._db.execute(
-                "UPDATE memory_deliveries SET state = 'skipped', note = ?, problem = NULL, settled_at = ? "
-                "WHERE backend = ? AND state = 'refused' "
-                "AND number IN (SELECT number FROM memory_items WHERE tenant = ? AND key = ?)",
+                "UPDATE memory_deliveries SET state = 'skipped', note = ?1, problem = NULL, settled_at = ?2, "
+                "first_done_at = COALESCE(first_done_at, ?2) "
+                "WHERE backend = ?3 AND state = 'refused' "
+                "AND number IN (SELECT number FROM memory_items WHERE tenant = ?4 AND key = ?5)",
                 (reason, self._clock(), backend, tenant, key),
             ).rowcount
             if not skipped:
@@ -589,7 +617,11 @@ class Outbox:
         if stored is None:
             return "missing", False
         # As text, since `True == 1` in Python.
-        return ("same" if accepted or _written(stored) == event else "different"), False
+        try:
+            same = accepted or _written(stored) == event
+        except (AttributeError, KeyError, TypeError, ValueError):
+            same = False
+        return ("same" if same else "different"), False
 
     def accept_differences(self, tenant: str, backend: str, *, reason: str) -> list[str]:
         """Accepts all events that the last check found different, and returns their keys. Look

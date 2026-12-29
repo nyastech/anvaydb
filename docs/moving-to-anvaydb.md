@@ -64,8 +64,10 @@ while True:
         time.sleep(1)
 ```
 
-Run several for AnvayDB. An erasure counts only once the data is out of its files, and one worker waits for that. The time of
-an attempt must stay below `lease_seconds`, 120 by default.
+Run several for AnvayDB. An erasure counts only once the data is out of its files, and one worker waits for that.
+
+**Give each request of your adapter a time limit well below `lease_seconds`,** 120 by default. If one takes longer, and its worker
+then dies, a copy of an erased event can stay in the old service without a trace.
 
 **Watch `outbox.status(tenant, backend)`:** `oldest_waiting_seconds` grows if a backend is down. `refused` counts what it will
 never take. Look at `outbox.refused(...)`, then use `retry` once the reason is gone, or `skip` with a reason. A skipped event
