@@ -59,10 +59,11 @@ def judge_prompt(key: Key, response: str) -> str:
     )
 
 
-def is_official(judge: dict, dataset: str) -> bool:
-    """Whether the figures can stand beside those of others: the same questions, and the judge as it was set there."""
+def is_official(judge: dict, dataset: str, judged: set[str]) -> bool:
+    """Whether the figures can stand beside those of others: the same questions, and the judge as it was set there.
+    `judged` has the models that the endpoint named in its replies."""
     settings = {"temperature": 0}
-    return (judge["model"], judge["max_output_tokens"], judge["options"], dataset) == (JUDGE, 10, settings, DATASET)
+    return (judge["model"], judge["max_output_tokens"], judge["options"], dataset) == (JUDGE, 10, settings, DATASET) and judged == {JUDGE}
 
 
 def label(reply: str) -> bool:

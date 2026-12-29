@@ -103,7 +103,7 @@ class Run:
             found = self.remember(backend, history)
             context = found.context or "(none)"
             today = history.asked_at.strftime("%Y-%m-%d %H:%M")
-            text = self.reader.ask(READER.format(context=context, today=today, question=history.question))
+            text, _ = self.reader.ask(READER.format(context=context, today=today, question=history.question))
             error = None if text else "the reader answered nothing"
         except (memory.MemoryFailed, NoAnswer) as failure:
             error = str(failure)
@@ -115,18 +115,18 @@ class Run:
 
     def judge_one(self, answer: dict, key: Key, turn: int) -> None:
         # Without an answer there is nothing to judge, and nothing to pay for.
-        correct = answer["error"] is None and self.ask_judge(score.judge_prompt(key, answer["answer"]))
-        self.labels.add({"backend": answer["backend"], "alias": answer["alias"], "round": turn, "correct": correct})
+        correct, judge = (False, None) if answer["error"] else self.ask_judge(score.judge_prompt(key, answer["answer"]))
+        self.labels.add({"backend": answer["backend"], "alias": answer["alias"], "round": turn, "correct": correct, "judge": judge})
 
-    def ask_judge(self, prompt: str) -> bool:
+    def ask_judge(self, prompt: str) -> tuple[bool, str]:
         """Whatever keeps the judge from judging is its failure, and not the answer's."""
         try:
-            reply = self.judge.ask(prompt)
+            reply, judge = self.judge.ask(prompt)
         except NoAnswer as error:
             raise ModelFailed(str(error)) from error
         if not reply:
             raise ModelFailed("the judge answered nothing")
-        return score.label(reply)
+        return score.label(reply), judge
 
     def side_by_side(self, calls: list) -> None:
         """Ends at the first failure or Ctrl-C, once the calls that are under way are done."""
@@ -168,7 +168,7 @@ def report(run: Run, keys: dict[str, Key], checksum: str) -> dict:
     seed, names = run.config["seed"], run.config["backends"]
     again = [(place, labels[(*place[:2], 0)]) for place in labels if place[2] == 1]
     return {
-        "comparable": score.is_official(run.config["judge"], checksum),
+        "comparable": score.is_official(run.config["judge"], checksum, {each["judge"] for each in run.labels.all if each["judge"]}),
         "judge": run.config["judge"]["model"], "reader": run.config["reader"]["model"],
         "backends": {name: score.summary(each_backend[name], by_id, seed) for name in names},
         "differences": {

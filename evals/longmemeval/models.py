@@ -194,28 +194,25 @@ class Model(Endpoint):
         self.limit_field = config.get("limit_field", "max_tokens")
         if self.limit_field not in LIMIT_FIELDS:
             raise ValueError(f"the limit_field of the {purpose} is one of {sorted(LIMIT_FIELDS)}")
-        #: It has answered with these settings.
-        self.worked = False
 
-    def _once(self, body: bytes) -> tuple[str, dict]:
+    def _once(self, body: bytes) -> tuple[str, dict, str]:
         found = json.loads(self.send(body, self.config["timeout_s"]))
-        return found["choices"][0]["message"]["content"] or "", found.get("usage") or {}
+        return found["choices"][0]["message"]["content"] or "", found.get("usage") or {}, str(found.get("model"))
 
     def _refusal(self, status: int, is_probe: bool) -> Exception:
-        """A prompt can be too long, for example. But a wrong setting is refused in the same way, for every prompt.
-        So a harmless one shows which it is."""
+        """A prompt can be too long, for example. But a wrong setting is refused in the same way, for every prompt,
+        and so is all once an account is closed. So a harmless one shows each time which it is."""
         failure = ModelFailed(f"{self.purpose}: status {status}")
         if is_probe:
             return failure
-        if not self.worked:
-            try:
-                self.ask("Say yes.", is_probe=True)
-            except (ModelFailed, NoAnswer):
-                return failure
+        try:
+            self.ask("Say yes.", is_probe=True)
+        except (ModelFailed, NoAnswer):
+            return failure
         return NoAnswer(str(failure))
 
-    def ask(self, prompt: str, is_probe: bool = False) -> str:
-        """Tries again after a failure, a few times. Each try counts in full."""
+    def ask(self, prompt: str, is_probe: bool = False) -> tuple[str, str]:
+        """The answer, and the model that says it gave it. Tries again after a failure, a few times. Each try counts in full."""
         output = self.config["max_output_tokens"]
         fields = {"model": self.config["model"], "messages": [{"role": "user", "content": prompt}]}
         body = json.dumps(fields | {self.limit_field: output} | self.config["options"]).encode()
@@ -226,7 +223,7 @@ class Model(Endpoint):
                 time.sleep(max(pause, self.config["pause_s"] * 2 ** (attempt - 1)))
             call = self.ledger.reserve(self.purpose, len(body) + 100, output)
             try:
-                text, usage = self._once(body)
+                text, usage, model = self._once(body)
             except urllib.error.HTTPError as error:
                 # Such as a prompt that is too long. A refused key or model stays refused for all.
                 if error.code in (400, 413, 422):
@@ -241,9 +238,8 @@ class Model(Endpoint):
                 late = isinstance(error, TimeoutError)
                 failure = (NoAnswer if late else ModelFailed)(f"{self.purpose}: {'too late' if late else repr(error)}")
             else:
-                self.worked = True
                 counts = usage.get("prompt_tokens"), usage.get("completion_tokens")
                 if all(isinstance(count, int) and count >= 0 for count in counts):
                     self.ledger.settle(call, *counts, usage)
-                return text.strip()
+                return text.strip(), model
         raise failure

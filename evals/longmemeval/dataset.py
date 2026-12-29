@@ -113,11 +113,21 @@ def _split(item: dict, names: random.Random) -> tuple[History, Key]:
     return history, Key(key.question_id, key.kind, key.question, key.answer, marked)
 
 
+def _once_each(pairs: list[tuple[str, object]]) -> dict:
+    """Python would take the last of two fields with the same name."""
+    found = dict(pairs)
+    if len(found) != len(pairs):
+        raise Unusable(f"a field is given twice, among {sorted(found)}")
+    return found
+
+
 def load(path: Path, seed: int) -> tuple[list[tuple[History, Key]], str]:
     """The histories with their keys, and the checksum of the file."""
     content = path.read_bytes()
     try:
-        items = json.loads(content)
+        items = json.loads(content, object_pairs_hook=_once_each)
+    except Unusable:
+        raise
     except ValueError as error:
         raise Unusable(f"not JSON: {error}") from error
     if not isinstance(items, list) or not items or not all(isinstance(item, dict) for item in items):

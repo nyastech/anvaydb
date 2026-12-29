@@ -207,7 +207,7 @@ def failures_count_as_wrong(server: Path) -> None:
 
 
 def broken_models_stop_the_run(server: Path) -> None:
-    for name, reply in [("reader", (401, "")), ("reader", (429, "")), ("reader", (503, ""))] + [
+    for name, reply in [("reader", (401, "")), ("reader", (429, "")), ("reader", (503, "")), ("reader", (400, ""))] + [
         ("judge", reply) for reply in ((500, ""), (400, ""), (200, ""))
     ]:
         broken = lambda model, number, name=name, reply=reply: reply if model == name and number > 2 else None
@@ -228,12 +228,14 @@ def broken_models_stop_the_run(server: Path) -> None:
         refused(ModelFailed, lambda: lab.run(["full-history"], workers=1))
         require(not (lab.output / "answers.jsonl").exists(), "a wrong setting was held against a question")
     official = {"model": score.JUDGE, "max_output_tokens": 10, "options": {"temperature": 0}}
-    require(score.is_official(official, score.DATASET), "the official judge")
+    require(score.is_official(official, score.DATASET, {score.JUDGE}), "the official judge")
     gates = [{"metric": "least", "min": 1}, {"metric": "most", "max": 0}]
     require(beyond({"least": 0, "most": 1}, gates) == ["least", "most"], "a missed limit")
     require(beyond({"least": 1, "most": 0}, gates) == [], "a kept limit")
+    for judged in (set(), {"None"}, {score.JUDGE, "other"}):
+        require(not score.is_official(official, score.DATASET, judged), "another model judged")
     for change, data in (({}, "other"), ({"model": "other"}, score.DATASET), ({"options": {"temperature": 1}}, score.DATASET)):
-        require(not score.is_official(official | change, data), (change, data))
+        require(not score.is_official(official | change, data, {score.JUDGE}), (change, data))
 
 
 def slow_vectors_are_not_held_against_a_question(server: Path) -> None:
@@ -401,6 +403,9 @@ def unusable_files_are_refused(server: Path) -> None:
             refused(Unusable, lambda: lab.run(["full-history"]))
             require(not lab.output.exists() and not any(lab.models.prompts.values()), "something was sent")
     with Lab(server, good) as lab:
+        lab.dataset.write_text(json.dumps(good).replace('"answer":', '"answer": "other", "answer":', 1))
+        require("twice" in refused(Unusable, lambda: lab.run(["full-history"])), "a repeated field")
+        lab.dataset.write_text(json.dumps(good))
         require(len(load(lab.dataset, 1)[0]) == 2, "the good file")
         refused(Unusable, lambda: lab.run(["full-history"], more=1))
         refused(Unusable, lambda: lab.run(["hybrid"], embedding=None))

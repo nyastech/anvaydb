@@ -152,7 +152,7 @@ class Models:
         status, text = self.behave and self.behave(name, number) or (200, None)
         text = {"reader": read, "judge": judge}[name](prompt) if text is None else text
         usage = {"prompt_tokens": len(prompt) // 4, "completion_tokens": len(text) // 4 + 1}
-        return status, {"choices": [{"message": {"content": text}}], "usage": usage}
+        return status, {"choices": [{"message": {"content": text}}], "usage": usage, "model": body["model"]}
 
     def close(self) -> None:
         self.server.shutdown()
