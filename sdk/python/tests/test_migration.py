@@ -955,6 +955,52 @@ class Moves(unittest.TestCase):
             self.box.switch_reads("acme", NEW, reason="test", comparisons=0)
         self.assertIn("reconciled", str(caught.exception))
 
+    def test_07_a_doubt_that_comes_while_an_event_is_taken_is_kept(self):
+        self.put("h1")
+        self.old.events["acme", "a"] = event("note h1")
+        self.old.refuse = {"h1"}
+        own, test = self.box._own, self
+
+        def doubt():
+            test.box._own = own
+            db = test.connect()
+            with db:
+                Outbox(db).add_history("acme", "h1", event("note h1"), stored={OLD: None})
+            db.close()
+            return own()
+
+        self.box._own = doubt
+        self.box.deliver(OLD, self.old)
+        self.erase("h1")
+        self.deliver()
+        self.assertEqual([row[:2] for row in self.box.refused("acme", OLD)], [("h1", "erase")])
+
+    def test_10_hits_that_only_the_old_service_knows_lower_the_overlap(self):
+        self.put("r1")
+        self.deliver()
+        served = Found((Hit("m0", SCOPE), Hit("x", SCOPE), Hit("y", SCOPE), Hit("z", SCOPE)))
+        shadow = Shadow(self.connect, {OLD: self.old, NEW: self.new})
+        shadow.compare("acme", OLD, NEW, SCOPE, "note", served, **now())
+        self.assertTrue(shadow.close())
+        row = self.db.execute("SELECT overlap, unknown, serving_unknown FROM memory_comparisons").fetchone()
+        self.assertEqual(row, (0.25, 0, 3))
+
+    def test_09_an_id_that_is_told_during_a_check_is_not_taken_as_checked(self):
+        self.put("h1", stored={OLD: "a"})
+        self.erase("h1")
+        self.deliver()
+        test = self
+
+        class Told(Service):
+            def fetch(self, tenant, stored):
+                if not self.calls:
+                    self.calls += 1
+                    test.put("h1", stored={OLD: "b"})
+                    test.deliver()
+                return None
+
+        self.assertEqual(self.box.reconcile("acme", OLD, Told()).checked, 0)
+
     def test_14_an_id_that_arrives_after_the_end_is_kept(self):
         self.put("r1")
         test = self

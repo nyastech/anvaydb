@@ -118,14 +118,16 @@ shadow.compare("acme", "cortexdb", "anvaydb", scope, query, found, limit=20, ask
 their hits count as wrong.
 
 `memory_comparisons` has for each: how much of the old answer the new one has too (`overlap`), hits that the tenant may not see
-(`unauthorized`), hits that the outbox does not know (`unknown`), the times and cost, and the kind of `error` if it failed. It
-has no query and no text.
+(`unauthorized`), hits that the outbox does not know (`unknown`, and `serving_unknown` for the old service), the times and
+cost, and the kind of `error` if it failed. It has no query and no text.
 
 - **`unauthorized` must be 0.** One hit from another tenant or scope, or one that was erased, blocks the switch. If the service
   that serves the reads returns one, the reads of the tenant stop. Once you have found the reason and removed it, call
   `outbox.resolve_wrong_hits(tenant, backend, reason=...)`.
 - **`shadow.unchecked` must stay 0.** Otherwise some answers were not checked at all, such as because the database is too slow.
-- A low `overlap` can be fine. Read some of the answers before you decide.
+- **`serving_unknown` should be 0.** Otherwise the old service has history that you did not add.
+- A low `overlap` can be fine. Read some of the answers before you decide. AnvayDB is only asked for `scope`, so a recall that
+  read several scopes always has a low one. Compare recalls of one scope for this.
 
 ## 6. Switch one tenant
 Begin with one that agreed and whose data is not sensitive. Ask `outbox.route(tenant)` before each read. `None` means that

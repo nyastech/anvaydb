@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS memory_comparisons (
     id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, backend TEXT NOT NULL,
     route INTEGER NOT NULL, compared_at REAL NOT NULL, error TEXT,
     hits INTEGER NOT NULL, overlap REAL, unauthorized INTEGER NOT NULL, unknown INTEGER NOT NULL,
+    serving_unknown INTEGER NOT NULL,
     serving_ms REAL NOT NULL, other_ms REAL NOT NULL, cost REAL NOT NULL
 );
 CREATE INDEX IF NOT EXISTS memory_compared ON memory_comparisons (tenant, backend, route);
@@ -451,9 +452,9 @@ class Outbox:
                 # is an answer, it may be stored without a known ID.
                 taken = self._db.execute(
                     "UPDATE memory_deliveries SET attempts = attempts + 1, next_at = ?, unsure = 1 "
-                    "WHERE number = ? AND backend = ? AND state = 'waiting' AND attempts = ?",
+                    "WHERE number = ? AND backend = ? AND state = 'waiting' AND attempts = ? AND unsure = ?",
                     # From now, since the wait for the lock can be long.
-                    (self._clock() + self._lease, number, name, attempts),
+                    (self._clock() + self._lease, number, name, attempts, unsure),
                 ).rowcount
             if taken:
                 return number, attempts + 1, tenant, key, kind, bool(unsure)

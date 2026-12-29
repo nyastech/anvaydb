@@ -64,7 +64,8 @@ class Shadow:
         found: Found, *, limit: int, asked_at: float, took_ms: float, also_allowed: Iterable[str] = (),
     ) -> None:
         """``found`` is what ``serving`` answered to a recall of up to ``limit`` hits that began at
-        ``asked_at``, by ``time.time()``. Hits are expected from ``scope`` and from those in ``also_allowed``."""
+        ``asked_at``, by ``time.time()``. Hits are expected from ``scope`` and from those in ``also_allowed``.
+        **The other is asked only for** ``scope``, so hits from the others lower the overlap."""
         allowed = frozenset({scope, *also_allowed})
         try:
             self._served.put_nowait(_Asked(tenant, serving, other, scope, query, limit, found, asked_at, took_ms, allowed))
@@ -129,7 +130,7 @@ class Shadow:
         if reads_from != asked.serving or changed_at > asked.asked_at:
             # It is from before the last change, so it says nothing about the time since.
             return
-        mine = self._keys(connection, tenant, asked.serving, asked.found, asked.allowed, asked.asked_at)[0]
+        mine, _, lacking = self._keys(connection, tenant, asked.serving, asked.found, asked.allowed, asked.asked_at)
         error, answer, asked_at, began = None, Found(()), time.time(), time.monotonic()
         try:
             answer = self._backends[other].recall(tenant, asked.scope, asked.query, asked.limit)
@@ -137,9 +138,11 @@ class Shadow:
             error = type(failure).__name__
         other_ms = (time.monotonic() - began) * 1000
         theirs, unauthorized, unknown = self._keys(connection, tenant, other, answer, asked.allowed, asked_at)
-        overlap = len(mine & theirs) / len(mine) if mine and error is None else None
+        # What the outbox does not know cannot be found in the other, so it counts as not found.
+        served = len(mine) + lacking
+        overlap = len(mine & theirs) / served if served and error is None else None
         values: tuple[Any, ...] = (
-            tenant, other, route, time.time(), error, len(answer.hits), overlap, unauthorized, unknown,
+            tenant, other, route, time.time(), error, len(answer.hits), overlap, unauthorized, unknown, lacking,
             asked.took_ms, other_ms, answer.cost,
         )
 
@@ -147,7 +150,7 @@ class Shadow:
             outbox._require(tenant, other, since)
             connection.execute(
                 "INSERT INTO memory_comparisons (tenant, backend, route, compared_at, error, hits, overlap, unauthorized, "
-                "unknown, serving_ms, other_ms, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "unknown, serving_unknown, serving_ms, other_ms, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 values,
             )
             if unauthorized:
