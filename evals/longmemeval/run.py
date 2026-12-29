@@ -59,10 +59,17 @@ class Records:
             self.all.append(record)
 
 
+def prices(config: dict) -> dict[str, tuple[float, float]]:
+    """Of a million tokens in each direction."""
+    both = {name: config[name]["usd_per_million_tokens"] for name in ("reader", "judge")}
+    embedding = config["embedding"]["usd_per_million_tokens"] if config["embedding"] else 0
+    return {name: (price["input"], price["output"]) for name, price in both.items()} | {"embedding": (embedding, 0)}
+
+
 class Run:
     def __init__(self, config: dict, output: Path, server: Path, client_class=memory.Client):
         self.config, self.server, self.client_class = config, server, client_class
-        self.ledger = Ledger(output / "spending.jsonl", config["usd_limit"])
+        self.ledger = Ledger(output / "spending.jsonl", config["usd_limit"], prices(config))
         self.reader = Model("reader", config["reader"], self.ledger)
         self.judge = Model("judge", config["judge"], self.ledger)
         self.found, self.answers, self.labels = (

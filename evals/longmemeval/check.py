@@ -50,6 +50,10 @@ def recorder() -> tuple[type, list[tuple[str, dict]]]:
     return Recorder, log
 
 
+# In USD for a million tokens in each direction.
+PRICES = {"reader": (1, 4), "judge": (1, 4), "embedding": (0.1, 0)}
+
+
 class Lab:
     """A folder, a dataset and stand-ins for one case."""
 
@@ -207,7 +211,7 @@ def broken_models_stop_the_run(server: Path) -> None:
             total = lab.run(["full-history"], workers=1)
             require(total["backends"]["full-history"]["accuracy"] == 1 and not total["comparable"], total)
     with tempfile.TemporaryDirectory() as folder:
-        model = run.Model("reader", synthetic.config("http://127.0.0.1:1", ["no-memory"])["reader"], Ledger(Path(folder) / "x", 1))
+        model = run.Model("reader", synthetic.config("http://127.0.0.1:1", ["no-memory"])["reader"], Ledger(Path(folder) / "x", 1, PRICES))
         for error, kind in ((urllib.error.URLError(TimeoutError("timed out")), ModelFailed), (TimeoutError("timed out"), NoAnswer)):
             model.send = mock.Mock(side_effect=error)
             refused(kind, lambda: model.ask("a question"))
@@ -217,6 +221,9 @@ def broken_models_stop_the_run(server: Path) -> None:
         require(not (lab.output / "answers.jsonl").exists(), "a wrong setting was held against a question")
     official = {"model": score.JUDGE, "max_output_tokens": 10, "options": {"temperature": 0}}
     require(score.is_official(official, score.DATASET), "the official judge")
+    gates = [{"metric": "least", "min": 1}, {"metric": "most", "max": 0}]
+    require(beyond({"least": 0, "most": 1}, gates) == ["least", "most"], "a missed limit")
+    require(beyond({"least": 1, "most": 0}, gates) == [], "a kept limit")
     for change, data in (({}, "other"), ({"model": "other"}, score.DATASET), ({"options": {"temperature": 1}}, score.DATASET)):
         require(not score.is_official(official | change, data), (change, data))
 
@@ -238,7 +245,7 @@ def slow_vectors_are_not_held_against_a_question(server: Path) -> None:
 def spending_stays_within_its_limit(server: Path) -> None:
     with Lab(server, synthetic.make(7, 3, 16)) as lab:
         refused(LimitReached, lambda: lab.run(["full-history"], usd_limit=0.003))
-        spent = Ledger(lab.output / "spending.jsonl", 0).spent()
+        spent = Ledger(lab.output / "spending.jsonl", 0, run.prices(synthetic.config(lab.models.url, ["no-memory"]))).spent()
         require(0 < spent <= 0.003, spent)
         require(0 < len(lab.models.prompts["reader"]) < 7, "all or none were asked")
         # The rest needs only a higher limit.
@@ -258,15 +265,15 @@ def spending_stays_within_its_limit(server: Path) -> None:
     with Lab(server, synthetic.make(1, 3, 16), lambda name, number: (503, "")) as lab:
         refused(ModelFailed, lambda: lab.run(["no-memory"]))
         calls = lab.lines("spending.jsonl")
-        # 100 tokens of output at 4 USD per million, and the prompt, for each of two tries.
-        require(len(calls) == 2 and all(call["usd"] > 0.0004 for call in calls), calls)
+        # The most output that is allowed, and the prompt, for each of two tries.
+        require(len(calls) == 2 and all(call["tokens"][0] > 100 and call["tokens"][1] == 100 for call in calls), calls)
     for options in ({"max_tokens": 50_000}, {"n": 5}, {"tools": []}, {"service_tier": "priority"}):
         config = synthetic.config("http://127.0.0.1:1", ["no-memory"])
         with tempfile.TemporaryDirectory() as folder:
-            refused(ValueError, lambda: run.Model("reader", config["reader"] | {"options": options}, Ledger(Path(folder) / "x", 1)))
+            refused(ValueError, lambda: run.Model("reader", config["reader"] | {"options": options}, Ledger(Path(folder) / "x", 1, PRICES)))
         with tempfile.TemporaryDirectory() as folder:
             wrong = config["reader"] | {"limit_field": "n"}
-            refused(ValueError, lambda: run.Model("reader", wrong, Ledger(Path(folder) / "x", 1)))
+            refused(ValueError, lambda: run.Model("reader", wrong, Ledger(Path(folder) / "x", 1, PRICES)))
     lost_calls_count()
     late_calls_are_waited_for()
 
@@ -275,7 +282,7 @@ def late_calls_are_waited_for() -> None:
     """The server gives up on a slow vector, and it is paid for all the same."""
     models = synthetic.Models(lambda *_: sleep(0.5))
     with tempfile.TemporaryDirectory() as folder:
-        ledger = Ledger(Path(folder) / "x", 1)
+        ledger = Ledger(Path(folder) / "x", 1, PRICES)
         gateway = Gateway(synthetic.config(models.url, ["hybrid"])["embedding"], ledger)
         body = json.dumps({"model": "m", "input": ["a word " * 9]}).encode()
         send = lambda token: urllib.request.urlopen(
@@ -301,19 +308,23 @@ def late_calls_are_waited_for() -> None:
 def lost_calls_count() -> None:
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "spending.jsonl"
-        first = Ledger(path, 1)
-        first.settle(first.reserve(0.5, "reader"), 0.1, {})
+        first = Ledger(path, 1, PRICES)
+        first.settle(first.reserve("reader", 500_000), 100_000, 0, {})
         # The program ends before the reply of the second is written down, and while a third is.
-        first.reserve(0.6, "reader")
+        first.reserve("reader", 200_000, 100_000)
         with path.open("a") as file:
             file.write('{"call": 2, "us')
         before, place = path.read_bytes(), path.stat().st_ino
-        again = Ledger(path, 1)
+        again = Ledger(path, 1, PRICES)
         require(path.read_bytes() == before[: before.rindex(b"\n") + 1] and path.stat().st_ino == place, "earlier lines")
         require(math.isclose(again.spent(), 0.7), again.spent())
-        refused(LimitReached, lambda: again.reserve(0.31, "reader"))
-        again.reserve(0.29, "reader")
-        require(math.isclose(Ledger(path, 1).spent(), 0.99), "the line after the cut one")
+        refused(LimitReached, lambda: again.reserve("reader", 310_000))
+        again.reserve("reader", 290_000)
+        require(math.isclose(Ledger(path, 1, PRICES).spent(), 0.99), "the line after the cut one")
+        # A corrected price also holds for what was spent before.
+        dearer = Ledger(path, 1, PRICES | {"reader": (2, 4)})
+        require(math.isclose(dearer.spent(), 1.58), dearer.spent())
+        refused(LimitReached, lambda: dearer.reserve("judge", 1))
 
 
 def runs_go_on_without_asking_twice(server: Path) -> None:
@@ -467,6 +478,12 @@ def measure(server: Path) -> dict:
     }
 
 
+def beyond(metrics: dict, gates: list[dict]) -> list[str]:
+    """The metrics that miss a limit of the workload."""
+    fits = lambda gate, value: gate.get("min", value) <= value <= gate.get("max", value)
+    return [gate["metric"] for gate in gates if not fits(gate, metrics[gate["metric"]])]
+
+
 def attempt(case, server: Path) -> tuple[float, str | None]:
     started = monotonic()
     try:
@@ -499,7 +516,9 @@ def main() -> int:
     measured = measure(server)
     (options.output / "v13a-metrics.json").write_text(json.dumps(measured, indent=1) + "\n")
     print(json.dumps(measured["metrics"], indent=2))
-    return 0
+    missed = beyond(measured["metrics"], tomllib.loads(WORKLOAD.read_text())["gate"])
+    print("\n".join(f"[ERROR] beyond its limit: {name}" for name in missed))
+    return 1 if missed else 0
 
 
 if __name__ == "__main__":

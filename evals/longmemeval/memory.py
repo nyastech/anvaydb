@@ -91,6 +91,7 @@ def ingest(client: Client, history: History) -> tuple[dict[str, str], float]:
 def wait_until_found(client: Client, server: Server, embedding: Gateway | None) -> float:
     """The question is asked only once the search has every event, and every vector if there are any."""
     started, state, semantic = time.monotonic(), "no answer", "ok" if embedding else "off"
+    failure: type[Exception] = MemoryFailed
     while time.monotonic() - started < INDEX_SECONDS:
         if embedding:
             embedding.check()
@@ -99,12 +100,14 @@ def wait_until_found(client: Client, server: Server, embedding: Gateway | None) 
             if pack.up_to_date and pack.semantic == semantic:
                 return time.monotonic() - started
             state = f"up to date: {pack.up_to_date}, vectors: {pack.semantic}"
+            # The words are AnvayDB's own work. The vectors need the embedding model.
+            failure = SetupFailed if pack.up_to_date else MemoryFailed
         except AnvayError as error:
-            state = repr(error)
+            state, failure = repr(error), MemoryFailed
             if server.process.poll() is not None:
-                break
+                raise SetupFailed(f"the server ended with {server.process.returncode}") from error
         time.sleep(0.05)
-    raise SetupFailed(f"the search did not catch up: {state}")
+    raise failure(f"the search did not catch up: {state}")
 
 
 def ask(client: Client, question: str, limits: dict, embedding: Gateway | None) -> tuple[Pack, dict]:

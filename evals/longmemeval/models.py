@@ -45,43 +45,50 @@ class LimitReached(Exception):
 
 
 class Ledger:
-    """What was spent. Each call is written down before it is made, at the most it can cost, and
-    corrected afterwards. So one that was cut off counts in full when the run goes on."""
+    """What was spent. Each call is written down before it is made, with the most tokens it can have, and
+    corrected afterwards. So one that was cut off counts in full when the run goes on. The file has
+    tokens and no amounts, so that corrected prices also hold for what was spent before."""
 
-    def __init__(self, path: Path, limit: float):
-        self.path, self.limit, self.lock = path, limit, threading.Lock()
-        self.calls: dict[int, float] = {}
+    def __init__(self, path: Path, limit: float, prices: dict[str, tuple[float, float]]):
+        self.path, self.limit, self.prices, self.lock = path, limit, prices, threading.Lock()
+        self.calls: dict[int, tuple[str, float]] = {}
         for entry in complete_lines(path):
-            self.calls[entry["call"]] = entry["usd"]
+            self.calls[entry["call"]] = entry["purpose"], self.usd(entry["purpose"], *entry["tokens"])
         # Kept up to date, since there can be very many calls.
         self.total = self.exactly()
+
+    def usd(self, purpose: str, tokens_in: int, tokens_out: int) -> float:
+        price_in, price_out = self.prices[purpose]
+        return (tokens_in * price_in + tokens_out * price_out) / 1e6
 
     def spent(self) -> float:
         return self.total
 
     def exactly(self) -> float:
         """The same for the same calls, in whatever order they were made."""
-        return math.fsum(self.calls.values())
+        return math.fsum(usd for _, usd in self.calls.values())
 
-    def _write(self, call: int, usd: float, **more) -> None:
-        self.total += usd - self.calls.get(call, 0.0)
-        self.calls[call] = usd
+    def _write(self, call: int, purpose: str, tokens: tuple[int, int], **more) -> None:
+        usd = self.usd(purpose, *tokens)
+        self.total += usd - (self.calls[call][1] if call in self.calls else 0.0)
+        self.calls[call] = purpose, usd
         with self.path.open("a") as file:
-            file.write(json.dumps({"call": call, "usd": usd} | more) + "\n")
+            file.write(json.dumps({"call": call, "purpose": purpose, "tokens": tokens} | more) + "\n")
             file.flush()
             os.fsync(file.fileno())
 
-    def reserve(self, usd: float, purpose: str) -> int:
+    def reserve(self, purpose: str, tokens_in: int, tokens_out: int = 0) -> int:
         with self.lock:
+            usd = self.usd(purpose, tokens_in, tokens_out)
             if self.spent() + usd > self.limit:
                 raise LimitReached(f"{self.spent():.4f} USD spent, up to {usd:.4f} more needed, limit {self.limit}")
             call = len(self.calls)
-            self._write(call, usd, purpose=purpose)
+            self._write(call, purpose, (tokens_in, tokens_out))
             return call
 
-    def settle(self, call: int, usd: float, usage: dict) -> None:
+    def settle(self, call: int, tokens_in: int, tokens_out: int, usage: dict) -> None:
         with self.lock:
-            self._write(call, usd, usage=usage)
+            self._write(call, self.calls[call][0], (tokens_in, tokens_out), usage=usage)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -149,10 +156,9 @@ class Gateway(Endpoint):
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
 
     def forward(self, body: bytes) -> tuple[int, bytes]:
-        # No token is shorter than a byte.
-        cost = lambda tokens: tokens * self.config["usd_per_million_tokens"] / 1e6
         try:
-            call = self.ledger.reserve(cost(len(body)), self.purpose)
+            # No token is shorter than a byte.
+            call = self.ledger.reserve(self.purpose, len(body))
         except LimitReached as error:
             self.problem = error
             return 503, b"{}"
@@ -166,7 +172,7 @@ class Gateway(Endpoint):
         except (OSError, ValueError, AttributeError, http.client.HTTPException):
             return 503, b"{}"
         if isinstance(tokens := usage.get("prompt_tokens"), int) and tokens >= 0:
-            self.ledger.settle(call, cost(tokens), usage)
+            self.ledger.settle(call, tokens, 0, usage)
         return 200, content
 
     def check(self) -> None:
@@ -191,10 +197,6 @@ class Model(Endpoint):
         #: It has answered with these settings.
         self.worked = False
 
-    def _cost(self, tokens_in: int, tokens_out: int) -> float:
-        prices = self.config["usd_per_million_tokens"]
-        return (tokens_in * prices["input"] + tokens_out * prices["output"]) / 1e6
-
     def _once(self, body: bytes) -> tuple[str, dict]:
         found = json.loads(self.send(body, self.config["timeout_s"]))
         return found["choices"][0]["message"]["content"] or "", found.get("usage") or {}
@@ -218,11 +220,11 @@ class Model(Endpoint):
         fields = {"model": self.config["model"], "messages": [{"role": "user", "content": prompt}]}
         body = json.dumps(fields | {self.limit_field: output} | self.config["options"]).encode()
         # No token is shorter than a byte, so this is more than any prompt can cost.
-        most, failure, pause = self._cost(len(body) + 100, output), ModelFailed("never tried"), 0.0
+        failure, pause = ModelFailed("never tried"), 0.0
         for attempt in range(self.config["tries"]):
             if attempt:
                 time.sleep(max(pause, self.config["pause_s"] * 2 ** (attempt - 1)))
-            call = self.ledger.reserve(most, self.purpose)
+            call = self.ledger.reserve(self.purpose, len(body) + 100, output)
             try:
                 text, usage = self._once(body)
             except urllib.error.HTTPError as error:
@@ -241,7 +243,7 @@ class Model(Endpoint):
             else:
                 self.worked = True
                 counts = usage.get("prompt_tokens"), usage.get("completion_tokens")
-                known = all(isinstance(count, int) and count >= 0 for count in counts)
-                self.ledger.settle(call, self._cost(*counts) if known else most, usage)
+                if all(isinstance(count, int) and count >= 0 for count in counts):
+                    self.ledger.settle(call, *counts, usage)
                 return text.strip()
         raise failure
