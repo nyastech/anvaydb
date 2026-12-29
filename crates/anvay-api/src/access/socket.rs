@@ -133,12 +133,32 @@ fn is_socket(path: &Path) -> bool {
 /// Fails with the reason that the server gives, or if its answer does not arrive.
 #[must_use]
 pub fn ask_server(data_dir: &Path, command: &AccessCommand) -> Option<Result<Value, String>> {
+    ask_within(ANSWER_PATIENCE, data_dir, command)
+}
+
+fn ask_within(
+    patience: Duration, data_dir: &Path, command: &AccessCommand,
+) -> Option<Result<Value, String>> {
     let path = data_dir.join(NAME);
     // A server makes no link, and one could lead to the server of another store.
     if !is_socket(&path) {
         return None;
     }
-    let mut stream = match std::os::unix::net::UnixStream::connect(&path) {
+    let command = match serde_json::to_vec(command) {
+        Ok(command) => command,
+        Err(error) => return Some(Err(error.to_string())),
+    };
+    // Connecting to a server that hangs can block without an end, and it takes no time limit. So
+    // another thread does it all. If it takes too long, it ends with this process.
+    let (sender, receiver) = std::sync::mpsc::channel();
+    std::thread::spawn(move || sender.send(exchange(&path, &command)));
+    receiver.recv_timeout(patience).unwrap_or_else(|_| {
+        Some(Err("the server did not answer in time; look with `list` if it was done".to_owned()))
+    })
+}
+
+fn exchange(path: &Path, command: &[u8]) -> Option<Result<Value, String>> {
+    let mut stream = match std::os::unix::net::UnixStream::connect(path) {
         Ok(stream) => stream,
         // The last is for a path that is too long for a socket, so a server has none either.
         Err(error)
@@ -153,8 +173,7 @@ pub fn ask_server(data_dir: &Path, command: &AccessCommand) -> Option<Result<Val
     };
     let mut ask = || {
         let mut reply = Vec::new();
-        stream.set_read_timeout(Some(ANSWER_PATIENCE))?;
-        stream.write_all(&serde_json::to_vec(command)?)?;
+        stream.write_all(command)?;
         stream.shutdown(Shutdown::Write)?;
         stream.read_to_end(&mut reply)?;
         Ok::<_, std::io::Error>(serde_json::from_slice(&reply)?)
@@ -185,6 +204,21 @@ mod tests {
         let mut reply = Vec::new();
         let _ = stream.read_to_end(&mut reply).await;
         String::from_utf8(reply).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_server_that_hangs_does_not_hold_a_command_forever() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NAME);
+        let socket = tokio::net::UnixSocket::new_stream().unwrap();
+        socket.bind(&path).unwrap();
+        // Nobody takes these. Once the queue is full, connecting blocks too.
+        let _listener = socket.listen(1).unwrap();
+        let command = AccessCommand::List { tenant: None };
+        for _ in 0..4 {
+            let said = ask_within(Duration::from_millis(100), dir.path(), &command);
+            assert!(said.unwrap().unwrap_err().contains("did not answer in time"));
+        }
     }
 
     #[tokio::test]

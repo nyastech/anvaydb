@@ -82,7 +82,7 @@ impl Store {
             let grants: Vec<Row<Grant>> = self.scan_at(&view, ACCESS, &prefix)?;
             Ok(Access {
                 tenant: *tenant,
-                credentials: credentials.remove(tenant).unwrap_or_default(),
+                credentials: credentials.get(tenant).cloned().unwrap_or_default(),
                 grants: grants.into_iter().map(|(_, grant)| grant).collect(),
             })
         };

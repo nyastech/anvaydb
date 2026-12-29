@@ -335,13 +335,16 @@ fn a_list_shows_one_moment() {
 fn only_what_still_worked_is_counted_as_removed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path(), Options::default()).unwrap();
-    let tenant = Some(store.create_tenant().unwrap());
+    let id = store.create_tenant().unwrap();
+    let tenant = Some(id);
     let run = |now, command| run_access_command(&store, command, Timestamp::from_micros(now));
     for (place, until) in [(0, None), (1, Some(Timestamp::from_micros(50)))] {
         let (scopes, actions) = (vec![scope(place)], vec![Action::Capture]);
         run(10, AccessCommand::Grant { tenant, actor: actor(0), scopes, actions, until }).unwrap();
         run(10, AccessCommand::Issue { tenant, actor: actor(0), until }).unwrap();
     }
+    let twice = store.access(&[id; 2]).unwrap();
+    assert_eq!((twice[0].credentials.len(), &twice[0]), (2, &twice[1]));
     let removed = run(60, AccessCommand::Remove { tenant, actor: actor(0) }).unwrap();
     let counted = [&removed["credentials_withdrawn"], &removed["grants_withdrawn"]];
     assert_eq!(counted, [&json!(1), &json!(1)]);
