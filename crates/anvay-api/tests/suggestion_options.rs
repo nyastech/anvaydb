@@ -12,7 +12,9 @@ use std::time::{Duration, Instant};
 use model::{Behaviour, KEY, Model, list, proposal};
 use reqwest::{Client, Response};
 use serde_json::{Value, json};
-use support::{SCOPE, Server, TOKEN, assert_error, body, capture, command, event_id, lookup};
+use support::{
+    SCOPE, Server, TOKEN, assert_error, body, capture, command, event_id, lookup, searchable,
+};
 use tempfile::tempdir;
 
 fn demo(dir: &std::path::Path) -> Command {
@@ -48,6 +50,7 @@ async fn v08b_04_without_a_model_nothing_is_sent_and_all_else_works() {
     let server = Server::start(dir.path());
     let id = add(&server.base, "1").await;
     assert_error(suggest(&server.base, &id).await, 501, "SUGGESTIONS_OFF").await;
+    searchable(&server.base).await;
     work(&server.base, "2").await;
 }
 
@@ -86,6 +89,7 @@ async fn v08b_08_a_model_that_fails_costs_one_call_and_is_not_quoted() {
     let log = logged(&mut command, logs.path());
     let server = Server::spawn(command);
     let id = add(&server.base, "1").await;
+    searchable(&server.base).await;
     let said = "words of the model";
     let failures = failures(said, &elsewhere.url);
     let count = failures.len();

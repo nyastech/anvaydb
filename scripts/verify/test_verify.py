@@ -313,11 +313,23 @@ class GateTest(unittest.TestCase):
             ({"answered": 0}, "did not use the copies"),
             ({"with": times(5.0)}, "copy_query_p95_ms"),
             ({"with": times(-1.0)}, "unusable time"),
+            ({"with": times(0.5)}, "contradictory times"),
+            ({"without": times(10.0)}, "contradictory times"),
             ({"first_ms": 9.0}, "copy_first_search_ms"),
         ):
             changed = runs[0] | {"groups": [group(200) | change, group(10)]}
             with self.subTest(change):
                 self.assertIn(problem, check([changed, runs[1]])[0])
+
+    def test_container_starts_must_support_their_metrics(self):
+        workload = {"container_starts": 2}
+        starts = [{"ready_ms": 5.0, "idle_rss_mib": 20.0}, {"ready_ms": 7.0, "idle_rss_mib": 19.0}]
+        metrics = {"container_starts": 2, "container_ready_ms": 7.0, "container_idle_rss_mib": 20.0}
+        self.assertEqual(verify.check_containers(workload, starts, metrics), [])
+        for name in metrics:
+            self.assertTrue(verify.check_containers(workload, starts, metrics | {name: 1}), name)
+        self.assertTrue(verify.check_containers(workload, starts[:1], metrics))
+        self.assertTrue(verify.check_containers(workload, [starts[0], starts[1] | {"ready_ms": 0}], metrics))
 
     def test_scale_reports_must_support_their_metrics(self):
         workload = {

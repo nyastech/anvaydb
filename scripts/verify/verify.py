@@ -513,6 +513,20 @@ def check_visibility(workload: dict, runs: list, metrics: dict) -> list[str]:
     })
 
 
+def are_starts(starts: list) -> bool:
+    return all(0 < start["ready_ms"] < math.inf and 0 < start["idle_rss_mib"] < math.inf for start in starts)
+
+
+def check_containers(workload: dict, starts: list, metrics: dict) -> list[str]:
+    if len(starts) != workload["container_starts"] or not are_starts(starts):
+        return ["raw report does not hold each container start"]
+    return unlike(metrics, {
+        "container_starts": len(starts),
+        "container_ready_ms": max(start["ready_ms"] for start in starts),
+        "container_idle_rss_mib": max(start["idle_rss_mib"] for start in starts),
+    })
+
+
 def check_recalls(workload: dict, runs: list, starts: list, metrics: dict) -> list[str]:
     counts = ("run", "events", "recalls", "captures", "errors", "unauthorized", "results")
     if problem := problem_in_runs(runs, counts, ("recall", "capture")):
@@ -530,7 +544,7 @@ def check_recalls(workload: dict, runs: list, starts: list, metrics: dict) -> li
         if run["results"] < run["recalls"]:
             return [f"run {run['run']} found almost nothing"]
         times += run["recall_ms"]
-    if any(not 0 < start["ready_ms"] < math.inf or not 0 < start["idle_rss_mib"] < math.inf for start in starts):
+    if not are_starts(starts):
         return ["unusable container start"]
     return unlike(metrics, {
         "recall_runs": len(runs),
@@ -923,6 +937,8 @@ def problem_in_copies(workload: dict, run: dict) -> str | None:
         times = [group["first_ms"], *(group[way][part] for way in ("with", "without") for part in ("p50", "p95", "p99"))]
         if not all(is_time(time) for time in times):
             return f"{name} holds an unusable time"
+        if any(not group[way]["p50"] <= group[way]["p95"] <= group[way]["p99"] for way in ("with", "without")):
+            return f"{name} holds contradictory times"
     return None if is_count(run["copied_bytes"]) and is_count(run["peak_rss_kib"]) else f"{name} holds an unusable size"
 
 
@@ -1010,7 +1026,8 @@ def check_raw(
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
-        return check_installs(workload, installs, metrics)
+        errors = check_installs(workload, installs, metrics)
+        return errors + (check_containers(workload, starts, metrics) if "container_starts" in workload else [])
     if "decisions" in workload:
         return check_decisions(decisions, metrics)
     if "batches" in workload:

@@ -15,7 +15,10 @@ without migration.
 
 ## Try it
 
-With Docker:
+[docs/install.md](docs/install.md) installs a version from the
+[releases](https://github.com/nyastech/anvaydb/releases), step by step.
+
+To build it yourself with Docker:
 
 ```bash
 export ANVAY_DEMO_TOKEN="$(openssl rand -hex 32)"

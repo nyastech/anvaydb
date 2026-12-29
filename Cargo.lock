@@ -72,7 +72,7 @@ dependencies = [
 
 [[package]]
 name = "anvay-api"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anvay-backup",
  "anvay-core",
@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "anvay-backup"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anvay-core",
  "anvay-export",
@@ -121,7 +121,7 @@ dependencies = [
 
 [[package]]
 name = "anvay-core"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -133,7 +133,7 @@ dependencies = [
 
 [[package]]
 name = "anvay-embedding"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anvay-core",
  "anvay-storage",
@@ -151,7 +151,7 @@ dependencies = [
 
 [[package]]
 name = "anvay-export"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anvay-core",
  "anvay-storage",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "anvay-index"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anvay-core",
  "anvay-storage",
@@ -187,7 +187,7 @@ dependencies = [
 
 [[package]]
 name = "anvay-recall"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anvay-core",
  "anvay-index",
@@ -202,7 +202,7 @@ dependencies = [
 
 [[package]]
 name = "anvay-storage"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anvay-core",
  "crc32c",
@@ -218,7 +218,7 @@ dependencies = [
 
 [[package]]
 name = "anvay-worker"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anvay-core",
  "anvay-storage",
@@ -435,7 +435,7 @@ dependencies = [
 
 [[package]]
 name = "capture-bench"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anvay-core",
  "anvay-storage",
@@ -1394,7 +1394,7 @@ dependencies = [
 
 [[package]]
 name = "jobs-bench"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anvay-api",
  "anvay-core",
@@ -1990,7 +1990,7 @@ dependencies = [
 
 [[package]]
 name = "recall-bench"
-version = "0.0.1"
+version = "0.1.0-alpha.1"
 dependencies = [
  "anvay-core",
  "anvay-index",

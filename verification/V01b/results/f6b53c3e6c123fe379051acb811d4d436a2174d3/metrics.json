@@ -1,0 +1,15 @@
+{
+  "metrics": {
+    "clean_install_failures": 0,
+    "clean_install_runs": 5,
+    "restarts": 5,
+    "reused_compiled_dependencies": 0,
+    "startup_ms": 206.41734899254516,
+    "idle_rss_mib": 58.55859375,
+    "binary_bytes": 32877016,
+    "container_starts": 5,
+    "container_ready_ms": 457.81416801037267,
+    "container_idle_rss_mib": 22.71875,
+    "image_bytes": 24289101
+  }
+}

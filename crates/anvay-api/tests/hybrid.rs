@@ -24,7 +24,8 @@ use uuid::Uuid;
 async fn v09b_02_04_other_words_for_the_same_thing_and_exact_ids_are_found() {
     let dir = tempdir().unwrap();
     let provider = Provider::start().await;
-    provider.set(Behaviour::Slow(Duration::from_millis(700)));
+    // The query gets a vector, and the events do not yet.
+    provider.set(Behaviour::Only("car"));
     let server = start(dir.path(), Some(&provider));
     let car = add(&server.base, "1", "red car ref-77031").await;
     add(&server.base, "2", "green tree").await;

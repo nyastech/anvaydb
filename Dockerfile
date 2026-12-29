@@ -17,6 +17,12 @@ COPY --from=build /anvaydb /usr/local/bin/anvaydb
 COPY LICENSE /usr/share/doc/anvaydb/LICENSE
 # A new volume takes over this folder's owner.
 COPY --from=build --chown=65532:65532 --chmod=700 /data /data
+ARG VERSION=unreleased
+ARG REVISION=unknown
+LABEL org.opencontainers.image.source=https://github.com/nyastech/anvaydb \
+      org.opencontainers.image.licenses=Apache-2.0 \
+      org.opencontainers.image.version=$VERSION \
+      org.opencontainers.image.revision=$REVISION
 # Reachable from outside the container only as far as its ports are published.
 ENV ANVAY_LISTEN=0.0.0.0:3141
 VOLUME /data
