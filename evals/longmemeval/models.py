@@ -44,12 +44,27 @@ def as_sent(text: str) -> str:
     return text.strip(SPACES).encode()[:TEXT_BYTES].decode(errors="ignore")
 
 
-def _once_each(pairs: list[tuple[str, object]]) -> dict:
-    """The server refuses a field that it reads if it is given twice. Python would take the last one."""
-    names = [name for name, _ in pairs if name in ("data", "index", "embedding")]
-    if len(names) != len(set(names)):
-        raise ValueError("a field is given twice")
-    return dict(pairs)
+class _Fields(dict):
+    """An object of a reply. The server refuses a field that it reads if it is there twice."""
+
+    def __init__(self, pairs: list[tuple[str, object]]):
+        super().__init__(pairs)
+        self.names = [name for name, _ in pairs]
+
+    def __getitem__(self, name: str) -> object:
+        if self.names.count(name) > 1:
+            raise ValueError(f"{name} is given twice")
+        return super().__getitem__(name)
+
+
+def _refuse(constant: str) -> None:
+    raise ValueError(f"{constant} is not JSON")
+
+
+def as_read(content: bytes) -> object:
+    """JSON by the rules of the server, where Python accepts more. For it, -0 is not a whole number."""
+    whole = lambda digits: -0.0 if digits == "-0" else int(digits)
+    return json.loads(content.decode(), object_pairs_hook=_Fields, parse_constant=_refuse, parse_int=whole)
 
 
 def complete_lines(path: Path) -> list[dict]:
@@ -311,7 +326,7 @@ class Gateway(Endpoint):
     def has_vectors(self, body: bytes, content: bytes) -> bool:
         """Whether there is a usable one for each text, by the rules of the server."""
         try:
-            texts, found = json.loads(body)["input"], json.loads(content, object_pairs_hook=_once_each)["data"]
+            texts, found = json.loads(body)["input"], as_read(content)["data"]
             count = 1 if isinstance(texts, str) else len(texts)
             if len(content) > count * self.config["dimension"] * 32 + 65536:
                 return False

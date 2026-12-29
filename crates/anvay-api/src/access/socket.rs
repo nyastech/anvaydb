@@ -130,8 +130,12 @@ async fn answer(mut stream: UnixStream, store: Arc<Store>) {
 pub fn ask_server(data_dir: &Path, command: &AccessCommand) -> Option<Result<Value, String>> {
     let mut stream = match std::os::unix::net::UnixStream::connect(data_dir.join(NAME)) {
         Ok(stream) => stream,
+        // The last is for a path that is too long for a socket, so a server has none either.
         Err(error)
-            if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) =>
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::ConnectionRefused | ErrorKind::InvalidInput
+            ) =>
         {
             return None;
         }

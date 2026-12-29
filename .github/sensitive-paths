@@ -30,6 +30,7 @@ crates/anvay-embedding/src/*
 crates/anvay-api/src/auth.rs
 crates/anvay-api/src/access.rs
 crates/anvay-api/src/access/*
+crates/anvay-api/src/access_options.rs
 crates/anvay-api/src/erasures.rs
 crates/anvay-api/src/purger.rs
 crates/anvay-api/src/limits.rs

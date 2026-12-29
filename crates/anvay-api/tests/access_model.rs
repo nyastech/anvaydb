@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 use std::time::Instant;
 
 use anvay_api::{AccessCommand, run_access_command};
@@ -241,6 +241,58 @@ fn v02c_14_ten_thousand_steps_match_the_reference() {
     });
     write_metrics(dir.path(), "v02c-metrics.json", &report);
     assert_eq!(wrong, 0);
+}
+
+#[test]
+fn no_token_survives_the_removal_of_its_actor() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let tenant = Some(store.create_tenant().unwrap());
+    let now = Timestamp::from_micros(1_000);
+    let run = |command| run_access_command(&store, command, now);
+    let grant = || AccessCommand::Grant {
+        tenant,
+        actor: actor(0),
+        scopes: vec![scope(0)],
+        actions: vec![Action::Capture],
+        until: None,
+    };
+    for _ in 0..200 {
+        run(grant()).unwrap();
+        let both = Barrier::new(2);
+        let issued = std::thread::scope(|threads| {
+            let issue = threads.spawn(|| {
+                both.wait();
+                run(AccessCommand::Issue { tenant, actor: actor(0), until: None })
+            });
+            both.wait();
+            run(AccessCommand::Remove { tenant, actor: actor(0) }).unwrap();
+            issue.join().unwrap()
+        });
+        // Whichever was first, the token does not work.
+        if let Ok(issued) = issued {
+            assert!(store.authenticate(issued["token"].as_str().unwrap(), now).is_err());
+        }
+    }
+}
+
+#[test]
+fn only_what_still_worked_is_counted_as_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let tenant = Some(store.create_tenant().unwrap());
+    let run = |now, command| run_access_command(&store, command, Timestamp::from_micros(now));
+    for (place, until) in [(0, None), (1, Some(Timestamp::from_micros(50)))] {
+        let (scopes, actions) = (vec![scope(place)], vec![Action::Capture]);
+        run(10, AccessCommand::Grant { tenant, actor: actor(0), scopes, actions, until }).unwrap();
+        run(10, AccessCommand::Issue { tenant, actor: actor(0), until }).unwrap();
+    }
+    let removed = run(60, AccessCommand::Remove { tenant, actor: actor(0) }).unwrap();
+    let counted = [&removed["credentials_withdrawn"], &removed["grants_withdrawn"]];
+    assert_eq!(counted, [&json!(1), &json!(1)]);
+    let shown = run(60, AccessCommand::List { tenant }).unwrap();
+    let all = shown["tenants"][0]["credentials"].as_array().unwrap();
+    assert!(all.iter().all(|each| each["withdrawn"] == true));
 }
 
 fn access(dir: &Path, args: &[&str]) -> Value {

@@ -24,11 +24,16 @@ pub struct CredentialInfo {
     pub revoked: bool,
 }
 
-/// How much an actor had that was live until now.
+/// How much an actor had that still worked. What had ended is withdrawn too, but not counted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Removed {
     pub credentials: usize,
     pub grants: usize,
+}
+
+/// Whether something works now, by its end and whether it was withdrawn.
+fn is_live(expires_at: Option<Timestamp>, revoked: bool, now: Timestamp) -> bool {
+    !revoked && expires_at.is_none_or(|expiry| now < expiry)
 }
 
 /// The name of the credential with this key.
@@ -74,6 +79,31 @@ impl Store {
         let rows: Vec<Row<Grant>> =
             self.scan(ACCESS, &Key::tenant(Kind::Grant, tenant).into_bytes())?;
         Ok(rows.into_iter().map(|(_, grant)| grant).collect())
+    }
+
+    fn grants_of(
+        &self, tenant: Uuid, principal: &Principal,
+    ) -> Result<Vec<Row<Grant>>, StoreError> {
+        let prefix = Key::tenant(Kind::Grant, tenant).text(principal.as_str()).into_bytes();
+        self.scan(ACCESS, &prefix)
+    }
+
+    /// Like [`Self::add_credential`], but only for an actor with a grant that works at `now`. Both
+    /// happen at one moment, so that no removal of the actor can come between them.
+    ///
+    /// # Errors
+    /// Fails with [`StoreError::Denied`] if there is no such grant.
+    pub fn issue_credential(
+        &self, tenant: Uuid, principal: &Principal, token: &str, expires_at: Option<Timestamp>,
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        self.change_access_if_any(|changes| {
+            let grants = self.grants_of(tenant, principal)?;
+            if !grants.iter().any(|(_, grant)| is_live(grant.expires_at, grant.revoked, now)) {
+                return Err(StoreError::Denied);
+            }
+            self.put_credential(changes, tenant, principal, token, expires_at)
+        })
     }
 
     /// Creates or replaces all of these grants.
@@ -146,26 +176,25 @@ impl Store {
     /// # Errors
     /// Fails with [`StoreError::Denied`] if the actor never had one.
     pub fn remove_principal(
-        &self, tenant: Uuid, principal: &Principal,
+        &self, tenant: Uuid, principal: &Principal, now: Timestamp,
     ) -> Result<Removed, StoreError> {
         let mut removed = Removed { credentials: 0, grants: 0 };
         self.change_access_if_any(|changes| {
             let mut credentials = self.credential_rows(tenant)?;
             credentials.retain(|(_, record)| record.principal == *principal);
-            let prefix = Key::tenant(Kind::Grant, tenant).text(principal.as_str()).into_bytes();
-            let grants: Vec<Row<Grant>> = self.scan(ACCESS, &prefix)?;
+            let grants = self.grants_of(tenant, principal)?;
             if credentials.is_empty() && grants.is_empty() {
                 return Err(StoreError::Denied);
             }
             for (key, mut record) in credentials.into_iter().filter(|(_, record)| !record.revoked) {
+                removed.credentials += usize::from(is_live(record.expires_at, false, now));
                 record.revoked = true;
                 changes.put(&key, &record)?;
-                removed.credentials += 1;
             }
             for (key, mut grant) in grants.into_iter().filter(|(_, grant)| !grant.revoked) {
+                removed.grants += usize::from(is_live(grant.expires_at, false, now));
                 grant.revoked = true;
                 changes.put(&key, &grant)?;
-                removed.grants += 1;
             }
             Ok(())
         })?;

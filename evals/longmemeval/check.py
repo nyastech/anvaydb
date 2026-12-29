@@ -316,6 +316,9 @@ def vectors_are_checked_like_in_the_server(_: Path) -> None:
                 (b'{"data": [%s]}' % item, True), (b'{"data": [], "data": [%s]}' % item, False),
                 (b'{"data": [{"index": 1, "index": 0, "embedding": [1, 1]}]}', False),
                 (b'{"data": [{"index": 0, "embedding": [1, 1], "more": 1, "more": 2}]}', True),
+                (b'{"data": [%s], "index": 1, "index": 2, "usage": {"data": 1, "data": 2}}' % item, True),
+                (b'{"data": [%s], "more": NaN}' % item, False), (b'\xef\xbb\xbf{"data": [%s]}' % item, False),
+                (b'{"data": [{"index": -0, "embedding": [1, 1]}]}', False), (b'{"data": [{"index": 0, "embedding": [-0, 1]}]}', True),
             ):
                 require(gateway.has_vectors(b'{"input": "one"}', content) == usable, content)
             with gateway.meter() as meter:

@@ -330,8 +330,8 @@ async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
         Some(provider) => Some(Arc::new(Embeddings::new(Arc::clone(&store), provider)?)),
         None => None,
     };
-    // Before the address is announced, since a stop signal may follow at once.
-    let stop = stop_signal()?;
+    // Before the address is announced, since a stop signal or a command may follow at once.
+    let (stop, access) = (stop_signal()?, AccessSocket::open(&data_dir));
     writeln!(std::io::stdout(), "listening on http://{}", listener.local_addr()?)?;
     if let Some(metrics) = &metrics {
         // Not on stdout, which whoever reads the address above may have closed.
@@ -343,7 +343,7 @@ async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
         limits: Limits::default(),
         models: Models { embeddings, suggester: suggester.map(Arc::new) },
         backups,
-        access: AccessSocket::open(&data_dir),
+        access,
     };
     anvay_api::serve(store, index, config, listener, metrics, stop).await?;
     Ok(())

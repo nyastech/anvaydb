@@ -84,16 +84,23 @@ impl Store {
     pub fn add_credential(
         &self, tenant: Uuid, principal: &Principal, token: &str, expires_at: Option<Timestamp>,
     ) -> Result<(), StoreError> {
-        let key = credential_key(&hash(token));
         self.change_access(|changes| {
-            self.require_tenant(tenant)?;
-            if self.get::<Credential>(ACCESS, &key)?.is_some() {
-                return Err(StoreError::Inconsistent("credential already exists"));
-            }
-            let principal = principal.clone();
-            let record = Credential { tenant, principal, expires_at, revoked: false };
-            changes.put(&key, &record)
+            self.put_credential(changes, tenant, principal, token, expires_at)
         })
+    }
+
+    /// The caller must hold the coordinator lock.
+    fn put_credential(
+        &self, changes: &mut AccessChanges, tenant: Uuid, principal: &Principal, token: &str,
+        expires_at: Option<Timestamp>,
+    ) -> Result<(), StoreError> {
+        let key = credential_key(&hash(token));
+        self.require_tenant(tenant)?;
+        if self.get::<Credential>(ACCESS, &key)?.is_some() {
+            return Err(StoreError::Inconsistent("credential already exists"));
+        }
+        let principal = principal.clone();
+        changes.put(&key, &Credential { tenant, principal, expires_at, revoked: false })
     }
 
     /// # Errors

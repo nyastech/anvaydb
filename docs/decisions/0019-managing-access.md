@@ -16,7 +16,7 @@ shows and withdraws it.
 - A withdrawal holds for every request that begins after it. One that is under way can still end.
 - A command does all of what it says or nothing. A name that does not exist is refused, since a withdrawal with a typing
   error would otherwise look like it worked. What is withdrawn already can be withdrawn again, in case an
-  answer was lost.
+  answer was lost. If a command was done but its answer could not be shown, it says so.
 - No token is made for an actor without a grant. Its name is most likely wrong.
 - Nothing is ever deleted: the list also has what was withdrawn or has ended.
 
@@ -32,6 +32,7 @@ shows and withdraws it.
 - If no server runs, the command opens the store itself. It makes no new store.
 - The path of a socket can have only about 100 bytes. With a longer one the server warns and runs without it, and access can be
   changed only while it is stopped.
+- While a server starts or stops, it can have the store but no socket. The command then changes nothing and says so.
 - Run the commands as the user of the server, or files that they make may not be readable for it. In a container that is the
   case: `docker exec <name> anvaydb access --data-dir /data list`.
 

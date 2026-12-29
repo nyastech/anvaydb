@@ -123,16 +123,6 @@ fn issue(
     store: &Store, tenant: Uuid, actor: &Principal, until: Option<Timestamp>, now: Timestamp,
 ) -> Result<Value, Refusal> {
     check_end(until, now)?;
-    let grants = store.grants(tenant).map_err(failed)?;
-    let is_live = |grant: &Grant| {
-        grant.principal == *actor
-            && !grant.revoked
-            && grant.expires_at.is_none_or(|expiry| now < expiry)
-    };
-    // A token without any is of no use, and most likely the name is wrong.
-    if !grants.iter().any(is_live) {
-        return Err("this actor has no grant; make one first, or check the name".to_owned());
-    }
     let mut random = [[0; 16]; 2];
     for half in &mut random {
         getrandom::fill(half).map_err(|_| "the system has no random numbers".to_owned())?;
@@ -140,7 +130,13 @@ fn issue(
     let [first, second] = random.map(u128::from_ne_bytes);
     // The prefix lets tools that look for secrets in files find it.
     let token = format!("anvay_{first:032x}{second:032x}");
-    store.add_credential(tenant, actor, &token, until).map_err(failed)?;
+    store.issue_credential(tenant, actor, &token, until, now).map_err(|error| match error {
+        // A token without a grant is of no use, and most likely the name is wrong.
+        StoreError::Denied => {
+            "this actor has no grant; make one first, or check the name".to_owned()
+        }
+        other => failed(other),
+    })?;
     let id = Store::credential_id(&token);
     Ok(json!({
         "tenant": tenant, "actor": actor, "credential": id, "until": time(until), "token": token,
@@ -211,7 +207,7 @@ fn run(store: &Store, command: AccessCommand, now: Timestamp) -> Result<Value, S
         }
         AccessCommand::Remove { tenant, actor } => {
             let tenant = chosen(tenant)?;
-            let removed = store.remove_principal(tenant, &actor).map_err(failed)?;
+            let removed = store.remove_principal(tenant, &actor, now).map_err(failed)?;
             Ok(json!({
                 "tenant": tenant, "actor": actor, "credentials_withdrawn": removed.credentials,
                 "grants_withdrawn": removed.grants,

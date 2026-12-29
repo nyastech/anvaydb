@@ -5,6 +5,7 @@ use std::path::PathBuf;
 
 use anvay_api::{AccessCommand, ask_server, run_access_command};
 use anvay_core::{Action, InvalidInput, Principal, ScopePath, Timestamp};
+use anvay_storage::StoreError;
 use anvay_worker::now;
 use clap::builder::{PossibleValuesParser, TypedValueParser};
 use clap::{Args, Subcommand};
@@ -110,6 +111,16 @@ fn end(raw: &str) -> Result<Timestamp, InvalidInput> {
         .map_err(|_| InvalidInput::new("until", "must be a time such as 2027-01-31T00:00:00Z"))
 }
 
+/// No server answered, but one has the store.
+fn explain(error: Failure) -> Failure {
+    match error.downcast_ref() {
+        Some(StoreError::Locked) => "a server is just starting or stopping, or has no socket for \
+             this, as its log says. Nothing was changed. Try again, or stop it first"
+            .into(),
+        _ => error,
+    }
+}
+
 impl From<AccessArgs> for AccessCommand {
     fn from(args: AccessArgs) -> Self {
         match args {
@@ -136,11 +147,15 @@ impl From<AccessArgs> for AccessCommand {
 impl AccessOptions {
     pub fn run(self) -> Result<(), Failure> {
         let command = AccessCommand::from(self.command);
-        let done = match ask_server(&self.data_dir, &command) {
-            Some(done) => done?,
-            None => run_access_command(&open_existing(&self.data_dir)?, command, now())?,
+        let done = if let Some(done) = ask_server(&self.data_dir, &command) {
+            done?
+        } else {
+            let store = open_existing(&self.data_dir).map_err(explain)?;
+            run_access_command(&store, command, now())?
         };
-        writeln!(std::io::stdout(), "{done}")?;
+        writeln!(std::io::stdout(), "{done}").map_err(|error| {
+            format!("this was done, but could not be shown ({error}); see it with `list`")
+        })?;
         Ok(())
     }
 }

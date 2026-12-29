@@ -109,6 +109,31 @@ async fn v02c_02_the_commands_do_the_same_with_and_without_a_server() {
     assert_eq!(status(&server.base, &second, "2").await, 202);
 }
 
+#[test]
+fn a_path_too_long_for_a_socket_works_while_the_server_is_stopped() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("a".repeat(120));
+    let server = Server::spawn(command(&data));
+    let said = access(&data, &["new-tenant"]).unwrap_err();
+    assert!(said.contains("stop it first"), "{said}");
+    assert!(server.terminate(Duration::from_secs(20)).unwrap().success());
+    access(&data, &["new-tenant"]).unwrap();
+    access(&data, &grant(ACTOR, "capture")).unwrap();
+}
+
+#[test]
+fn a_token_that_could_not_be_shown_is_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let _server = new_store(dir.path());
+    access(dir.path(), &grant(ACTOR, "capture")).unwrap();
+    let full = std::fs::OpenOptions::new().write(true).open("/dev/full").unwrap();
+    let output = tool(dir.path(), &["issue", "--actor", ACTOR]).stdout(full).output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8(output.stderr).unwrap().contains("this was done"));
+    let shown = access(dir.path(), &["list"]).unwrap();
+    assert_eq!(shown["tenants"][0]["credentials"].as_array().unwrap().len(), 1);
+}
+
 #[tokio::test]
 async fn v02c_04_only_what_was_withdrawn_is_refused() {
     let dir = tempfile::tempdir().unwrap();
@@ -148,7 +173,7 @@ async fn v02c_05_access_ends_at_its_time() {
     access(dir.path(), &grant(ACTOR, "capture")).unwrap();
     access(dir.path(), &grant("agent:other", "capture")).unwrap();
     refused(dir.path(), &["issue", "--actor", ACTOR, "--until", &past], "passed");
-    let soon = after(Duration::from_secs(5));
+    let soon = after(Duration::from_secs(8));
     access(dir.path(), &[&grant(ACTOR, "capture")[..], &["--until", &soon]].concat()).unwrap();
     let granted = token(dir.path(), ACTOR);
     let ends = access(dir.path(), &["issue", "--actor", "agent:other", "--until", &soon]).unwrap();
@@ -158,7 +183,7 @@ async fn v02c_05_access_ends_at_its_time() {
         request.bearer_auth(token).json(&body(key, "a")).send().await.unwrap().status().as_u16()
     };
     assert_eq!((send(&granted, "1").await, send(&ends, "2").await), (202, 202));
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    tokio::time::sleep(Duration::from_secs(8)).await;
     assert_eq!((send(&granted, "3").await, send(&ends, "4").await), (403, 401));
 }
 
