@@ -26,6 +26,9 @@ LONGEST_PAUSE = 120
 # The server waits 0.8 s for the vector of a question, and 30 s for those of events. A call that took less than these
 # was in time for it.
 QUESTION_SECONDS, BATCH_SECONDS = 0.5, 29
+# The server sends no more of a text, and no space around it. Python would remove a few other characters too.
+TEXT_BYTES = 8192
+SPACES = "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 
 
 class ModelFailed(Exception):
@@ -34,6 +37,19 @@ class ModelFailed(Exception):
 
 class NoAnswer(Exception):
     """The model works, but gave no answer to this question."""
+
+
+def as_sent(text: str) -> str:
+    """What the server asks the embedding model for."""
+    return text.strip(SPACES).encode()[:TEXT_BYTES].decode(errors="ignore")
+
+
+def _once_each(pairs: list[tuple[str, object]]) -> dict:
+    """The server refuses a field that it reads if it is given twice. Python would take the last one."""
+    names = [name for name, _ in pairs if name in ("data", "index", "embedding")]
+    if len(names) != len(set(names)):
+        raise ValueError("a field is given twice")
+    return dict(pairs)
 
 
 def complete_lines(path: Path) -> list[dict]:
@@ -184,8 +200,8 @@ class Call:
     texts: frozenset[str]
     #: How long it may take.
     within: float
-    took: float | None = None
-    worked: bool = False
+    #: How long it took and whether it worked, once it is over. One value, since another thread reads it.
+    outcome: tuple[float, bool] | None = None
 
 
 class Meter:
@@ -194,7 +210,7 @@ class Meter:
 
     def __init__(self, gateway: "Gateway", questions: Iterable[str] = ()):
         self.url, self.config, self.check = gateway.url, gateway.config, gateway.check
-        self.questions, self.token, self.calls = frozenset(questions), secrets.token_hex(32), []
+        self.questions, self.token, self.calls = frozenset(map(as_sent, questions)), secrets.token_hex(32), []
 
     def begin(self, started: float, body: bytes) -> Call:
         try:
@@ -209,14 +225,16 @@ class Meter:
     def delivered(self, text: str | None = None, since: float = 0.0) -> bool | None:
         """Whether the newest call for this text worked in time, or for each text if none is given. A call that
         began only just now tells nothing yet."""
-        judged = set()
+        judged, text = set(), None if text is None else as_sent(text)
         for call in reversed(self.calls):
             if call.started < since:
                 break
-            if call.took is None and time.monotonic() - call.started <= call.within:
+            outcome = call.outcome
+            if outcome is None and time.monotonic() - call.started <= call.within:
                 continue
+            took, worked = outcome or (math.inf, False)
             new = (call.texts if text is None else call.texts & {text}) - judged
-            if new and not (call.worked and call.took <= call.within):
+            if new and not (worked and took <= call.within):
                 return False
             judged |= new
         return True if judged else None
@@ -248,8 +266,8 @@ class Gateway(Endpoint):
                 if meter:
                     call = meter.begin(started, body)
                     status, content = outer.forward(body)
-                    call.worked = status == 200 and outer.has_vectors(body, content)
-                    call.took = time.monotonic() - started
+                    worked = status == 200 and outer.has_vectors(body, content)
+                    call.outcome = time.monotonic() - started, worked
                 try:
                     self.send_response(status)
                     self.send_header("Content-Type", "application/json")
@@ -293,7 +311,7 @@ class Gateway(Endpoint):
     def has_vectors(self, body: bytes, content: bytes) -> bool:
         """Whether there is a usable one for each text, by the rules of the server."""
         try:
-            texts, found = json.loads(body)["input"], json.loads(content)["data"]
+            texts, found = json.loads(body)["input"], json.loads(content, object_pairs_hook=_once_each)["data"]
             count = 1 if isinstance(texts, str) else len(texts)
             if len(content) > count * self.config["dimension"] * 32 + 65536:
                 return False
