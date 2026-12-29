@@ -27,8 +27,8 @@ import run
 import score
 import synthetic
 from dataset import FIELDS, TYPES, Key, Unusable, load
-from memory import anvaydb, Client, MemoryFailed, Server, SetupFailed, full_history, without_vectors
-from models import Endpoint, Gateway, Ledger, LimitReached, ModelFailed, NoAnswer
+from memory import Client, Server, SetupFailed, anvaydb, full_history
+from models import Call, Endpoint, Gateway, Ledger, LimitReached, ModelFailed, NoAnswer
 
 WORKLOAD = Path(__file__).resolve().parents[2] / "verification/V13a/workload.toml"
 
@@ -207,69 +207,138 @@ def failures_count_as_wrong(server: Path) -> None:
         require(len(lab.lines("hypotheses-full-history.jsonl")) == 7, "a question is missing")
 
 
-def failures_of_the_server_count_as_wrong(server: Path) -> None:
-    class Dropped(Client):
-        def recall(self, scope, query, **more):
-            if query == "ready":
-                raise anvaydb.ConnectionFailed("reset")
-            return super().recall(scope, query, **more)
+class Dropped(Client):
+    """One connection is lost while the search catches up. All others work."""
+
+    lost = False
+
+    def recall(self, scope, query, **more):
+        if query == "ready" and not self.lost:
+            self.lost = True
+            raise anvaydb.ConnectionFailed("reset")
+        return super().recall(scope, query, **more)
+
+
+def damaged(question: str) -> type[Client]:
+    """The model works, but the server cannot read its vectors for this question."""
 
     class Damaged(Client):
-        """The model works, but the server cannot read its vectors."""
-
         def recall(self, scope, query, **more):
             pack = super().recall(scope, query, **more)
-            return pack if query == "ready" else dataclasses.replace(pack, semantic="unavailable")
+            return dataclasses.replace(pack, semantic="unavailable") if query == question else pack
 
-    items = synthetic.make(1, 2, 23)
+    return Damaged
+
+
+class Foreign(Client):
+    def recall(self, scope, query, **more):
+        pack = super().recall(scope, query, **more)
+        return dataclasses.replace(pack, events=tuple(dataclasses.replace(event, id="other") for event in pack.events))
+
+
+def failures_of_the_server_count_as_wrong(server: Path) -> None:
+    items = synthetic.make(2, 2, 23)
+    first, second = (item["question"] for item in items)
+    slow_batches = lambda name, texts: sleep(0.7) if name == "embedding" and len(texts) > 1 else None
+    # What is slow for one history is no excuse for the server of another.
+    slow_beside = lambda name, texts: sleep(1.2) if name == "embedding" and first in texts and next(times, None) else None
+    times = iter((1, 1))
     with tempfile.TemporaryDirectory() as folder:
         ending = Path(folder) / "server"
         ending.write_text("#!/bin/sh\necho listening on http://127.0.0.1:1\n")
         ending.chmod(0o755)
-        for binary, backend, client, wanted in (
-            (server, "lexical", Dropped, "reset"), (server, "hybrid", Damaged, "was unavailable"), (ending, "lexical", Client, ""),
+        for binary, backend, client, behave, failed, wanted in (
+            (server, "lexical", Dropped, None, 2, "reset"),
+            (server, "lexical", Foreign, None, 2, "never stored"),
+            (ending, "lexical", Client, None, 2, ""),
+            (server, "hybrid", damaged(second), slow_batches, 1, "was unavailable, 1 times"),
+            (server, "hybrid", damaged(second), slow_beside, 1, "was unavailable, 1 times"),
         ):
-            with Lab(binary, items) as lab:
-                total = lab.run([backend], client, workers=1)["backends"][backend]
-                error = lab.lines("answers.jsonl")[0]["error"]
-                require((total["questions"], total["failed"]) == (1, 1) and wanted in error, (total, error))
+            with Lab(binary, items, behave) as lab:
+                total = lab.run([backend], client, workers=2)["backends"][backend]
+                errors = [each["error"] for each in lab.lines("answers.jsonl") if each["error"]]
+                require((total["questions"], total["failed"], len(errors)) == (2, failed, failed), (total, errors))
+                require(all(wanted in error for error in errors), errors)
+
+
+def failures_of_the_embedding_model_stop_the_run(server: Path) -> None:
+    items = synthetic.make(1, 2, 24)
+    question = items[0]["question"]
+
+    def replies(change):
+        def reply(models, body):
+            status, content = synthetic.Models.reply(models, body)
+            return change(content) if question in body.get("input", ()) else (status, content)
+        return reply
+
+    def hang(content):
+        sleep(1.5)
+        return 200, content
+
+    # No vectors, none that can be used, and none in time.
+    changes = (lambda _: (500, {}), lambda content: (200, content | {"data": [{"embedding": content["data"][0]["embedding"]}]}), hang)
+
+    def stops(change) -> None:
+        with Lab(server, items) as lab:
+            lab.models.reply = replies(change).__get__(lab.models)
+            refused(SetupFailed, lambda: lab.run(["hybrid"], workers=1))
+            require(not (lab.output / "answers.jsonl").exists(), "it was held against AnvayDB")
+
+    with ThreadPoolExecutor() as pool:
+        list(pool.map(stops, changes))
     with Lab(server, items) as lab:
-        config = synthetic.config(lab.models.url, ["hybrid"])
-        gateway = Gateway(config["embedding"], Ledger(Path(lab.folder.name) / "ledger", 1, PRICES))
+        # Whatever the usage looks like, the vectors are good.
+        lab.models.reply = replies(lambda content: (200, content | {"usage": [1]})).__get__(lab.models)
+        require(lab.run(["hybrid"], workers=1)["backends"]["hybrid"]["failed"] == 0, "the form of the usage matters")
+
+
+def vectors_are_checked_like_in_the_server(_: Path) -> None:
+    with tempfile.TemporaryDirectory() as folder:
+        config = synthetic.config("http://127.0.0.1:1", ["hybrid"])["embedding"] | {"dimension": 2}
+        gateway = Gateway(config, Ledger(Path(folder) / "ledger", 1, PRICES))
         try:
-            body, vector = json.dumps({"input": ["one", "two"]}).encode(), [0.5] * config["embedding"]["dimension"]
-            for vectors, usable in (([vector] * 2, True), ([vector], False), ([vector[1:]] * 2, False)):
-                content = json.dumps({"data": [{"embedding": each} for each in vectors]}).encode()
-                require(gateway.has_vectors(body, content) == usable, vectors)
-            require(without_vectors(gateway, 0) is MemoryFailed, "a working model was blamed")
-            gateway.troubles += 1
-            require(without_vectors(gateway, 0) is SetupFailed, "a broken model was held against AnvayDB")
+            body = json.dumps({"input": ["one", "two"]}).encode()
+            good = {"index": 0, "embedding": [0.5, 1]}
+            for other, usable in (
+                ({"index": 1}, True), ({}, False), ({"index": 2}, False), ({"index": None}, False),
+                *(({"index": 1, "embedding": each}, False) for each in ([1], [0, 0], [math.nan, 1], [None, 1], None)),
+            ):
+                content = json.dumps({"data": [good | other, good]}).encode()
+                require(gateway.has_vectors(body, content) == usable, other)
+            meter, now = gateway.meter(), monotonic()
+            require(meter.delivered(1) is None, "no call")
+            meter.calls = [Call(now - 9, 0.7, True), Call(now, None)]
+            require((meter.delivered(1), meter.delivered(0.5), meter.delivered(1, now - 1)) == (True, False, None), "the newest call")
+            meter.calls = [Call(now - 9, 0.7, True), Call(now - 5, None)]
+            require(meter.delivered(1) is False, "a call that hangs")
         finally:
             gateway.close()
 
 
 def slow_replies_are_too_late(_: Path) -> None:
     """Each byte comes in time, but not all of them."""
-    with socket.create_server(("127.0.0.1", 0)) as listener, tempfile.TemporaryDirectory() as folder:
-        def trickle() -> None:
-            connection, _ = listener.accept()
-            with connection:
-                connection.recv(65536)
-                connection.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 40\r\n\r\n")
-                try:
-                    for _ in range(40):
-                        connection.sendall(b" ")
-                        sleep(0.05)
-                except OSError:
-                    pass
+    start, rest = b"HTTP/1.1 200 OK\r\n", b"Content-Length: 40\r\n\r\n"
+    for at_once, slowly in ((start + rest, b" " * 40), (start + b"X: ", b"a" * 40 + b"\r\n" + rest)):
+        with socket.create_server(("127.0.0.1", 0)) as listener, tempfile.TemporaryDirectory() as folder:
+            def trickle(at_once=at_once, slowly=slowly, listener=listener) -> None:
+                connection, _ = listener.accept()
+                with connection:
+                    connection.recv(65536)
+                    connection.sendall(at_once)
+                    try:
+                        for byte in slowly:
+                            connection.sendall(bytes([byte]))
+                            sleep(0.05)
+                    except OSError:
+                        pass
 
-        config = {"url": f"http://127.0.0.1:{listener.getsockname()[1]}"}
-        endpoint = Endpoint("reader", config, Ledger(Path(folder) / "ledger", 1, PRICES))
-        with ThreadPoolExecutor() as pool:
-            pool.submit(trickle)
-            started = monotonic()
-            refused(TimeoutError, lambda: endpoint.send(b"{}", 0.3))
-            require(monotonic() - started < 1, "it waited for the rest")
+            config = {"url": f"http://127.0.0.1:{listener.getsockname()[1]}"}
+            endpoint = Endpoint("reader", config, Ledger(Path(folder) / "ledger", 1, PRICES))
+            with ThreadPoolExecutor() as pool:
+                pool.submit(trickle)
+                started = monotonic()
+                refused(TimeoutError, lambda: endpoint.send(b"{}", 0.3))
+                require(monotonic() - started < 0.6, "it waited for the rest")
 
 
 def broken_models_stop_the_run(server: Path) -> None:
@@ -360,17 +429,18 @@ def late_calls_are_waited_for() -> None:
     with tempfile.TemporaryDirectory() as folder:
         ledger = Ledger(Path(folder) / "x", 1, PRICES)
         gateway = Gateway(synthetic.config(models.url, ["hybrid"])["embedding"], ledger)
+        token = gateway.meter().token
         body = json.dumps({"model": "m", "input": ["a word " * 9]}).encode()
         send = lambda token: urllib.request.urlopen(
             urllib.request.Request(gateway.url, body, {"Authorization": f"Bearer {token}"}), timeout=0.2,
         )
         refused(urllib.error.URLError, lambda: send("another"))
         require(not models.embedded and not (Path(folder) / "x").exists(), "any program can use the key")
-        refused(TimeoutError, lambda: send(gateway.token))
+        refused(TimeoutError, lambda: send(token))
         # One that never becomes complete does not keep the run from ending.
         with mock.patch.object(gateway.server.RequestHandlerClass, "timeout", 0.3):
             unfinished = socket.create_connection(gateway.server.server_address)
-            unfinished.sendall(b"POST / HTTP/1.1\r\nContent-Length: 9\r\nAuthorization: Bearer " + gateway.token.encode() + b"\r\n\r\n")
+            unfinished.sendall(b"POST / HTTP/1.1\r\nContent-Length: 9\r\nAuthorization: Bearer " + token.encode() + b"\r\n\r\n")
             sleep(0.1)
             started = monotonic()
             gateway.close()
@@ -513,6 +583,8 @@ CASES = (
     ("v13a_03_scores_are_right", scores_are_right),
     ("v13a_04_failures_count_as_wrong", failures_count_as_wrong),
     ("v13a_04_failures_of_the_server_count_as_wrong", failures_of_the_server_count_as_wrong),
+    ("v13a_05_failures_of_the_embedding_model_stop_the_run", failures_of_the_embedding_model_stop_the_run),
+    ("v13a_05_vectors_are_checked_like_in_the_server", vectors_are_checked_like_in_the_server),
     ("v13a_04_slow_replies_are_too_late", slow_replies_are_too_late),
     ("v13a_05_broken_models_stop_the_run", broken_models_stop_the_run),
     ("slow_vectors_are_not_held_against_a_question", slow_vectors_are_not_held_against_a_question),
