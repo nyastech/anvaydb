@@ -8,6 +8,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import guide
 from guide import files
@@ -115,6 +116,10 @@ class Release(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, error):
                 guide.follow(lab, [f"echo {printed}", "exit 3"])
             self.assertEqual(len(lab.removed), removed)
+        lab = Lab("", made)
+        with mock.patch.object(guide, "SECONDS", 0.5), self.assertRaises(subprocess.TimeoutExpired):
+            guide.follow(lab, [f"echo {made}", "exec sleep 5"])
+        self.assertEqual(len(lab.removed), 2)
 
 
 # Also run with the container, whose results are kept as evidence.

@@ -107,8 +107,10 @@ def follow(lab, steps: list[str]) -> None:
     except (Failed, subprocess.TimeoutExpired) as error:
         # Another's container may have taken the name meanwhile. This one's id was printed. If it is gone, its
         # volume can still be there.
+        # What a guide that took too long had printed comes as bytes.
+        printed = error.output.decode(errors="replace") if isinstance(error.output, bytes) else error.output or ""
         container = lab.run("ps", "-a", "--no-trunc", "-q", "-f", f"name=^/{NAME}$").stdout.strip()
-        if container in str(error.output) and re.search(r"^[0-9a-f]{64}$", str(error.output), re.MULTILINE):
+        if container in printed and re.search(r"^[0-9a-f]{64}$", printed, re.MULTILINE):
             lab.run("rm", "-f", NAME)
             lab.run("volume", "rm", "-f", NAME)
         raise

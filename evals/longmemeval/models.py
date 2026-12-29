@@ -12,8 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 
-# What the harness sets itself, since the spending limit or the comparison rests on it.
-FIXED = {"model", "messages", "n", "stream", "max_tokens", "max_completion_tokens", "max_output_tokens"}
+# Others could cost more than is set aside for a call, such as tools, more replies or a faster service.
+OPTIONS = {"temperature", "top_p", "seed", "reasoning_effort"}
 LONGEST_PAUSE = 120
 
 
@@ -27,9 +27,13 @@ class NoAnswer(Exception):
 
 def complete_lines(path: Path) -> list[dict]:
     """What was written. A line that was cut off has no end. It is dropped, so that nothing is added to it."""
-    *lines, rest = path.read_bytes().split(b"\n") if path.exists() else [b""]
+    content = path.read_bytes() if path.exists() else b""
+    *lines, rest = content.split(b"\n")
     if rest:
-        path.write_bytes(b"".join(line + b"\n" for line in lines))
+        # Only the end is touched, so that nothing before it can be lost now.
+        with path.open("r+b") as file:
+            file.truncate(len(content) - len(rest))
+            os.fsync(file.fileno())
     return [json.loads(line) for line in lines]
 
 
@@ -161,8 +165,8 @@ class Model(Endpoint):
 
     def __init__(self, purpose: str, config: dict, ledger: Ledger):
         super().__init__(purpose, config, ledger)
-        if refused := FIXED & config["options"].keys():
-            raise ValueError(f"the options of the {purpose} cannot set {sorted(refused)}")
+        if refused := config["options"].keys() - OPTIONS:
+            raise ValueError(f"the options of the {purpose} can only be {sorted(OPTIONS)}, not {sorted(refused)}")
         #: It has answered with these settings.
         self.worked = False
 
@@ -193,7 +197,7 @@ class Model(Endpoint):
         fields = {"model": self.config["model"], "messages": [{"role": "user", "content": prompt}]}
         body = json.dumps(fields | {self.config.get("limit_field", "max_tokens"): output} | self.config["options"]).encode()
         # No token is shorter than a byte, so this is more than any prompt can cost.
-        most, failure, pause = self._cost(len(prompt.encode()) + 100, output), ModelFailed("never tried"), 0.0
+        most, failure, pause = self._cost(len(body) + 100, output), ModelFailed("never tried"), 0.0
         for attempt in range(self.config["tries"]):
             if attempt:
                 time.sleep(max(pause, self.config["pause_s"] * 2 ** (attempt - 1)))

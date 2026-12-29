@@ -246,7 +246,7 @@ def spending_stays_within_its_limit(server: Path) -> None:
         calls = lab.lines("spending.jsonl")
         # 100 tokens of output at 4 USD per million, and the prompt, for each of two tries.
         require(len(calls) == 2 and all(call["usd"] > 0.0004 for call in calls), calls)
-    for options in ({"max_tokens": 50_000}, {"n": 5}):
+    for options in ({"max_tokens": 50_000}, {"n": 5}, {"tools": []}, {"service_tier": "priority"}):
         config = synthetic.config("http://127.0.0.1:1", ["no-memory"])
         with tempfile.TemporaryDirectory() as folder:
             refused(ValueError, lambda: run.Model("reader", config["reader"] | {"options": options}, Ledger(Path(folder) / "x", 1)))
@@ -262,7 +262,9 @@ def lost_calls_count() -> None:
         first.reserve(0.6, "reader")
         with path.open("a") as file:
             file.write('{"call": 2, "us')
+        before, place = path.read_bytes(), path.stat().st_ino
         again = Ledger(path, 1)
+        require(path.read_bytes() == before[: before.rindex(b"\n") + 1] and path.stat().st_ino == place, "earlier lines")
         require(math.isclose(again.spent(), 0.7), again.spent())
         refused(LimitReached, lambda: again.reserve(0.31, "reader"))
         again.reserve(0.29, "reader")

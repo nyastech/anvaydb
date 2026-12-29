@@ -915,6 +915,12 @@ def check_suggestions(workload: dict, answers: list, metrics: dict) -> list[str]
     })
 
 
+QUESTION_TYPES = (
+    "single-session-user", "single-session-assistant", "single-session-preference",
+    "multi-session", "temporal-reasoning", "knowledge-update",
+)
+
+
 def check_evals(workload: dict, rows: list, metrics: dict) -> list[str]:
     """Each answer holds how it was made, the number and type of its question, whether that has no answer,
     whether the answer was in what the reader got, and whether it was scored as correct."""
@@ -925,7 +931,9 @@ def check_evals(workload: dict, rows: list, metrics: dict) -> list[str]:
     first = asked[names[0]]
     kinds = [(kind, none) for _, kind, none in first]
     # The six types and those without an answer are equally many.
-    even = sorted(kinds.count(kind) for kind in set(kinds)) == [workload["questions"] // 7] * 7
+    each = workload["questions"] // 7
+    even = all(kinds.count((kind, False)) == each for kind in QUESTION_TYPES)
+    even = even and sum(none for _, none in kinds) == each and {kind for kind, _ in kinds} == set(QUESTION_TYPES)
     whole = [number for number, *_ in first] == list(range(workload["questions"]))
     if not even or not whole or any(each != first for each in asked.values()):
         return ["raw report does not hold each question for each backend"]
