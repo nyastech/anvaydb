@@ -1,5 +1,6 @@
 //! The `anvaydb` server executable.
 
+mod access_options;
 mod backup_options;
 mod embedding_options;
 mod suggestion_options;
@@ -13,7 +14,9 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anvay_api::{Backups, Config, Limits, Models, check_ledger, try_back_up};
+use anvay_api::{
+    AccessSocket, Backups, Config, DEMO_TENANT, Limits, Models, check_ledger, try_back_up,
+};
 use anvay_backup::{Code, Places, Publisher, Wanted};
 use anvay_core::{Action, Grant, Principal, ScopePath};
 use anvay_embedding::Embeddings;
@@ -27,6 +30,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
+use crate::access_options::AccessOptions;
 use crate::backup_options::PlaceOptions;
 use crate::embedding_options::EmbeddingOptions;
 use crate::suggestion_options::SuggestionOptions;
@@ -39,7 +43,6 @@ fn local(error: Failure) -> Box<dyn Error> {
     error
 }
 
-const DEMO_TENANT: Uuid = Uuid::from_u128(0xde30);
 const DEMO_ACTOR: &str = "agent:prospector";
 const DEMO_SCOPE: &str = "org:demo/dept:sales/agent:prospector";
 const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
@@ -133,6 +136,8 @@ struct RestoreOptions {
 enum Command {
     /// Run the server.
     Serve(Box<ServeOptions>),
+    /// Give, show and withdraw access, while the server runs or is stopped.
+    Access(AccessOptions),
     /// Make a checkpoint while the server is stopped.
     Backup(BackupOptions),
     /// Make a store from a checkpoint, with every erasure and change of access since.
@@ -222,6 +227,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     match Cli::parse().command {
         Command::Health { address } => check_health(address),
         Command::Serve(options) => serve(*options).await,
+        Command::Access(options) => spawn_blocking(|| options.run()).await?.map_err(local),
         Command::Backup(options) => back_up(options).await,
         Command::Restore(options) => restore(options).await,
         Command::Export(options) => spawn_blocking(|| options.run()).await?.map_err(local),
@@ -324,8 +330,8 @@ async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
         Some(provider) => Some(Arc::new(Embeddings::new(Arc::clone(&store), provider)?)),
         None => None,
     };
-    // Before the address is announced, since a stop signal may follow at once.
-    let stop = stop_signal()?;
+    // Before the address is announced, since a stop signal or a command may follow at once.
+    let (stop, access) = (stop_signal()?, AccessSocket::open(&data_dir));
     writeln!(std::io::stdout(), "listening on http://{}", listener.local_addr()?)?;
     if let Some(metrics) = &metrics {
         // Not on stdout, which whoever reads the address above may have closed.
@@ -337,6 +343,7 @@ async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
         limits: Limits::default(),
         models: Models { embeddings, suggester: suggester.map(Arc::new) },
         backups,
+        access,
     };
     anvay_api::serve(store, index, config, listener, metrics, stop).await?;
     Ok(())

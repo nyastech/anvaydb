@@ -1,0 +1,30 @@
+seed = 20261229
+# Changes of access and checks of it, against a reference.
+access_steps = 10000
+# Each makes a new token, uses it, and withdraws the old one, while others send requests.
+rotations = 200
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "access_steps"
+min = 10000
+
+[[gate]]
+metric = "access_mismatches"
+max = 0
+
+[[gate]]
+metric = "rotations"
+min = 200
+
+[[gate]]
+metric = "refused_while_valid"
+max = 0
+
+[[gate]]
+metric = "accepted_after_withdrawal"
+max = 0
+
+[[gate]]
+metric = "rotation_max_ms"
+max = 1000

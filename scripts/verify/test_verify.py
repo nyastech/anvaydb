@@ -519,6 +519,28 @@ class GateTest(unittest.TestCase):
         ))
         self.assertIn("exactly once", check(runs[:1] * 2)[0])
 
+    def test_access_reports_must_support_their_metrics(self):
+        workload = {"access_steps": 4, "rotations": 2}
+        steps, rotations = [[True, True], [False, False]] * 2, [[50.5, 3, 0, 2, 0], [60, 1, 0, 1, 0]]
+        metrics = {
+            "access_steps": 4, "access_mismatches": 0, "rotations": 2, "refused_while_valid": 0,
+            "accepted_after_withdrawal": 0, "rotation_max_ms": 60,
+        }
+        check = lambda steps=steps, rows=rotations, metrics=metrics: verify.check_access(workload, steps, rows, metrics)
+        self.assertEqual(check(), [])
+        for name in metrics:
+            self.assertEqual(len(check(metrics=metrics | {name: metrics[name] + 1})), 1)
+        for bad in ([[True, None]], [[True]], [[1, 1]]):
+            self.assertIn("unusable step", check(steps[:3] + bad)[0])
+        self.assertIn("as often", check(steps[:3])[0])
+        self.assertIn("as often", check([[True, True]] * 4)[0])
+        self.assertIn("access_mismatches", check(steps[:3] + [[False, True]])[0])
+        self.assertIn("every rotation", check(rows=rotations[:1])[0])
+        for bad in ([0, 1, 0, 1, 0], [9, 0, 0, 1, 0], [9, 1, 0, 0, 0], [9, 1, 2, 1, 0], [9, 1, 0, 1, 2], [9, 1, False, 1, 0]):
+            self.assertIn("unusable rotation", check(rows=rotations[:1] + [bad])[0])
+        self.assertIn("refused_while_valid", check(rows=rotations[:1] + [[60, 1, 1, 1, 0]])[0])
+        self.assertIn("accepted_after_withdrawal", check(rows=rotations[:1] + [[60, 1, 0, 1, 1]])[0])
+
     def test_transfer_reports_must_support_their_metrics(self):
         workload = {
             "runs": 2, "events": 10, "facts": 2, "scopes": 3, "tenants": 4, "erased_first": 1, "looked_for": 4, "histories": 2,

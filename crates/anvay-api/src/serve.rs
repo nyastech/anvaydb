@@ -11,6 +11,7 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
 
+use crate::access::AccessSocket;
 use crate::backups::{self, Backups};
 use crate::indexer::Indexer;
 use crate::limits::LimitedListener;
@@ -30,6 +31,8 @@ pub struct Config<P> {
     pub limits: Limits,
     pub models: Models,
     pub backups: Option<Backups>,
+    /// Where an operator changes access while the server runs.
+    pub access: Option<AccessSocket>,
 }
 
 /// Why the server ended early.
@@ -112,6 +115,13 @@ async fn stop_together<T, E>(
     ended
 }
 
+/// Waits for a task that ends by itself after a stop.
+async fn end(task: Option<JoinHandle<()>>) {
+    if let Some(task) = task {
+        let _ = task.await;
+    }
+}
+
 async fn until_stopped(
     listener: TcpListener, app: Router, stopped: watch::Receiver<bool>,
 ) -> std::io::Result<()> {
@@ -140,8 +150,9 @@ pub async fn serve<P: Processor>(
         tokio::spawn(until_stopped(listener, app, stopped.clone()))
     });
     let embeddings = config.models.embeddings.clone();
-    let embedding =
-        embeddings.map(|embeddings| tokio::spawn(embedder::run(embeddings, stopped.clone())));
+    let embedding = embeddings.map(|found| tokio::spawn(embedder::run(found, stopped.clone())));
+    let access =
+        config.access.map(|socket| tokio::spawn(socket.run(Arc::clone(&store), stopped.clone())));
     let outside = backups::run(Arc::clone(&store), config.backups, stopped.clone());
     let app = crate::router(store, index, config.models, config.limits);
     let server = axum::serve(LimitedListener::new(listener, config.limits), app)
@@ -149,11 +160,7 @@ pub async fn serve<P: Processor>(
     let requests = drain(server.into_future(), stopped.clone());
     let jobs = async {
         signal(stopped.clone()).await;
-        tokio::join!(worker.stop(), indexer.stop(), purger.stop(), async {
-            if let Some(embedding) = embedding {
-                let _ = embedding.await;
-            }
-        });
+        tokio::join!(worker.stop(), indexer.stop(), purger.stop(), end(embedding), end(access));
     };
     let work = async {
         let ended = tokio::try_join!(requests, outside);

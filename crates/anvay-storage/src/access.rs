@@ -1,3 +1,5 @@
+mod manage;
+
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -6,10 +8,11 @@ use rocksdb::Snapshot;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+pub use self::manage::{Access, CredentialInfo, Removed};
 use crate::control::AccessChanges;
 use crate::keys::{ACCESS, Key, Kind};
 use crate::records::Credential;
-use crate::store::Row;
+use crate::rows::Row;
 use crate::{Store, StoreError};
 
 type TokenHash = [u8; 32];
@@ -81,16 +84,23 @@ impl Store {
     pub fn add_credential(
         &self, tenant: Uuid, principal: &Principal, token: &str, expires_at: Option<Timestamp>,
     ) -> Result<(), StoreError> {
-        let key = credential_key(&hash(token));
         self.change_access(|changes| {
-            self.require_tenant(tenant)?;
-            if self.get::<Credential>(ACCESS, &key)?.is_some() {
-                return Err(StoreError::Inconsistent("credential already exists"));
-            }
-            let principal = principal.clone();
-            let record = Credential { tenant, principal, expires_at, revoked: false };
-            changes.put(&key, &record)
+            self.put_credential(changes, tenant, principal, token, expires_at)
         })
+    }
+
+    /// The caller must hold the coordinator lock.
+    fn put_credential(
+        &self, changes: &mut AccessChanges, tenant: Uuid, principal: &Principal, token: &str,
+        expires_at: Option<Timestamp>,
+    ) -> Result<(), StoreError> {
+        let key = credential_key(&hash(token));
+        self.require_tenant(tenant)?;
+        if self.get::<Credential>(ACCESS, &key)?.is_some() {
+            return Err(StoreError::Inconsistent("credential already exists"));
+        }
+        let principal = principal.clone();
+        changes.put(&key, &Credential { tenant, principal, expires_at, revoked: false })
     }
 
     /// # Errors
@@ -243,6 +253,16 @@ impl Store {
         let mut changes = AccessChanges::default();
         change(&mut changes)?;
         self.commit_access(changes, now())
+    }
+
+    /// Like [`Self::change_access`], but writes nothing if there is nothing to change.
+    fn change_access_if_any(
+        &self, change: impl FnOnce(&mut AccessChanges) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let _guard = self.begin()?;
+        let mut changes = AccessChanges::default();
+        change(&mut changes)?;
+        if changes.is_empty() { self.confirm_durable() } else { self.commit_access(changes, now()) }
     }
 }
 

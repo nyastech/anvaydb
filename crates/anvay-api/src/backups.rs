@@ -285,6 +285,7 @@ mod tests {
             limits: Limits::default(),
             models: Models::default(),
             backups: Some(backups),
+            access: None,
         }
     }
 

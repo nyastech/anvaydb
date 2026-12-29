@@ -311,14 +311,24 @@ def vectors_are_checked_like_in_the_server(_: Path) -> None:
                 require(gateway.has_vectors(body, content) == usable, other)
             padded = json.dumps({"data": [good | {"index": 1}, good], "more": " " * 66000}).encode()
             require(not gateway.has_vectors(json.dumps({"input": ["one", "two"]}).encode(), padded), "more than the server reads")
+            item = b'{"index": 0, "embedding": [1, 1]}'
+            for content, usable in (
+                (b'{"data": [%s]}' % item, True), (b'{"data": [], "data": [%s]}' % item, False),
+                (b'{"data": [{"index": 1, "index": 0, "embedding": [1, 1]}]}', False),
+                (b'{"data": [{"index": 0, "embedding": [1, 1], "more": 1, "more": 2}]}', True),
+                (b'{"data": [%s], "index": 1, "index": 2, "usage": {"data": 1, "data": 2}}' % item, True),
+                (b'{"data": [%s], "more": NaN}' % item, False), (b'\xef\xbb\xbf{"data": [%s]}' % item, False),
+                (b'{"data": [{"index": -0, "embedding": [1, 1]}]}', False), (b'{"data": [{"index": 0, "embedding": [-0, 1]}]}', True),
+            ):
+                require(gateway.has_vectors(b'{"input": "one"}', content) == usable, content)
             with gateway.meter() as meter:
                 require(list(gateway.meters.values()) == [meter], "a server without a meter")
             require(not gateway.meters, "it keeps the texts, and the token still works")
             meter, now = models.Meter(gateway, ["ready", "why"]), monotonic()
             body = lambda *texts: json.dumps({"input": texts}).encode()
             require([meter.begin(now, body(*each)).within for each in (["why"], ["why", "a"], ["a"])] == [0.5, 29, 29], "limits")
-            why, batch = lambda *more: Call(now - 5, frozenset(["why"]), 0.5, *more), lambda *more: Call(now - 4, frozenset("ab"), 29, *more)
-            one = Call(now - 3, frozenset("a"), 29, 1, True)
+            why, batch = lambda *end: Call(now - 5, frozenset(["why"]), 0.5, end or None), lambda *end: Call(now - 4, frozenset("ab"), 29, end or None)
+            one = Call(now - 3, frozenset("a"), 29, (1, True))
             for calls, all_of_them, of_question in (
                 ([], None, None), ([why(0.4, True)], True, True), ([why(0.7, True)], False, False), ([why()], False, False),
                 ([batch(1, True)], True, None), ([batch()], None, None),
@@ -330,6 +340,12 @@ def vectors_are_checked_like_in_the_server(_: Path) -> None:
                 require((meter.delivered(), meter.delivered("why")) == (all_of_them, of_question), calls)
             meter.calls = [why(0.1, True)]
             require(meter.delivered("why", now - 1) is None, "an earlier call")
+            # The server sends less than the question if it is long, or has spaces around it.
+            for question, sent in ((" why\u3000\n", "why"), ("\x1fwhy", "\x1fwhy"), ("a" * 8191 + "é", "a" * 8191), (" " + "a" * 8193, "a" * 8192)):
+                meter = models.Meter(gateway, [question])
+                call = meter.begin(now - 5, body(sent))
+                call.outcome = 0.7, True
+                require((call.within, meter.delivered(question)) == (0.5, False), sent[-9:])
         finally:
             gateway.close()
 

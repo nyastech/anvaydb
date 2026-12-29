@@ -20,12 +20,13 @@ mod portable;
 mod queue;
 mod recall;
 mod records;
+mod rows;
 mod share;
 mod store;
 mod vectors;
 mod wal;
 
-pub use access::Identity;
+pub use access::{Access, CredentialInfo, Identity, Removed};
 pub use beliefs::{Belief, BeliefText, Promoted, Promotion, RecalledBeliefs, Vote};
 pub use capture::Captured;
 pub use changes::LoggedChange;

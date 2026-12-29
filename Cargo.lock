@@ -85,6 +85,7 @@ dependencies = [
  "axum",
  "bytes",
  "clap",
+ "getrandom 0.4.4",
  "reqwest",
  "rocksdb",
  "serde",

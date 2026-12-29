@@ -24,6 +24,7 @@ anvay-worker.workspace = true
 axum.workspace = true
 bytes.workspace = true
 clap.workspace = true
+getrandom.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true

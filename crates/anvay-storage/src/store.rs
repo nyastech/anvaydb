@@ -22,6 +22,7 @@ use crate::keys::{
 };
 use crate::queue::QueueIndex;
 use crate::records::{decode, encode};
+use crate::rows::{Row, rows};
 use crate::share::Passenger;
 use crate::vectors::copies::{Cache, Copies};
 use crate::wal::LiveLog;
@@ -39,8 +40,6 @@ pub enum FaultPoint {
     AfterCommit,
 }
 
-/// A raw key and its decoded record.
-pub type Row<T> = (Box<[u8]>, T);
 type FaultHook = Box<dyn Fn(FaultPoint) -> Result<(), StoreError> + Send + Sync>;
 
 #[derive(Default)]
@@ -461,16 +460,17 @@ impl Store {
     pub(crate) fn scan<T: DeserializeOwned>(
         &self, family: &str, prefix: &[u8],
     ) -> Result<Vec<Row<T>>, StoreError> {
+        // Without a snapshot: RocksDB rewrites files when one is released, and most reads do not
+        // need one.
         let start = IteratorMode::From(prefix, Direction::Forward);
-        let mut found = Vec::new();
-        for entry in self.db.iterator_cf(self.family(family)?, start) {
-            let (key, value) = entry?;
-            if !key.starts_with(prefix) {
-                break;
-            }
-            found.push((key, decode(&value)?));
-        }
-        Ok(found)
+        rows(self.db.iterator_cf(self.family(family)?, start), prefix)
+    }
+
+    pub(crate) fn scan_at<T: DeserializeOwned>(
+        &self, view: &Snapshot<'_>, family: &str, prefix: &[u8],
+    ) -> Result<Vec<Row<T>>, StoreError> {
+        let start = IteratorMode::From(prefix, Direction::Forward);
+        rows(view.iterator_cf(self.family(family)?, start), prefix)
     }
 
     fn count(
