@@ -150,22 +150,21 @@ class Shadow:
             asked.took_ms, other_ms, answer.cost,
         )
 
-        def note() -> None:
+        def stop() -> None:
+            outbox._require(tenant, other, since)
+            # The reads may have been switched to it since it was asked.
+            outbox._found_wrong(tenant, other, unauthorized)
+
+        # By itself, so that nothing else about the comparison can prevent it.
+        if unauthorized:
+            self._insist(outbox, stop)
+        with outbox._own():
             outbox._require(tenant, other, since)
             connection.execute(
                 "INSERT INTO memory_comparisons (tenant, backend, route, compared_at, error, hits, overlap, unauthorized, "
                 "unknown, serving_unknown, serving_ms, other_ms, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 values,
             )
-            if unauthorized:
-                # The reads may have been switched to it since it was asked.
-                outbox._found_wrong(tenant, other, unauthorized)
-
-        if unauthorized:
-            self._insist(outbox, note)
-        else:
-            with outbox._own():
-                note()
 
     def _keys(
         self, connection: sqlite3.Connection, tenant: str, name: str, found: Found, allowed: frozenset[str], asked_at: float

@@ -1027,6 +1027,37 @@ class Moves(unittest.TestCase):
         self.assertTrue(shadow.close())
         self.assertEqual((asked, shadow.broken), ([], 1))
 
+    def test_14_a_worker_that_stood_still_sends_nothing_after_the_end(self):
+        for disabled in (True, False):
+            with self.subTest(disabled=disabled):
+                self.put(f"r{disabled}")
+                claim, self.new.calls = self.box._claim, 0
+
+                def stands_still(*words):
+                    self.box._claim = lambda *words: None
+                    work = claim(*words)
+                    self.now += 1000
+                    if disabled:
+                        self.box.disable("acme", NEW)
+                    return work
+
+                self.box._claim = stands_still
+                self.box.deliver(NEW, self.new)
+                del self.box._claim
+                self.assertEqual(self.new.calls, 0)
+                if disabled:
+                    self.box.enable("acme", NEW, holds_history=False)
+                self.now += 1000
+                self.box.deliver(NEW, self.new)
+                self.assertEqual(self.new.calls, 1)
+
+    def test_11_a_wrong_hit_is_noted_whatever_else_is_unusable(self):
+        self.new.answer = Found((Hit("x", "org:other"),), cost=float("nan"))
+        shadow = Shadow(self.connect, {OLD: self.old, NEW: self.new})
+        shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now())
+        self.assertTrue(shadow.close())
+        self.assertEqual(self.db.execute("SELECT backend FROM memory_wrong_hits").fetchall(), [(NEW,)])
+
     def test_14_an_id_that_arrives_after_the_end_is_kept(self):
         self.put("r1")
         test = self

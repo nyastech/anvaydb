@@ -414,6 +414,12 @@ class Outbox:
             if down or (work := self._claim(name, left_out)) is None:
                 break
             number, attempts, tenant, key, kind, unsure = work
+            # This may have stood still since, and the backend may be disabled and emptied by now.
+            if not self._one(
+                "SELECT 1 FROM memory_deliveries WHERE number = ? AND backend = ? AND state = 'waiting' AND attempts = ? AND next_at > ?",
+                number, name, attempts, self._clock(),
+            ):
+                continue
             try:
                 state, stored_id, note = self._send(name, backend, tenant, key, kind)
             except Refused as error:
