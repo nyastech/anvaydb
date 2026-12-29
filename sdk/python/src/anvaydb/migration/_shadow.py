@@ -64,8 +64,9 @@ class Shadow:
         found: Found, *, limit: int, asked_at: float, took_ms: float, also_allowed: Iterable[str] = (),
     ) -> None:
         """``found`` is what ``serving`` answered to a recall of up to ``limit`` hits that began at
-        ``asked_at``, by ``time.time()``. Hits are expected from ``scope`` and from those in ``also_allowed``.
-        **The other is asked only for** ``scope``, so hits from the others lower the overlap."""
+        ``asked_at``, by ``time.time()``. These hits are expected from ``scope`` and from those in ``also_allowed``.
+        **The other is asked only for** ``scope``, so all of its hits have to be from there, and
+        what was served from other scopes lowers the overlap."""
         allowed = frozenset({scope, *also_allowed})
         try:
             self._served.put_nowait(_Asked(tenant, serving, other, scope, query, limit, found, asked_at, took_ms, allowed))
@@ -137,7 +138,7 @@ class Shadow:
         except Exception as failure:
             error = type(failure).__name__
         other_ms = (time.monotonic() - began) * 1000
-        theirs, unauthorized, unknown = self._keys(connection, tenant, other, answer, asked.allowed, asked_at)
+        theirs, unauthorized, unknown = self._keys(connection, tenant, other, answer, frozenset({asked.scope}), asked_at)
         # What the outbox does not know cannot be found in the other, so it counts as not found.
         served = len(mine) + lacking
         overlap = len(mine & theirs) / served if served and error is None else None

@@ -351,6 +351,13 @@ class Moves(unittest.TestCase):
         shadow.compare("acme", OLD, NEW, SCOPE, "x", Found((Hit("y", "org:acme"),)), **now(), also_allowed=["org:acme"])
         shadow.close()
         self.assertEqual(self.box.route("acme"), OLD)
+        # But not from the other, since that was not asked for it.
+        self.new.answer = Found((Hit("y", "org:acme"),))
+        shadow = self.shadow()
+        shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now(), also_allowed=["org:acme"])
+        shadow.close()
+        self.assertEqual(self.comparisons()[-1][2], 1)
+        self.new.answer = None
         shadow = self.shadow()
         shadow.compare("acme", OLD, NEW, SCOPE, "x", Found((Hit("y", "org:acme"),)), **now())
         shadow.close()

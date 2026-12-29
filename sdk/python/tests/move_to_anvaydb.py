@@ -27,6 +27,10 @@ SCOPE = os.environ["ANVAY_SCOPE"]
 PLACES = ("atlas", "borneo", "cairo", "dakar", "essen", "fargo", "genoa", "haifa")
 
 
+class ApplicationFailed(Exception):
+    """On purpose. Any other error in a write is a real one."""
+
+
 class WorkerDied(BaseException):
     """As if the process had ended between a request and noting its answer."""
 
@@ -174,9 +178,9 @@ class Move:
                     db.execute("INSERT INTO reviews VALUES (?, ?, ?)", (tenant, key, text))
                     box.enqueue(tenant, key, event)
                     if not keeps:
-                        raise RuntimeError("the application failed")
+                        raise ApplicationFailed
                 self.kept[tenant][key] = event
-            except RuntimeError:
+            except ApplicationFailed:
                 pass
             if keeps and chance.random() < 0.05:
                 gone = chance.choice(list(self.kept[tenant]))
