@@ -104,18 +104,20 @@ class Release(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0, output)
 
         made, other = "ab" * 32, "cd" * 32
+        # Docker refuses this one while another container uses it.
+        volume = ("volume", "rm", guide.NAME)
         for listed, printed, holder, error, removed in (
-            (f"other\n{guide.NAME}\n", made, "", "already", 0),
-            (f"{guide.NAME}-2\n", made, other, "exit 3", 0),
-            ("", "nothing", "", "exit 3", 0),
-            ("", made, made, "exit 3", 2),
+            (f"other\n{guide.NAME}\n", made, "", "already", []),
+            (f"{guide.NAME}-2\n", made, other, "exit 3", [volume]),
+            ("", "nothing", "", "exit 3", []),
+            ("", made, made, "exit 3", [("rm", "-f", made), volume]),
             # The guide has removed the container, and failed at its volume.
-            ("", made, "", "exit 3", 2),
+            ("", made, "", "exit 3", [volume]),
         ):
             lab = Lab(listed, holder)
             with self.assertRaisesRegex(AssertionError, error):
                 guide.follow(lab, [f"echo {printed}", "exit 3"])
-            self.assertEqual(len(lab.removed), removed)
+            self.assertEqual(lab.removed, removed)
         lab = Lab("", made)
         with mock.patch.object(guide, "SECONDS", 0.5), self.assertRaises(subprocess.TimeoutExpired):
             guide.follow(lab, [f"echo {made}", "exec sleep 5"])

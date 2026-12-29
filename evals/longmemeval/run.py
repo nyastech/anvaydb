@@ -10,6 +10,7 @@ import argparse
 import fcntl
 import hashlib
 import json
+import math
 import os
 import platform
 import signal
@@ -203,6 +204,15 @@ def check(config: dict) -> None:
     if limits.keys() != MOST.keys() or not all(1 <= limits[name] <= most for name, most in MOST.items()):
         raise Unusable(f"the limits are from 1 to {MOST}")
     models = [config[name] for name in ("embedding", "reader", "judge") if config[name]]
+    prices = [config["usd_limit"]]
+    for price in (each["usd_per_million_tokens"] for each in models):
+        prices += [price["input"], price["output"]] if isinstance(price, dict) else [price]
+    # Any other number would let the spending limit be passed.
+    if not all(type(price) in (int, float) and math.isfinite(price) and price >= 0 for price in prices):
+        raise Unusable("the limit and the prices are numbers from 0")
+    outputs = [config[name]["max_output_tokens"] for name in ("reader", "judge")]
+    if not all(type(most) is int and most > 0 for most in outputs):
+        raise Unusable("max_output_tokens is a whole number from 1")
     if unset := [each["key_env"] for each in models if each.get("key_env") and each["key_env"] not in os.environ]:
         raise Unusable(f"not in the environment: {unset}")
 
@@ -224,7 +234,10 @@ def carry_out(config: dict, pairs: list, checksum: str, output: Path, server: Pa
     file, now = output / "manifest.json", manifest(config, checksum, server)
     if file.exists() and fixed(json.loads(file.read_text())) != fixed(now):
         raise Unusable(f"{output} has a run with other settings, data or programs")
-    file.write_text(json.dumps(now, indent=2) + "\n")
+    # At once or not at all, so that a run can always go on.
+    draft = output / "manifest.json.new"
+    draft.write_text(json.dumps(now, indent=2) + "\n")
+    draft.replace(file)
     run = Run(config, output, server, client_class)
     try:
         run.answer_all([history for history, _ in pairs])

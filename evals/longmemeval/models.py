@@ -51,11 +51,13 @@ class Ledger:
         self.calls: dict[int, float] = {}
         for entry in complete_lines(path):
             self.calls[entry["call"]] = entry["usd"]
+        self.total = sum(self.calls.values())
 
     def spent(self) -> float:
-        return sum(self.calls.values())
+        return self.total
 
     def _write(self, call: int, usd: float, **more) -> None:
+        self.total += usd - self.calls.get(call, 0.0)
         self.calls[call] = usd
         with self.path.open("a") as file:
             file.write(json.dumps({"call": call, "usd": usd} | more) + "\n")

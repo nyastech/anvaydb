@@ -361,6 +361,15 @@ def unusable_files_are_refused(server: Path) -> None:
         refused(Unusable, lambda: lab.run(["full-history"], more=1))
         refused(Unusable, lambda: lab.run(["hybrid"], embedding=None))
         refused(Unusable, lambda: lab.run(["lexical"], limits={"events": 51, "context_bytes": 1}))
+        for price in (-1, float("nan"), float("inf"), "1", True, None):
+            refused(Unusable, lambda: lab.run(["lexical"], usd_limit=price))
+            for name, wrong in (("embedding", price), ("reader", {"input": price, "output": 1}), ("judge", {"input": 1, "output": price})):
+                config = synthetic.config(lab.models.url, ["hybrid"])
+                config[name] = config[name] | {"usd_per_million_tokens": wrong}
+                refused(Unusable, lambda: run.execute(config, lab.dataset, lab.output, server))
+        config = synthetic.config(lab.models.url, ["hybrid"])
+        config["reader"] = config["reader"] | {"max_output_tokens": -5}
+        refused(Unusable, lambda: run.execute(config, lab.dataset, lab.output, server))
         config = synthetic.config(lab.models.url, ["hybrid"])
         config["embedding"]["key_env"] = "NOT_SET_IN_ANY_TEST"
         refused(Unusable, lambda: run.execute(config, lab.dataset, lab.output, server))

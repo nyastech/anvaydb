@@ -110,9 +110,12 @@ def follow(lab, steps: list[str]) -> None:
         # What a guide that took too long had printed comes as bytes.
         printed = error.output.decode(errors="replace") if isinstance(error.output, bytes) else error.output or ""
         container = lab.run("ps", "-a", "--no-trunc", "-q", "-f", f"name=^/{NAME}$").stdout.strip()
-        if container in printed and re.search(r"^[0-9a-f]{64}$", printed, re.MULTILINE):
-            lab.run("rm", "-f", NAME)
-            lab.run("volume", "rm", "-f", NAME)
+        if re.search(r"^[0-9a-f]{64}$", printed, re.MULTILINE):
+            if container and container in printed:
+                # By its id, since the name could be another's by now.
+                lab.run("rm", "-f", container, check=False)
+            # Docker keeps a volume that a container uses.
+            lab.run("volume", "rm", NAME, check=False)
         raise
     check_output(output)
 
