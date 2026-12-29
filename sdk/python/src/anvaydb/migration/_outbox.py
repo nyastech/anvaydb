@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS memory_deliveries (
     state TEXT NOT NULL CHECK (state IN ('waiting', 'done', 'refused', 'skipped', 'disabled')),
     attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0,
     stored_id TEXT, note TEXT, settled_at REAL, first_done_at REAL,
+    -- Whether it may be there without a known ID: 1 since a request got no answer, 2 since the
+    -- application said so. Each ends by itself, so 3 is both.
     unsure INTEGER NOT NULL DEFAULT 0, checked_at REAL, problem TEXT, accepted TEXT,
     PRIMARY KEY (number, backend)
 );
@@ -243,10 +245,10 @@ class Outbox:
             values = {"backend": backend, "tenant": tenant, "holds": holds_history}
             self._db.execute(
                 "INSERT INTO memory_deliveries (number, backend, tenant, state, unsure) "
-                "SELECT number, :backend, tenant, 'waiting', :holds FROM memory_items i WHERE tenant = :tenant "
+                "SELECT number, :backend, tenant, 'waiting', 2 * :holds FROM memory_items i WHERE tenant = :tenant "
                 f"AND kind = 'event' AND NOT {_ERASED} "
                 "ON CONFLICT (number, backend) DO UPDATE SET state = 'waiting', next_at = 0, "
-                "unsure = unsure OR (:holds AND stored_id IS NULL) WHERE state = 'disabled'",
+                "unsure = unsure | 2 * (:holds AND stored_id IS NULL) WHERE state = 'disabled'",
                 values,
             )
             # What was erased meanwhile may still be there.
@@ -345,15 +347,15 @@ class Outbox:
     def _learn(self, tenant: str, key: str, backend: str, stored_id: str | None) -> bool:
         """Notes one more ID of an event, or that there may be one. Returns whether that is new."""
         if stored_id is not None:
-            # Unless it was also sent, this is the one that was unknown.
+            # This is the one that was unknown. What was also sent may be another.
             self._db.execute(
-                "UPDATE memory_deliveries SET unsure = 0 WHERE backend = ? AND attempts = 0 "
+                "UPDATE memory_deliveries SET unsure = unsure & 1 WHERE backend = ? "
                 "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
                 (backend, tenant, key),
             )
             return self._add_copy(tenant, key, backend, stored_id)
         return bool(self._db.execute(
-            "UPDATE memory_deliveries SET unsure = 1 WHERE backend = ? AND stored_id IS NULL AND NOT unsure "
+            "UPDATE memory_deliveries SET unsure = unsure | 2 WHERE backend = ? AND stored_id IS NULL AND NOT unsure & 2 "
             "AND NOT EXISTS (SELECT 1 FROM memory_copies c WHERE c.number = memory_deliveries.number AND c.backend = memory_deliveries.backend) "
             "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
             (backend, tenant, key),
@@ -434,7 +436,7 @@ class Outbox:
         while True:
             now = self._clock()
             row = self._db.execute(
-                "SELECT d.number, d.attempts, i.tenant, i.key, i.kind, d.unsure FROM memory_deliveries d "
+                "SELECT d.number, d.attempts, i.tenant, i.key, i.kind, d.unsure & 1 FROM memory_deliveries d "
                 "JOIN memory_items i ON i.number = d.number "
                 "WHERE d.backend = ? AND d.state = 'waiting' AND d.next_at <= ? "
                 f"AND d.tenant NOT IN ({', '.join('?' * len(left_out))}) "
@@ -453,10 +455,10 @@ class Outbox:
                 # Nobody else takes it until the lease ends, also if this process dies. Until there
                 # is an answer, it may be stored without a known ID.
                 taken = self._db.execute(
-                    "UPDATE memory_deliveries SET attempts = attempts + 1, next_at = ?, unsure = 1 "
-                    "WHERE number = ? AND backend = ? AND state = 'waiting' AND attempts = ? AND unsure = ?",
+                    "UPDATE memory_deliveries SET attempts = attempts + 1, next_at = ?, unsure = unsure | 1 "
+                    "WHERE number = ? AND backend = ? AND state = 'waiting' AND attempts = ?",
                     # From now, since the wait for the lock can be long.
-                    (self._clock() + self._lease, number, name, attempts, unsure),
+                    (self._clock() + self._lease, number, name, attempts),
                 ).rowcount
             if taken:
                 return number, attempts + 1, tenant, key, kind, bool(unsure)
@@ -476,12 +478,19 @@ class Outbox:
                 return "refused", None, "not known here: erase it there by hand, and then skip this"
             return "done", None, None
         _, scope, number, stored_id, unsure = row
-        if stored_id is not None:
-            backend.erase(tenant, stored_id, scope)
-        for (copy,) in self._db.execute(
+        copies = [copy for (copy,) in self._db.execute(
             "SELECT stored_id FROM memory_copies WHERE number = ? AND backend = ?", (number, name)
-        ).fetchall():
-            backend.erase(tenant, copy, scope)
+        )]
+        # Each is tried, also if another one is refused.
+        refusal = None
+        for copy in [stored_id, *copies]:
+            try:
+                if copy is not None:
+                    backend.erase(tenant, copy, scope)
+            except Refused as error:
+                refusal = error
+        if refusal is not None:
+            raise refusal
         # There may be one more, such as from a repair whose answer was lost.
         if unsure:
             return "refused", None, "may be there without a known ID: erase it there by hand, and then skip this"
@@ -499,7 +508,7 @@ class Outbox:
                 # This took longer than its lease. If the event was erased meanwhile, it may have been
                 # stored again after that, and nobody knows its ID.
                 self._db.execute(
-                    "UPDATE memory_deliveries SET unsure = 1 WHERE number = ? AND backend = ? AND state != 'waiting' "
+                    "UPDATE memory_deliveries SET unsure = unsure | 1 WHERE number = ? AND backend = ? AND state != 'waiting' "
                     "AND EXISTS (SELECT 1 FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'erase')",
                     (number, name, tenant, key),
                 )
@@ -533,14 +542,14 @@ class Outbox:
                     (number, name, stored_id),
                 )
             noted = self._db.execute(
-                "UPDATE memory_deliveries SET state = :state, stored_id = COALESCE(:stored, stored_id), note = :note, unsure = :unsure, "
+                "UPDATE memory_deliveries SET state = :state, stored_id = COALESCE(:stored, stored_id), note = :note, unsure = CASE WHEN :state = 'done' THEN 0 ELSE unsure & 2 | :unsure END, "
                 "settled_at = COALESCE(:now, settled_at), "
                 # If an erasure is repeated, what was served since the first one was still wrong.
                 "first_done_at = COALESCE(first_done_at, :now) "
                 # If the lease has ended and another worker took it, that one notes the result.
                 "WHERE number = :number AND backend = :backend AND state = 'waiting' AND attempts = :attempts",
                 {
-                    "state": state, "stored": stored_id, "note": note, "unsure": unsure and state != "done",
+                    "state": state, "stored": stored_id, "note": note, "unsure": unsure,
                     "now": self._clock() if state == "done" else None,
                     "number": number, "backend": name, "attempts": attempts,
                 },
@@ -562,9 +571,9 @@ class Outbox:
                 # It was disabled meanwhile, or another worker was faster. A later erasure needs this ID.
                 self._add_copy(tenant, key, name, stored_id)
                 self._db.execute(
-                    "UPDATE memory_deliveries SET unsure = ? "
+                    "UPDATE memory_deliveries SET unsure = 0 "
                     "WHERE number = ? AND backend = ? AND state = 'disabled' AND attempts = ?",
-                    (unsure, number, name, attempts),
+                    (number, name, attempts),
                 )
             self._forget(tenant, key)
 

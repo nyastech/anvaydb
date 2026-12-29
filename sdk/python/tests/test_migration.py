@@ -1117,6 +1117,41 @@ class Moves(unittest.TestCase):
         self.assertTrue(shadow.close())
         self.assertEqual(self.db.execute("SELECT backend FROM memory_wrong_hits").fetchall(), [(NEW,)])
 
+    def test_07_a_doubt_that_comes_during_a_refused_request_is_kept(self):
+        self.put("h1")
+        test = self
+
+        class Told(Service):
+            def store(self, *words):
+                db = test.connect()
+                with db:
+                    Outbox(db).add_history("acme", "h1", event("note h1"), stored={OLD: None})
+                db.close()
+                raise Refused("not valid")
+
+        told = Told()
+        self.box.deliver(OLD, told)
+        self.erase("h1")
+        self.box.deliver(OLD, told)
+        self.assertEqual([row[:2] for row in self.box.refused("acme", OLD)], [("h1", "erase")])
+
+    def test_08_each_copy_is_erased_although_one_is_refused(self):
+        for stored in "abc":
+            self.old.events["acme", stored] = event("note h1")
+            self.put("h1", stored={OLD: stored})
+        erase = self.old.erase
+
+        def refuses(tenant, stored, scope):
+            if stored in "ab":
+                raise Refused("locked")
+            erase(tenant, stored, scope)
+
+        self.old.erase = refuses
+        self.erase("h1")
+        self.deliver()
+        self.assertEqual(sorted(stored for _, stored in self.old.events), ["a", "b"])
+        self.assertEqual(self.box.refused("acme", OLD), [("h1", "erase", "locked")])
+
     def test_14_an_id_that_arrives_after_the_end_is_kept(self):
         self.put("r1")
         test = self
