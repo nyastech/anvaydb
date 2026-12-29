@@ -1,6 +1,6 @@
 # Steps for this phase need PASS evidence bound to the current inputs. Earlier
 # steps keep their recorded PASS and are re-run as regression tests.
-current_phase = 8
+current_phase = 9
 
 # Substeps and the phase whose pull request must close them.
 [[step]]
@@ -128,3 +128,9 @@ id = "V13a"
 parent = "V13"
 phase = 8
 title = "The LongMemEval harness, with made-up conversations"
+
+[[step]]
+id = "V02c"
+parent = "V02"
+phase = 9
+title = "Managing access outside the demo"

@@ -26,6 +26,7 @@ crc32c = "0.6.9"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 futures-util = { version = "0.3.34", default-features = false }
 frostem = "1.20260821.8"
+getrandom = "0.4.4"
 libc = "0.2.192"
 object_store = { version = "0.14.3", features = ["aws"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
@@ -36,7 +37,7 @@ sha2 = "0.11.3"
 tantivy = { version = "0.27.0", default-features = false, features = ["mmap", "lz4-compression"] }
 tempfile = "3.27.0"
 thiserror = "2.0.24"
-tokio = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.55.0", features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.45"
 tracing-subscriber = "0.3.24"
 unicode-normalization = "0.1.26"

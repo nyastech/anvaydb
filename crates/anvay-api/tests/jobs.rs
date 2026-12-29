@@ -79,6 +79,7 @@ async fn serve(store: Arc<Store>, provider: &Arc<Provider>) -> Local {
         limits: Limits::default(),
         models: Models::default(),
         backups: None,
+        access: None,
     };
     let running = Running::start(store, config, public, Some(metrics));
     Local { base, metrics: metrics_url, running }

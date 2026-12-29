@@ -576,6 +576,31 @@ def check_batches(batches: list, metrics: dict) -> list[str]:
     })
 
 
+def check_access(workload: dict, steps: list, rotations: list, metrics: dict) -> list[str]:
+    """Each step holds what a reference expected and what happened. Each rotation holds the time that
+    replacing a token took in ms, then how many requests had it while it was valid, how many of those
+    were refused, how many had it after its withdrawal, and how many of those were answered."""
+    if any(len(step) != 2 or {type(answer) for answer in step} != {bool} for step in steps):
+        return ["raw report holds an unusable step"]
+    allowed = sum(expected for expected, _ in steps)
+    if len(steps) != workload["access_steps"] or not len(steps) <= 10 * allowed <= 9 * len(steps):
+        return ["raw report does not test both allowed and refused access as often as the workload says"]
+    if len(rotations) != workload["rotations"]:
+        return ["raw report does not have every rotation"]
+    for time, valid, refused, late, accepted in rotations:
+        counts = is_count(valid) and is_count(late) and {type(refused), type(accepted)} == {int}
+        if not is_time(time) or not counts or not 0 <= refused <= valid or not 0 <= accepted <= late:
+            return ["raw report holds an unusable rotation"]
+    return unlike(metrics, {
+        "access_steps": len(steps),
+        "access_mismatches": sum(expected is not given for expected, given in steps),
+        "rotations": len(rotations),
+        "refused_while_valid": sum(refused for _, _, refused, _, _ in rotations),
+        "accepted_after_withdrawal": sum(accepted for *_, accepted in rotations),
+        "rotation_max_ms": max(time for time, *_ in rotations),
+    })
+
+
 def check_vectors(workload: dict, runs: list, metrics: dict) -> list[str]:
     if problem := problem_in_runs(runs, ("run", "events", "dimension", "peak_rss_kib"), ()):
         return [problem]
@@ -1025,6 +1050,7 @@ def check_raw(
     beliefs, decided, answers, restores = [], [], [], []
     transfers, histories, builds, scales = [], [], [], []
     copies, graphs, evals = [], [], []
+    steps, rotations = [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -1059,6 +1085,8 @@ def check_raw(
         graphs += report.get("graphs", [])
         histories += report.get("histories", [])
         evals += report.get("evals", [])
+        steps += report.get("access_steps", [])
+        rotations += report.get("rotations", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
@@ -1068,6 +1096,8 @@ def check_raw(
         return check_decisions(decisions, metrics)
     if "batches" in workload:
         return check_batches(batches, metrics)
+    if "access_steps" in workload:
+        return check_access(workload, steps, rotations, metrics)
     if "queries_per_group" in workload:
         return check_vectors(workload, vectors, metrics)
     if "batches_per_second" in workload:

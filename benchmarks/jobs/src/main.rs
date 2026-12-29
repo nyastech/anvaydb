@@ -221,6 +221,7 @@ async fn drain(
         limits: Limits::default(),
         models: Models::default(),
         backups: None,
+        access: None,
     };
     let stopped = async { drop(stop.await) };
     let server = tokio::spawn(async move {

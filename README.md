@@ -70,6 +70,24 @@ There is a [Python client](sdk/python/README.md) without dependencies.
 The API is described in
 [api/openapi.yaml](api/openapi.yaml).
 
+## Access
+
+Without the demo profile, nobody has access until you give it. Run this on the machine of the server, as its user, while it
+runs or is stopped:
+
+```sh
+access() { ./target/release/anvaydb access --data-dir ./data "$@"; }
+access new-tenant
+access grant --actor agent:prospector --scope org:acme/dept:sales/agent:prospector --action capture,lookup,recall
+access issue --actor agent:prospector     # Shows the token, only this once.
+access list
+access revoke --credential 0123456789abcdef
+```
+
+A grant is for exactly one scope, and none below it. To replace a token, issue a new one before you revoke the old one.
+`access remove --actor` withdraws all that an actor has. See
+[decision 0019](docs/decisions/0019-managing-access.md).
+
 ## Facts that can be corrected
 
 A fact has a value for a span of time. A correction replaces it without losing what
@@ -207,9 +225,8 @@ After the loss of a server, make sure that it is stopped, and restore to an empt
 
 - Events and facts from after the checkpoint are lost. **So are erasures and changes of access that
   were still pending.** Start the restored server where only you can reach it, such as at the
-  default `--listen 127.0.0.1:3141`, repeat them, and only then let others use it. So far, only
-  `--profile demo` with `ANVAY_DEMO_TOKEN` gives access, as in the first example. Without it, a start
-  withdraws the access that this profile gave.
+  default `--listen 127.0.0.1:3141`, repeat them, and only then let others use it. `anvaydb access list` shows
+  who has access.
 - If the ledger does not match the mark, no server opens the folder, and the message says why.
   Run the same command again once the reason is gone.
 - An old server that still runs stops within about a minute, if it can reach the mark. What it stored meanwhile is not in
@@ -230,11 +247,10 @@ with checksums, and makes a new store from it:
 
 - **The files have all events in plain text, and later erasures do not reach them.** Keep them safe, and
   delete them when they are not needed.
-- IDs, times and the history of facts stay the same. Credentials are not exported. So far, only
-  `--profile demo` with `ANVAY_DEMO_TOKEN` gives access, as in the first example, and only to the demo tenant. That profile gives the demo agent all of its access again at
-  each start, also what had ended or was withdrawn before the move.
-- `--tenant` chooses one if the store has several, and gives an imported one another ID. **`anvaydb serve` gives
-  nobody access to another tenant than the demo one yet,** so this is only for programs that use the storage library.
+- IDs, times and the history of facts stay the same. Grants are exported, but tokens are not. Make new
+  ones with `anvaydb access issue`.
+- `--tenant` chooses one if the store has several, and gives an imported one another ID. Use it for data from the demo
+  profile, which sets the access of its own tenant at each start.
   `--identities names.json` gives other names to users and agents, such as `{"user:asha": "user:asha.rao"}`.
 - The import only makes new stores. If it is stopped, run the same command again. **Start the server only after
   the import has succeeded.** No server opens a half-imported store. But if the export was refused, or the import

@@ -1,3 +1,5 @@
+mod manage;
+
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -6,6 +8,7 @@ use rocksdb::Snapshot;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+pub use self::manage::{CredentialInfo, Removed};
 use crate::control::AccessChanges;
 use crate::keys::{ACCESS, Key, Kind};
 use crate::records::Credential;
@@ -243,6 +246,16 @@ impl Store {
         let mut changes = AccessChanges::default();
         change(&mut changes)?;
         self.commit_access(changes, now())
+    }
+
+    /// Like [`Self::change_access`], but writes nothing if there is nothing to change.
+    fn change_access_if_any(
+        &self, change: impl FnOnce(&mut AccessChanges) -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let _guard = self.begin()?;
+        let mut changes = AccessChanges::default();
+        change(&mut changes)?;
+        if changes.is_empty() { self.confirm_durable() } else { self.commit_access(changes, now()) }
     }
 }
 

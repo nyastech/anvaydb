@@ -1,0 +1,217 @@
+//! A running server has the store to itself, so commands reach it through a socket in the data
+//! directory. Only the user of the server, and root, can use it.
+
+use std::fs::{Permissions, metadata, remove_file, set_permissions};
+use std::io::{ErrorKind, Read, Write};
+use std::net::Shutdown;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anvay_storage::Store;
+use anvay_worker::now;
+use serde_json::Value;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::watch;
+use tokio::task::{JoinSet, spawn_blocking};
+use tokio::time::{sleep, timeout};
+
+use super::{AccessCommand, run_access_command};
+use crate::serve::signal;
+
+const NAME: &str = "access.sock";
+const MAX_COMMAND_BYTES: u64 = 1024 * 1024;
+/// How long a command may take to arrive, and its answer to be read.
+const PATIENCE: Duration = Duration::from_secs(5);
+/// The answer comes once the change is on the disk.
+const ANSWER_PATIENCE: Duration = Duration::from_secs(60);
+/// More than anyone types at once. The rest wait.
+const MAX_COMMANDS: usize = 16;
+const PAUSE: Duration = Duration::from_millis(100);
+
+pub struct AccessSocket {
+    listener: UnixListener,
+    path: PathBuf,
+    owner: u32,
+}
+
+impl AccessSocket {
+    /// Only for who has opened the store of this folder: a socket that is there is then of a
+    /// server that was killed. The path of a socket may have only about 100 bytes. Without one,
+    /// all else still works.
+    #[must_use]
+    pub fn open(data_dir: &Path) -> Option<Self> {
+        Self::bind(data_dir)
+            .inspect_err(|error| {
+                tracing::warn!(%error, "access can be changed only while this server is stopped");
+            })
+            .ok()
+    }
+
+    fn bind(data_dir: &Path) -> std::io::Result<Self> {
+        let path = data_dir.join(NAME);
+        match remove_file(&path) {
+            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+            _ => {}
+        }
+        let listener = UnixListener::bind(&path)?;
+        set_permissions(&path, Permissions::from_mode(0o600))?;
+        let owner = metadata(&path)?.uid();
+        Ok(Self { listener, path, owner })
+    }
+
+    /// Runs commands until the server stops. Returns once none is under way.
+    pub(crate) async fn run(self, store: Arc<Store>, stopped: watch::Receiver<bool>) {
+        let mut stop = Box::pin(signal(stopped));
+        let mut commands = JoinSet::new();
+        loop {
+            while commands.len() >= MAX_COMMANDS {
+                commands.join_next().await;
+            }
+            tokio::select! {
+                () = &mut stop => break,
+                accepted = self.listener.accept() => match accepted {
+                    Ok((stream, _)) if self.may_use(&stream) => {
+                        commands.spawn(answer(stream, Arc::clone(&store)));
+                    }
+                    Ok(_) => tracing::warn!("another user tried to change access"),
+                    Err(error) => {
+                        tracing::warn!(%error, "cannot take commands about access now");
+                        sleep(PAUSE).await;
+                    }
+                },
+                Some(_) = commands.join_next(), if !commands.is_empty() => {}
+            }
+        }
+        // While the store is still open, or this could be the socket of the next server.
+        let _ = remove_file(&self.path);
+        while commands.join_next().await.is_some() {}
+    }
+
+    fn may_use(&self, stream: &UnixStream) -> bool {
+        stream.peer_cred().is_ok_and(|peer| peer.uid() == self.owner || peer.uid() == 0)
+    }
+}
+
+async fn read(stream: &mut UnixStream) -> Result<AccessCommand, String> {
+    let mut sent = Vec::new();
+    let mut stream = stream.take(MAX_COMMAND_BYTES + 1);
+    match timeout(PATIENCE, stream.read_to_end(&mut sent)).await {
+        Err(_) => return Err("the command did not arrive in time".to_owned()),
+        Ok(Err(error)) => return Err(error.to_string()),
+        Ok(Ok(_)) if sent.len() as u64 > MAX_COMMAND_BYTES => {
+            return Err("the command is too long".to_owned());
+        }
+        Ok(Ok(_)) => {}
+    }
+    serde_json::from_slice(&sent).map_err(|error| format!("not a command: {error}"))
+}
+
+async fn answer(mut stream: UnixStream, store: Arc<Store>) {
+    let result = match read(&mut stream).await {
+        Ok(command) => spawn_blocking(move || run_access_command(&store, command, now()))
+            .await
+            .unwrap_or_else(|_| Err("the command failed".to_owned())),
+        Err(refusal) => Err(refusal),
+    };
+    let Ok(reply) = serde_json::to_vec(&result) else { return };
+    if !matches!(timeout(PATIENCE, stream.write_all(&reply)).await, Ok(Ok(()))) {
+        tracing::warn!("nobody read the answer to a command about access");
+    }
+}
+
+/// Lets the server that runs on this folder do it. `None` if there is no server.
+///
+/// # Errors
+/// Fails with the reason that the server gives, or if its answer does not arrive.
+#[must_use]
+pub fn ask_server(data_dir: &Path, command: &AccessCommand) -> Option<Result<Value, String>> {
+    let mut stream = match std::os::unix::net::UnixStream::connect(data_dir.join(NAME)) {
+        Ok(stream) => stream,
+        Err(error)
+            if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::ConnectionRefused) =>
+        {
+            return None;
+        }
+        Err(error) => return Some(Err(format!("cannot reach the server: {error}"))),
+    };
+    let mut ask = || {
+        let mut reply = Vec::new();
+        stream.set_read_timeout(Some(ANSWER_PATIENCE))?;
+        stream.write_all(&serde_json::to_vec(command)?)?;
+        stream.shutdown(Shutdown::Write)?;
+        stream.read_to_end(&mut reply)?;
+        Ok::<_, std::io::Error>(serde_json::from_slice(&reply)?)
+    };
+    let lost = |error| {
+        format!("the answer of the server was lost ({error}); look with `list` if it was done")
+    };
+    Some(ask().unwrap_or_else(|error| Err(lost(error))))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use anvay_storage::Options;
+    use tokio::time::Instant;
+
+    use super::*;
+
+    async fn send(data_dir: &Path, bytes: &[u8]) -> UnixStream {
+        let mut stream = UnixStream::connect(data_dir.join(NAME)).await.unwrap();
+        // The server may have closed it already.
+        let _ = stream.write_all(bytes).await;
+        stream
+    }
+
+    async fn reply(mut stream: UnixStream) -> String {
+        let _ = stream.shutdown().await;
+        let mut reply = Vec::new();
+        let _ = stream.read_to_end(&mut reply).await;
+        String::from_utf8(reply).unwrap()
+    }
+
+    #[tokio::test]
+    async fn v02c_10_only_the_own_user_gets_through_and_nobody_blocks_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(Store::open(dir.path(), Options::default()).unwrap());
+        let command = br#""new_tenant""#;
+        let (stop, stopped) = watch::channel(false);
+        let mut socket = AccessSocket::bind(dir.path()).unwrap();
+        assert_eq!(metadata(&socket.path).unwrap().mode() & 0o777, 0o600);
+        // As if the server had another user than this test.
+        let owner = std::mem::replace(&mut socket.owner, u32::MAX - 1);
+        if owner != 0 {
+            let other = tokio::spawn(socket.run(Arc::clone(&store), stopped));
+            assert_eq!(reply(send(dir.path(), command).await).await, "");
+            assert_eq!(store.tenants().unwrap().len(), 0);
+            stop.send(true).unwrap();
+            other.await.unwrap();
+        }
+
+        let (stop, stopped) = watch::channel(false);
+        let socket = AccessSocket::bind(dir.path()).unwrap();
+        let running = tokio::spawn(socket.run(Arc::clone(&store), stopped));
+        let silent = send(dir.path(), b"").await;
+        let half = send(dir.path(), br#""new_"#).await;
+        assert!(reply(send(dir.path(), b"nonsense").await).await.contains("not a command"));
+        let more = br#"{"list":{"tenant":null,"token":"a"}}"#;
+        assert!(reply(send(dir.path(), more).await).await.contains("not a command"));
+        let long = vec![b' '; usize::try_from(MAX_COMMAND_BYTES).unwrap() + 1];
+        assert!(reply(send(dir.path(), &long).await).await.contains("too long"));
+        assert_eq!(store.tenants().unwrap().len(), 0);
+        assert!(reply(send(dir.path(), command).await).await.contains(r#""tenant""#));
+        assert_eq!(store.tenants().unwrap().len(), 1);
+        // One whose sender goes away without its end is not run, and a stop does not wait for good.
+        drop(silent);
+        let told = Instant::now();
+        stop.send(true).unwrap();
+        running.await.unwrap();
+        assert!(told.elapsed() < 2 * PATIENCE);
+        assert!(reply(half).await.contains("did not arrive in time"));
+        assert_eq!(store.tenants().unwrap().len(), 1);
+        assert!(!dir.path().join(NAME).exists());
+    }
+}
