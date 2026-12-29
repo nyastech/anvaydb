@@ -472,9 +472,9 @@ async fn v02c_03_tokens_are_replaced_under_load() {
             let of = |late: bool, answered: Option<bool>| {
                 let is_meant = |(token, began, ended, got): &&Sent| {
                     let in_time = if late { *began > done } else { *ended < asked };
-                    let is_last = *token == ROTATIONS && which + 1 == ROTATIONS && !late;
-                    (*token == which || is_last)
-                        && in_time
+                    // Whenever it was sent, since that token stays valid.
+                    let is_left = *token == ROTATIONS && which + 1 == ROTATIONS && !late;
+                    (is_left || *token == which && in_time)
                         && answered.is_none_or(|wanted| wanted == *got)
                 };
                 sent.iter().filter(is_meant).count()

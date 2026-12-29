@@ -95,28 +95,34 @@ impl AccessSocket {
     }
 }
 
-async fn read(stream: &mut UnixStream) -> Result<AccessCommand, String> {
+async fn read(stream: &mut UnixStream) -> Result<Vec<u8>, String> {
     let mut sent = Vec::new();
     let mut stream = stream.take(MAX_COMMAND_BYTES + 1);
     match timeout(PATIENCE, stream.read_to_end(&mut sent)).await {
-        Err(_) => return Err("the command did not arrive in time".to_owned()),
-        Ok(Err(error)) => return Err(error.to_string()),
+        Err(_) => Err("the command did not arrive in time".to_owned()),
+        Ok(Err(error)) => Err(error.to_string()),
         Ok(Ok(_)) if sent.len() as u64 > MAX_COMMAND_BYTES => {
-            return Err("the command is too long".to_owned());
+            Err("the command is too long".to_owned())
         }
-        Ok(Ok(_)) => {}
+        Ok(Ok(_)) => Ok(sent),
     }
-    serde_json::from_slice(&sent).map_err(|error| format!("not a command: {error}"))
+}
+
+/// Blocks. A list can be long, so its JSON is written here too.
+fn run_sent(store: &Store, sent: &[u8]) -> serde_json::Result<Vec<u8>> {
+    let command = serde_json::from_slice(sent).map_err(|error| format!("not a command: {error}"));
+    serde_json::to_vec(&command.and_then(|command| run_access_command(store, command, now())))
 }
 
 async fn answer(mut stream: UnixStream, store: Arc<Store>) {
-    let result = match read(&mut stream).await {
-        Ok(command) => spawn_blocking(move || run_access_command(&store, command, now()))
+    let refuse = |refusal: String| serde_json::to_vec(&Err::<Value, _>(refusal));
+    let reply = match read(&mut stream).await {
+        Ok(sent) => spawn_blocking(move || run_sent(&store, &sent))
             .await
-            .unwrap_or_else(|_| Err("the command failed".to_owned())),
-        Err(refusal) => Err(refusal),
+            .unwrap_or_else(|_| refuse("the command failed".to_owned())),
+        Err(refusal) => refuse(refusal),
     };
-    let Ok(reply) = serde_json::to_vec(&result) else { return };
+    let Ok(reply) = reply else { return };
     if !matches!(timeout(PATIENCE, stream.write_all(&reply)).await, Ok(Ok(()))) {
         tracing::warn!("nobody read the answer to a command about access");
     }
