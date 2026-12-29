@@ -25,8 +25,8 @@ class _Asked:
     allowed: frozenset[str]
 
 
-def _reason(backend: str, wrong: int, tenant: str) -> str:
-    return f"{backend} returned {wrong} hits that {tenant} may not see"
+#: This many times as many answers can wait for their check as for a comparison.
+_CHECKS = 100
 
 
 class Shadow:
@@ -40,10 +40,12 @@ class Shadow:
         self, connect: Callable[[], sqlite3.Connection], backends: Mapping[str, Backend], *, waiting: int = 100
     ) -> None:
         self._connect, self._backends = connect, backends
-        # What was served is checked by a thread of its own, and never left out, however slow
-        # the other backend is.
-        self._served: queue.Queue[_Asked | None] = queue.Queue()
+        # What was served is checked by a thread of its own, however slow the other backend is.
+        self._served: queue.Queue[_Asked | None] = queue.Queue(waiting * _CHECKS)
         self._waiting: queue.Queue[_Asked | None] = queue.Queue(waiting)
+        #: Served answers that were not even checked. **Watch this: it has to stay 0.** It grows if
+        #: the database is far too slow.
+        self.unchecked = 0
         #: Comparisons that were left out, since too many were waiting.
         self.dropped = 0
         #: Checks and comparisons that failed here, such as without a connection.
@@ -62,12 +64,18 @@ class Shadow:
         """``found`` is what ``serving`` answered to a recall that began at ``asked_at``, by
         ``time.time()``. Hits are expected from ``scope`` and from those in ``also_allowed``."""
         allowed = frozenset({scope, *also_allowed})
-        self._served.put(_Asked(tenant, serving, other, scope, query, found, asked_at, took_ms, allowed))
+        try:
+            self._served.put_nowait(_Asked(tenant, serving, other, scope, query, found, asked_at, took_ms, allowed))
+        except queue.Full:
+            self.unchecked += 1
 
     def close(self, timeout: float = 30.0) -> bool:
         """Waits until all is done, and returns whether it is. Call nothing after it."""
         deadline = time.monotonic() + timeout
-        self._served.put(None)
+        try:
+            self._served.put(None, timeout=timeout)
+        except queue.Full:
+            return False
         for thread in self._threads:
             thread.join(max(0.0, deadline - time.monotonic()))
         return not any(thread.is_alive() for thread in self._threads)
@@ -90,8 +98,8 @@ class Shadow:
         outbox = Outbox(connection)
         wrong = self._keys(connection, asked.tenant, asked.serving, asked.found, asked.allowed, asked.asked_at)[1]
         if wrong:
-            reason = _reason(asked.serving, wrong, asked.tenant)
-            outbox.stop_reads(asked.tenant, reason=reason, only_from=asked.serving)
+            with outbox._own():
+                outbox._found_wrong(asked.tenant, asked.serving, wrong)
         try:
             self._waiting.put_nowait(asked)
         except queue.Full:
@@ -126,9 +134,9 @@ class Shadow:
                 "unknown, serving_ms, other_ms, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 values,
             )
-            # The reads may have been switched to it since it was asked.
-            if unauthorized and outbox.route(tenant) == other:
-                outbox._read_from(tenant, None, _reason(other, unauthorized, tenant))
+            if unauthorized:
+                # The reads may have been switched to it since it was asked.
+                outbox._found_wrong(tenant, other, unauthorized)
 
     def _keys(
         self, connection: sqlite3.Connection, tenant: str, name: str, found: Found, allowed: frozenset[str], asked_at: float

@@ -55,6 +55,10 @@ CREATE TABLE IF NOT EXISTS memory_comparisons (
     hits INTEGER NOT NULL, overlap REAL, unauthorized INTEGER NOT NULL, unknown INTEGER NOT NULL,
     serving_ms REAL NOT NULL, other_ms REAL NOT NULL, cost REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS memory_wrong_hits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, backend TEXT NOT NULL,
+    hits INTEGER NOT NULL, found_at REAL NOT NULL, resolved TEXT
+);
 """
 
 _FIELDS = ("scope", "modality", "observed_at", "labels")
@@ -235,6 +239,10 @@ class Outbox:
         return {name: bool(holds) for name, holds in rows}
 
     def _add(self, tenant: str, key: str, kind: str, scope: str | None, event: str | None) -> int | None:
+        # Before anything is written, since the caller may commit after an error.
+        backends = self.backends(tenant)
+        if not backends:
+            raise ValueError(f"no backend is enabled for {tenant}")
         added = self._db.execute(
             "INSERT INTO memory_items (tenant, key, kind, scope, event, enqueued_at) VALUES (?, ?, ?, ?, ?, ?) "
             "ON CONFLICT DO NOTHING",
@@ -242,9 +250,6 @@ class Outbox:
         )
         if added.rowcount == 0:
             return None
-        backends = self.backends(tenant)
-        if not backends:
-            raise ValueError(f"no backend is enabled for {tenant}")
         self._db.executemany(
             "INSERT INTO memory_deliveries (number, backend, tenant, state) VALUES (?, ?, ?, 'waiting')",
             [(added.lastrowid, name, tenant) for name in backends],
@@ -570,6 +575,8 @@ class Outbox:
         if stored_id is None or (is_erased and erasure not in ("done", "skipped")):
             return None, bool(is_erased)
         for attempt in range(_FETCH_ATTEMPTS):
+            # Nothing more is asked once it is disabled.
+            self._require(tenant, name)
             try:
                 stored = backend.fetch(tenant, stored_id)
                 break
@@ -627,19 +634,36 @@ class Outbox:
                 raise ValueError(f"{backend} is not enabled for {tenant}")
             self._read_from(tenant, backend, "start")
 
-    def stop_reads(self, tenant: str, *, reason: str, only_from: str | None = None) -> None:
-        """Stops all reads of a tenant at once, such as after it got what it may not see. With
-        ``only_from``, it does so only if they come from this backend now."""
+    def stop_reads(self, tenant: str, *, reason: str) -> None:
+        """Stops all reads of a tenant at once, such as after it got what it may not see."""
         with self._own():
-            if only_from is None or self.route(tenant) == only_from:
-                self._read_from(tenant, None, reason)
+            self._read_from(tenant, None, reason)
+
+    def _found_wrong(self, tenant: str, backend: str, hits: int) -> None:
+        """In the open transaction. The reads stop if they come from this backend now."""
+        self._db.execute(
+            "INSERT INTO memory_wrong_hits (tenant, backend, hits, found_at) VALUES (?, ?, ?, ?)",
+            (tenant, backend, hits, self._clock()),
+        )
+        if self.route(tenant) == backend:
+            self._read_from(tenant, None, f"{backend} returned {hits} hits that {tenant} may not see")
+
+    def resolve_wrong_hits(self, tenant: str, backend: str, *, reason: str) -> int:
+        """Says why the wrong hits of a backend cannot happen again. Until then, no reads are
+        switched to it. This starts no reads."""
+        with self._own():
+            return self._db.execute(
+                "UPDATE memory_wrong_hits SET resolved = ? WHERE tenant = ? AND backend = ? AND resolved IS NULL",
+                (reason, tenant, backend),
+            ).rowcount
 
     def switch_reads(
         self, tenant: str, to: str, *, reason: str, comparisons: int, check_age_seconds: float = 3600.0
     ) -> None:
         """Reads from another backend from now on. Raises :class:`NotReady` unless it has
-        everything, a check of that is clean and not old, and at least this many comparisons since
-        the last change found nothing that the tenant may not see. Use 0 to go back.
+        everything, a check of that is clean and not old, and at least this many comparisons were
+        made since the last change. Use 0 to go back. A hit that the tenant may not see blocks it
+        until :meth:`resolve_wrong_hits`.
 
         Nothing may be waiting at that moment, so repeat it a few times if events keep coming.
         What arrived after the check began is not checked."""
@@ -687,15 +711,18 @@ class Outbox:
                 reasons.append(f"the last check of {to} left out {unchecked} events")
         if unsolved := self._unsolved(tenant, to):
             reasons.append(f"{to} has {unsolved} problems that a check found")
-        made, unauthorized = self._db.execute(
-            "SELECT COALESCE(SUM(error IS NULL), 0), COALESCE(SUM(unauthorized), 0) FROM memory_comparisons "
-            "WHERE tenant = ? AND backend = ? AND route = ?",
-            (tenant, to, route),
-        ).fetchone()
+        made = self._one(
+            "SELECT COUNT(*) FROM memory_comparisons WHERE tenant = ? AND backend = ? AND route = ? AND error IS NULL",
+            tenant, to, route,
+        )
+        wrong = self._one(
+            "SELECT COALESCE(SUM(hits), 0) FROM memory_wrong_hits WHERE tenant = ? AND backend = ? AND resolved IS NULL",
+            tenant, to,
+        )
         if made < comparisons:
             reasons.append(f"only {made} of {comparisons} comparisons were made")
-        if unauthorized:
-            reasons.append(f"{to} returned {unauthorized} hits that {tenant} may not see")
+        if wrong:
+            reasons.append(f"{to} returned {wrong} hits that {tenant} may not see")
         return reasons
 
     def disable(self, tenant: str, backend: str) -> None:

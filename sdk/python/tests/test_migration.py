@@ -119,8 +119,10 @@ class Moves(unittest.TestCase):
         self.assertFalse(self.db.in_transaction)
 
     def test_02_nothing_goes_to_a_backend_that_is_not_enabled(self):
-        with self.assertRaises(ValueError), self.db:
+        with self.db, self.assertRaises(ValueError):
             self.box.enqueue("globex", "g1", event("secret"))
+        # The caller committed all the same.
+        self.assertIsNone(self.db.execute("SELECT 1 FROM memory_items").fetchone())
         self.box.enable("globex", OLD, holds_history=True)
         self.put("g1", "globex")
         self.assertEqual(self.deliver(), (1, 0))
@@ -743,10 +745,34 @@ class Moves(unittest.TestCase):
         self.assertEqual(self.comparisons(), [])
 
     def test_11_a_late_finding_does_not_stop_another_backend(self):
-        self.box.stop_reads("acme", reason="a hit from before the switch", only_from=NEW)
+        with self.db:
+            self.box._found_wrong("acme", NEW, 1)
         self.assertEqual(self.box.route("acme"), OLD)
-        self.box.stop_reads("acme", reason="a hit", only_from=OLD)
+        with self.db:
+            self.box._found_wrong("acme", OLD, 1)
         self.assertIsNone(self.box.route("acme"))
+        # Stopping the reads does not solve it.
+        self.box.reconcile("acme", OLD, self.old)
+        with self.assertRaises(NotReady) as refused:
+            self.box.switch_reads("acme", OLD, reason="again", comparisons=0)
+        self.assertEqual(refused.exception.reasons, ["old returned 1 hits that acme may not see"])
+        self.assertEqual(self.box.resolve_wrong_hits("acme", OLD, reason="the grant was wrong"), 1)
+        self.assertIsNone(self.box.route("acme"))
+        self.box.switch_reads("acme", OLD, reason="again", comparisons=0)
+
+    def test_10_too_many_answers_are_counted(self):
+        go_on = threading.Event()
+
+        def connect():
+            go_on.wait(10)
+            return self.connect()
+
+        shadow = Shadow(connect, {OLD: self.old, NEW: self.new}, waiting=1)
+        for _ in range(110):
+            shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now())
+        self.assertGreaterEqual(shadow.unchecked, 9)
+        go_on.set()
+        self.assertTrue(shadow.close())
 
     def test_04_new_events_do_not_keep_a_retry_waiting(self):
         self.new.fail_after = True
@@ -789,13 +815,18 @@ class Moves(unittest.TestCase):
 
         class Disables(Service):
             def fetch(self, *words):
+                self.calls += 1
                 db = test.connect()
                 Outbox(db).disable("acme", NEW)
                 db.close()
                 return None
 
+        self.put("r2")
+        self.deliver()
+        disables = Disables()
         with self.assertRaises(LookupError):
-            self.box.reconcile("acme", NEW, Disables(), repair=True)
+            self.box.reconcile("acme", NEW, disables, repair=True)
+        self.assertEqual(disables.calls, 1)
         self.assertEqual(self.deliver(), (0, 0))
 
     def test_09_a_check_tells_true_from_one(self):

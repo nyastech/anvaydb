@@ -259,7 +259,7 @@ class Move:
         box.switch_reads(tenant, OLD, reason="back", comparisons=0)
         again = box.reconcile(tenant, NEW, self.backends[NEW].backend)
         self.rows[tenant] = {
-            "compared": compared, "hits": hits, "unauthorized": unauthorized, "unknown": unknown, "dropped": shadow.dropped + shadow.broken,
+            "compared": compared, "hits": hits, "unauthorized": unauthorized, "unknown": unknown, "dropped": shadow.dropped + shadow.broken + shadow.unchecked,
             "switched": switched, "went_back": box.route(tenant) == OLD, "early_refused": all(early),
             "checks_clean": check.clean and back.clean and again.clean,
         }
