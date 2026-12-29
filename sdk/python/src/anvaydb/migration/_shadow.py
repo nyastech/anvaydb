@@ -25,6 +25,10 @@ class _Asked:
     allowed: frozenset[str]
 
 
+def _reason(backend: str, wrong: int, tenant: str) -> str:
+    return f"{backend} returned {wrong} hits that {tenant} may not see"
+
+
 class Shadow:
     """Asks the other backend the same, in the background, and stores how the answers compare.
 
@@ -86,8 +90,7 @@ class Shadow:
         outbox = Outbox(connection)
         wrong = self._keys(connection, asked.tenant, asked.serving, asked.found, asked.allowed, asked.asked_at)[1]
         if wrong and outbox.route(asked.tenant) == asked.serving:
-            reason = f"{asked.serving} returned {wrong} hits that {asked.tenant} may not see"
-            outbox.stop_reads(asked.tenant, reason=reason)
+            outbox.stop_reads(asked.tenant, reason=_reason(asked.serving, wrong, asked.tenant))
         try:
             self._waiting.put_nowait(asked)
         except queue.Full:
@@ -117,6 +120,9 @@ class Shadow:
                 "unknown, serving_ms, other_ms, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 values,
             )
+            # The reads may have been switched to it since it was asked.
+            if unauthorized and outbox.route(tenant) == other:
+                outbox._read_from(tenant, None, _reason(other, unauthorized, tenant))
 
     def _keys(
         self, connection: sqlite3.Connection, tenant: str, name: str, found: Found, allowed: frozenset[str], asked_at: float
@@ -127,16 +133,18 @@ class Shadow:
         keys, wrong, unknown = set(), 0, 0
         for hit in found.hits:
             row = connection.execute(
-                "SELECT i.tenant = ?1 AS own, i.key, EXISTS (SELECT 1 FROM memory_items e JOIN memory_deliveries w "
+                "SELECT i.tenant = ?1 AS own, i.key, i.scope, EXISTS (SELECT 1 FROM memory_items e JOIN memory_deliveries w "
                 "ON w.number = e.number WHERE e.tenant = i.tenant AND e.key = i.key AND e.kind = 'erase' "
                 "AND w.backend = d.backend AND w.state = 'done' AND w.settled_at < ?2) AS erased FROM memory_deliveries d "
                 "JOIN memory_items i ON i.number = d.number WHERE d.backend = ?3 AND d.stored_id = ?4 "
                 "ORDER BY own DESC, erased LIMIT 1",
                 (tenant, asked_at, name, hit.id),
             ).fetchone()
-            own, key, erased = row or (False, "", False)
+            own, key, scope, erased = row or (False, "", "", False)
             foreign = row is not None and not own and global_ids
-            if hit.scope not in allowed or foreign or (own and erased):
+            # The backend may name another scope than the one that the event was stored in.
+            elsewhere = own and scope not in allowed
+            if hit.scope not in allowed or elsewhere or foreign or (own and erased):
                 wrong += 1
             elif own:
                 keys.add(key)

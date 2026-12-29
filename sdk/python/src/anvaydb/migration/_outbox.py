@@ -133,6 +133,10 @@ def _normal(event: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _written(event: Mapping[str, Any]) -> str:
+    return json.dumps(_normal(event), ensure_ascii=False, sort_keys=True, allow_nan=False)
+
+
 class Outbox:
     """What still has to reach each backend, in tables of the application's own database.
 
@@ -165,10 +169,11 @@ class Outbox:
         self._db.execute("BEGIN IMMEDIATE")
         try:
             yield
+            # This can fail too, such as while another connection reads.
+            self._db.commit()
         except BaseException:
             self._db.rollback()
             raise
-        self._db.commit()
 
     def _lock(self) -> None:
         """Takes the write lock in the caller's transaction, so that nothing that is read next
@@ -254,7 +259,7 @@ class Outbox:
 
         For history, ``stored`` has the ID in each backend that has the event already. Returns
         whether the event is new. One that was erased is not added again."""
-        written = json.dumps(_normal(event), ensure_ascii=False, sort_keys=True, allow_nan=False)
+        written = _written(event)
         for name in stored or {}:
             self._require(tenant, name)
         self._lock()
@@ -507,6 +512,8 @@ class Outbox:
             last = rows[-1][0]
             seen = [(number, key, *self._compare(tenant, name, backend, number)) for number, key in rows]
             with self._own():
+                # It may have been disabled meanwhile, and then nothing may be sent again.
+                self._require(tenant, name)
                 for number, key, verdict, was_erased in seen:
                     if verdict is None or not self._note(number, name, verdict, was_erased, repair):
                         continue
@@ -569,7 +576,8 @@ class Outbox:
             return ("same" if stored is None else "left_over"), True
         if stored is None:
             return "missing", False
-        return ("same" if accepted or _normal(stored) == json.loads(event) else "different"), False
+        # As text, since `True == 1` in Python.
+        return ("same" if accepted or _written(stored) == event else "different"), False
 
     def accept_differences(self, tenant: str, backend: str, *, reason: str) -> list[str]:
         """Accepts all events that the last check found different, and returns their keys. Look

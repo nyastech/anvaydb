@@ -652,6 +652,76 @@ class Moves(unittest.TestCase):
         serve(ids["gone"], time.time(), None)
         serve(ids["secret"], time.time(), None)
 
+    def test_11_a_wrong_hit_that_comes_after_the_switch_stops_reads(self):
+        self.put("r1")
+        self.deliver()
+        entered, go_on = threading.Event(), threading.Event()
+
+        class Late(Service):
+            def recall(self, *words):
+                entered.set()
+                go_on.wait(10)
+                return Found((Hit("x", "org:acme/dept:legal"),))
+
+        self.new = Late()
+        shadow = self.shadow()
+        shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now())
+        entered.wait(10)
+        with self.db:
+            self.box._read_from("acme", NEW, "move")
+        go_on.set()
+        self.assertTrue(shadow.close())
+        self.assertIsNone(self.box.route("acme"))
+
+    def test_11_the_scope_that_was_stored_counts(self):
+        with self.db:
+            self.box.enqueue("acme", "r1", event("note") | {"scope": "org:acme/dept:legal"})
+        self.deliver()
+        self.new.answer = Found((Hit(self.new.ids["acme", "r1"], SCOPE),))
+        shadow = self.shadow()
+        shadow.compare("acme", OLD, NEW, SCOPE, "note", Found(()), **now())
+        shadow.close()
+        self.assertEqual(self.comparisons()[-1][2], 1)
+
+    def test_09_a_check_sends_nothing_to_a_backend_that_was_disabled(self):
+        self.put("r1")
+        self.deliver()
+        test = self
+
+        class Disables(Service):
+            def fetch(self, *words):
+                db = test.connect()
+                Outbox(db).disable("acme", NEW)
+                db.close()
+                return None
+
+        with self.assertRaises(LookupError):
+            self.box.reconcile("acme", NEW, Disables(), repair=True)
+        self.assertEqual(self.deliver(), (0, 0))
+
+    def test_09_a_check_tells_true_from_one(self):
+        item = {"scope": SCOPE, "observed_at": "2026-12-23T06:00:00Z", "data": {"enabled": True}}
+        with self.db:
+            self.box.enqueue("acme", "r1", item)
+        self.deliver()
+        self.assertTrue(self.box.reconcile("acme", NEW, self.new).clean)
+        self.new.events["acme", "m0"]["data"] = {"enabled": 1}
+        self.assertEqual(self.box.reconcile("acme", NEW, self.new).different, ("r1",))
+
+    def test_05_a_commit_that_fails_leaves_the_connection_usable(self):
+        self.put("r1")
+        reader = self.connect()
+        self.addCleanup(reader.close)
+        reader.execute("BEGIN")
+        reader.execute("SELECT COUNT(*) FROM memory_items").fetchone()
+        db = sqlite3.connect(self.path, timeout=0.05)
+        self.addCleanup(db.close)
+        box = Outbox(db, clock=lambda: self.now)
+        with self.assertRaises(sqlite3.OperationalError):
+            box.deliver(NEW, self.new)
+        reader.rollback()
+        self.assertEqual(box.deliver(NEW, self.new), 1)
+
     def test_10_a_connection_that_fails_does_not_block(self):
         def fails():
             raise sqlite3.OperationalError
