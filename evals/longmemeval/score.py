@@ -102,7 +102,8 @@ def summary(records: list[dict], keys: dict[str, Key], seed: int) -> dict:
     ]
     return {
         **share(list(keys)),
-        "interval_95": interval(list(correct.values()), seed),
+        # The order in which the answers came must not matter.
+        "interval_95": interval([correct[each] for each in sorted(correct)], seed),
         "mean_of_types": fmean(present),
         "types": kinds,
         "without_answer": share([each for each, key in keys.items() if key.has_no_answer]),

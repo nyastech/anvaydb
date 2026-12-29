@@ -14,6 +14,7 @@ from pathlib import Path
 
 # Others could cost more than is set aside for a call, such as tools, more replies or a faster service.
 OPTIONS = {"temperature", "top_p", "seed", "reasoning_effort"}
+LIMIT_FIELDS = {"max_tokens", "max_completion_tokens"}
 LONGEST_PAUSE = 120
 
 
@@ -126,7 +127,8 @@ class Gateway(Endpoint):
                 pass
 
         self.server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-        self.server.daemon_threads = True
+        # Closing waits for the calls under way, or they would be written down after the report.
+        self.server.daemon_threads = False
         self.url = f"http://127.0.0.1:{self.server.server_port}/v1/embeddings"
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
 
@@ -167,6 +169,9 @@ class Model(Endpoint):
         super().__init__(purpose, config, ledger)
         if refused := config["options"].keys() - OPTIONS:
             raise ValueError(f"the options of the {purpose} can only be {sorted(OPTIONS)}, not {sorted(refused)}")
+        self.limit_field = config.get("limit_field", "max_tokens")
+        if self.limit_field not in LIMIT_FIELDS:
+            raise ValueError(f"the limit_field of the {purpose} is one of {sorted(LIMIT_FIELDS)}")
         #: It has answered with these settings.
         self.worked = False
 
@@ -195,7 +200,7 @@ class Model(Endpoint):
         """Tries again after a failure, a few times. Each try counts in full."""
         output = self.config["max_output_tokens"]
         fields = {"model": self.config["model"], "messages": [{"role": "user", "content": prompt}]}
-        body = json.dumps(fields | {self.config.get("limit_field", "max_tokens"): output} | self.config["options"]).encode()
+        body = json.dumps(fields | {self.limit_field: output} | self.config["options"]).encode()
         # No token is shorter than a byte, so this is more than any prompt can cost.
         most, failure, pause = self._cost(len(body) + 100, output), ModelFailed("never tried"), 0.0
         for attempt in range(self.config["tries"]):

@@ -1,6 +1,5 @@
 """One history in one AnvayDB server of its own."""
 
-import os
 import secrets
 import subprocess
 import sys
@@ -53,8 +52,8 @@ class Server:
             command += ["--embedding-url", embedding.url]
             for name in ("model", "dimension"):
                 command += [f"--embedding-{name}", str(embedding.config[name])]
-        env = {name: value for name, value in os.environ.items() if not name.startswith("ANVAY_")}
-        env["ANVAY_DEMO_TOKEN"] = self.token
+        # Nothing else, since the keys of the models are in the environment too.
+        env = {"ANVAY_DEMO_TOKEN": self.token}
         self.process = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env,
             # Ctrl-C is for the harness, which stops the server itself.

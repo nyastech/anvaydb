@@ -13,6 +13,7 @@ import sys
 import tempfile
 import tomllib
 import traceback
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import monotonic, sleep
@@ -23,7 +24,7 @@ import score
 import synthetic
 from dataset import FIELDS, TYPES, Key, Unusable, load
 from memory import Client, Server, full_history
-from models import Ledger, LimitReached, ModelFailed
+from models import Gateway, Ledger, LimitReached, ModelFailed
 
 WORKLOAD = Path(__file__).resolve().parents[2] / "verification/V13a/workload.toml"
 
@@ -156,6 +157,9 @@ def scores_are_right(_: Path) -> None:
     require(total["without_answer"] == {"questions": 1, "accuracy": 1.0}, total)
     require(near(total["retrieval"]["recall_any@5"], 1 / 3), "a question without an answer was ranked")
     require(score.summary(two, keys, 1)["retrieval"] is None, "a ranking without a search")
+    mixed = [record(str(number), number % 3 == 0, None) for number in range(50)]
+    many = {each["question_id"]: key(each["question_id"], "multi-session") for each in mixed}
+    require(score.summary(mixed, many, 1) == score.summary(mixed[::-1], many, 1), "the order of the answers matters")
     change = score.difference(one, two, 1)
     require((change["difference"], change["only_first"], change["only_second"]) == (0.5, 0, 2), change)
     # 60 of 100: the exact interval of the binomial distribution is 0.50 to 0.69.
@@ -250,7 +254,25 @@ def spending_stays_within_its_limit(server: Path) -> None:
         config = synthetic.config("http://127.0.0.1:1", ["no-memory"])
         with tempfile.TemporaryDirectory() as folder:
             refused(ValueError, lambda: run.Model("reader", config["reader"] | {"options": options}, Ledger(Path(folder) / "x", 1)))
+        with tempfile.TemporaryDirectory() as folder:
+            wrong = config["reader"] | {"limit_field": "n"}
+            refused(ValueError, lambda: run.Model("reader", wrong, Ledger(Path(folder) / "x", 1)))
     lost_calls_count()
+    late_calls_are_waited_for()
+
+
+def late_calls_are_waited_for() -> None:
+    """The server gives up on a slow vector, and it is paid for all the same."""
+    models = synthetic.Models(lambda *_: sleep(0.5))
+    with tempfile.TemporaryDirectory() as folder:
+        ledger = Ledger(Path(folder) / "x", 1)
+        gateway = Gateway(synthetic.config(models.url, ["hybrid"])["embedding"], ledger)
+        request = urllib.request.Request(gateway.url, json.dumps({"model": "m", "input": ["a word " * 9]}).encode())
+        refused(OSError, lambda: urllib.request.urlopen(request, timeout=0.2))
+        gateway.close()
+        lines = (Path(folder) / "x").read_text().splitlines()
+        require(len(lines) == 2 and "usage" in lines[1], lines)
+    models.close()
 
 
 def lost_calls_count() -> None:
@@ -300,6 +322,9 @@ def stopping_by_hand(server: Path) -> None:
     """Ctrl-C reaches all programs of a terminal."""
     with tempfile.TemporaryDirectory() as folder:
         started = Server(server, Path(folder), None)
+        # The keys of the models are in the environment of the harness.
+        given = Path(f"/proc/{started.process.pid}/environ").read_bytes().split(b"\0")
+        require([each.split(b"=")[0] for each in given if each] == [b"ANVAY_DEMO_TOKEN"], "the server got more than it needs")
         apart = os.getpgid(started.process.pid) != os.getpgid(0)
         started.stop()
         require(apart, "Ctrl-C would reach the server")

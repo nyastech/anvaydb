@@ -227,17 +227,13 @@ def carry_out(config: dict, pairs: list, checksum: str, output: Path, server: Pa
     file.write_text(json.dumps(now, indent=2) + "\n")
     run = Run(config, output, server, client_class)
     try:
-        return go_on(run, pairs, output)
+        run.answer_all([history for history, _ in pairs])
     finally:
         if run.embedding:
             run.embedding.close()
-
-
-def go_on(run: Run, pairs: list, output: Path) -> dict:
-    run.answer_all([history for history, _ in pairs])
     keys = {history.alias: key for history, key in pairs}
     # In the format of the official evaluator.
-    for name in run.config["backends"]:
+    for name in config["backends"]:
         lines = [
             json.dumps({"question_id": keys[each["alias"]].question_id, "hypothesis": each["answer"]})
             for each in run.answers.all if each["backend"] == name
