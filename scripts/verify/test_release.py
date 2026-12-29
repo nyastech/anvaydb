@@ -3,10 +3,12 @@
 import hashlib
 import json
 import re
+import subprocess
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import guide
 from guide import files
@@ -85,6 +87,40 @@ class Release(unittest.TestCase):
             self.assertNotIn(files.IMAGE, step)
         self.assertIn("guide.py --published", workflow)
         self.assertIn(f"IMAGE: {files.IMAGE}\n", workflow)
+
+    def test_following_the_guide_removes_only_what_it_made(self):
+        class Lab:
+            """Stands in for Docker. The one step prints an id and fails."""
+
+            docker = ["docker"]
+
+            def __init__(self, listed: str, holder: str):
+                self.listed, self.holder, self.removed = listed, holder, []
+
+            def run(self, *args, check=True):
+                if "rm" in args:
+                    self.removed.append(args)
+                output = self.holder if "--no-trunc" in args else self.listed if args[0] in ("ps", "volume") else ""
+                return subprocess.CompletedProcess(args, 0, output)
+
+        made, other = "ab" * 32, "cd" * 32
+        volume = ("volume", "rm", guide.NAME)
+        for listed, printed, holder, error, removed in (
+            (f"other\n{guide.NAME}\n", made, "", "already", []),
+            (f"{guide.NAME}-2\n", made, other, "exit 3", []),
+            ("", "nothing", "", "exit 3", []),
+            ("", made, made, "exit 3", [("rm", "-f", made), volume]),
+            # Nothing tells whose the volume is once the container is gone.
+            ("", made, "", "exit 3", []),
+        ):
+            lab = Lab(listed, holder)
+            with self.assertRaisesRegex(AssertionError, error):
+                guide.follow(lab, [f"echo {printed}", "exit 3"])
+            self.assertEqual(lab.removed, removed)
+        lab = Lab("", made)
+        with mock.patch.object(guide, "SECONDS", 0.5), self.assertRaises(subprocess.TimeoutExpired):
+            guide.follow(lab, [f"echo {made}", "exec sleep 5"])
+        self.assertEqual(len(lab.removed), 2)
 
 
 # Also run with the container, whose results are kept as evidence.

@@ -36,8 +36,18 @@ pub fn purge(store: &Store) {
     }
 }
 
-/// Returns whether nothing is left in any file.
+/// Returns whether nothing is left in any file. Like the server, it does all again if a file
+/// may not have been rewritten.
 pub fn rewrite(store: &Store) -> Result<bool, StoreError> {
+    for _ in 0..5 {
+        if rewrite_once(store)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn rewrite_once(store: &Store) -> Result<bool, StoreError> {
     let Some(replaced) = store.rewrite_files(&store.unfinished_erasures()?)? else {
         return Ok(false);
     };

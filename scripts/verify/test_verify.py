@@ -686,6 +686,36 @@ class GateTest(unittest.TestCase):
         self.assertIn("the workload", check([[3, 3, 0, 0]] * 3)[0])
         self.assertIn("the workload", check([[3, 0, 0, 0]] * 3)[0])
 
+    def test_eval_reports_must_support_their_metrics(self):
+        workload = {"backends": ["lexical"], "controls": ["full-history", "no-memory"], "questions": 7}
+        kinds = [(kind, False) for kind in verify.QUESTION_TYPES] + [("multi-session", True)]
+        first = kinds[0][0]
+        rows = [
+            [backend, number, kind, none, found, found or none]
+            for backend in ("lexical", "full-history", "no-memory") for number, (kind, none) in enumerate(kinds)
+            for found in [not none and (backend == "full-history" or (backend, kind) == ("lexical", first))]
+        ]
+        metrics = {
+            "eval_questions": 7, "eval_backends": 1, "eval_missing": 0, "eval_label_mismatches": 0,
+            "eval_missed_evidence": 5, "eval_no_memory_correct": 0, "eval_full_history_accuracy": 1.0,
+        }
+        check = lambda rows, metrics=metrics: verify.check_evals(workload, rows, metrics)
+        self.assertEqual(check(rows), [])
+        for name in metrics:
+            self.assertIn(name, check(rows, metrics | {name: metrics[name] + 1})[0])
+        self.assertIn("eval_label_mismatches", check([rows[0][:5] + [False], *rows[1:]])[0])
+        self.assertIn("eval_no_memory_correct", "".join(check(rows[:14] + [["no-memory", 0, first, False, True, True]] + rows[15:])))
+        self.assertIn("each question", check(rows[1:])[0])
+        self.assertIn("each question", check(rows + rows[:1])[0])
+        self.assertIn("unusable answer", check([rows[0][:5] + [1], *rows[1:]])[0])
+        # One twice and another of its type not at all.
+        double = [[backend, 0 if number == 1 else number, *more] for backend, number, *more in rows]
+        self.assertIn("each question", check(double)[0])
+        other = [[*row[:2], "other" if row[2] == first else row[2], *row[3:]] for row in rows]
+        self.assertIn("each question", check(other)[0])
+        answered = [[*row[:3], False, *row[4:]] for row in rows]
+        self.assertIn("each question", check(answered)[0])
+
     def test_vector_reports_must_support_their_metrics(self):
         workload = {"runs": 2, "selectivity": ["largest", "smallest"], "queries_per_group": 5, "workspaces": 10}
         times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}

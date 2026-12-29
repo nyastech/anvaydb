@@ -225,6 +225,18 @@ clean_install() {
     return "${status}"
 }
 
+# V13a: tests the LongMemEval harness with made-up histories. It measures no speed, so the
+# server of the tests will do.
+evals() {
+    local digest status=0 results=(target/evals/tests.xml target/evals/v13a-metrics.json)
+    unstamp "${results[@]}"
+    digest="$(provenance)"
+    cargo build --locked -p anvay-api
+    python3 -B evals/longmemeval/check.py --server target/debug/anvaydb --output target/evals || status=$?
+    stamp "${digest}" "${results[@]}"
+    return "${status}"
+}
+
 # Blocks until every step due in this phase has PASS evidence for these inputs.
 verify() {
     python3 scripts/verify/verify.py evidence --base origin/main "$@"
@@ -233,9 +245,10 @@ verify() {
 all() {
     check
     run_tests
+    evals
     bench "$@"
 }
 
 help() {
-    echo "Usage: ./bolt <setup|format|check|fix|build|test|bench|clean_install|container|verify|all>"
+    echo "Usage: ./bolt <setup|format|check|fix|build|test|bench|clean_install|container|evals|verify|all>"
 }

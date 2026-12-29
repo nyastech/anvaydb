@@ -86,24 +86,45 @@ def check_output(output: str) -> None:
         raise AssertionError(f"the guide printed something else: {output[-2000:]}")
 
 
+class Docker:
+    """The part of the container script's `Lab` that following the guide needs."""
+
+    docker = ["docker"]
+
+    def run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
+        return subprocess.run([*self.docker, *args], capture_output=True, text=True, check=check)
+
+
+def follow(lab, steps: list[str]) -> None:
+    """Runs the steps, and removes what they made if one fails. Touches nothing that was there before."""
+    for kind in ("container", "volume"):
+        # A list, since an error of Docker must not look like a free name.
+        listed = {"container": ("ps", "-a", "--format", "{{.Names}}"), "volume": ("volume", "ls", "-q")}[kind]
+        if NAME in lab.run(*listed).stdout.split():
+            raise AssertionError(f"there is a {kind} named {NAME} already, which this must not touch")
+    try:
+        output = run(lab.docker, steps)
+    except (Failed, subprocess.TimeoutExpired) as error:
+        # What a guide that took too long had printed comes as bytes.
+        printed = error.output.decode(errors="replace") if isinstance(error.output, bytes) else error.output or ""
+        container = lab.run("ps", "-a", "--no-trunc", "-q", "-f", f"name=^/{NAME}$").stdout.strip()
+        # Another's container may have taken the name meanwhile. This one's id was printed.
+        if container and container in printed:
+            lab.run("rm", "-f", container, check=False)
+            lab.run("volume", "rm", NAME, check=False)
+        else:
+            # Without its container, nothing tells whose a volume of this name is.
+            print(f"[NOTICE] look whether `docker volume ls` still has {NAME}", file=sys.stderr)
+        raise
+    check_output(output)
+
+
 def install_guide(lab) -> None:
-    for kind, name in (("container", NAME), ("volume", NAME)):
-        if lab.run(kind, "inspect", name, check=False).returncode == 0:
-            raise AssertionError(f"there is a {kind} named {name} already, which this must not touch")
     steps = commands(GUIDE.read_text())
     # Only a published image can be downloaded and has a signature. The release does that part.
     del steps[SIGNATURE]
     steps[DOWNLOAD] = f"image={lab.image}\n"
-    try:
-        output = run(lab.docker, list(steps.values()))
-    except (Failed, subprocess.TimeoutExpired) as error:
-        # Another's container may have taken the name meanwhile. This one's id was printed.
-        container = lab.run("inspect", "-f", "{{.Id}}", NAME, check=False).stdout.strip()
-        if container and container in str(error.output):
-            lab.run("rm", "-f", NAME)
-            lab.run("volume", "rm", "-f", NAME)
-        raise
-    check_output(output)
+    follow(lab, list(steps.values()))
 
 
 def parts(lab) -> None:
@@ -134,5 +155,5 @@ if __name__ == "__main__":
     # For the release: every step, with the published image and without any login.
     if sys.argv[1:] != ["--published"]:
         sys.exit("usage: guide.py --published")
-    check_output(run(["docker"], list(commands(GUIDE.read_text()).values())))
+    follow(Docker(), list(commands(GUIDE.read_text()).values()))
     print("[OK] the guide works")
