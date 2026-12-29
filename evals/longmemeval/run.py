@@ -178,9 +178,11 @@ def manifest(config: dict, checksum: str, server: Path) -> dict:
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     version = subprocess.run([server, "--version"], capture_output=True, text=True, check=True).stdout.strip()
     here = Path(__file__).resolve().parent
+    programs = [here / name for name in ("dataset.py", "memory.py", "models.py", "run.py", "score.py")]
+    programs += sorted(Path(memory.anvaydb.__file__).parent.glob("*.py"))
     return {
         "config": config, "dataset_sha256": checksum, "server": version, "server_sha256": digest(server),
-        "harness": {name: digest(here / name) for name in ("dataset.py", "memory.py", "models.py", "run.py", "score.py")},
+        "harness": {f"{path.parent.name}/{path.name}": digest(path) for path in programs},
         "machine": {"platform": platform.platform(), "cpus": os.cpu_count()},
     }
 

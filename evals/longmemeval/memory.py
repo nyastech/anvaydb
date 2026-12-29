@@ -13,6 +13,7 @@ from dataset import History
 from models import Gateway
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "sdk/python/src"))
+import anvaydb  # noqa: E402
 from anvaydb import AnvayError, Client, Pack  # noqa: E402
 
 # The demo profile gives access to this scope only. Histories are kept apart by a store for each.

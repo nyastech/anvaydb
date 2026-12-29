@@ -21,7 +21,8 @@ Status: accepted for phase 8. The run with all questions needs its own approval.
   only with its judge, `gpt-4o-2024-08-06`, set as there, and with exactly its
   file `longmemeval_s_cleaned.json`.
 - A question counts as wrong if the reader refuses it but not a harmless prompt with the same settings, takes too long or answers nothing, or if AnvayDB refuses
-  something of it. It is listed, and none is left out.
+  something of it, takes over a minute or drops the connection. It runs on the same machine, so that is its own
+  failure. Each such question is listed, and none is left out.
 - **A model that is out of order stops the run**, such as one with a wrong key, too many requests or no connection. That
   says nothing about the questions, and must not become a low score. No other model takes its place. The run can go on
   later. The same holds if the embedding model never handles a text, or is too slow for a question 8 times in a row.

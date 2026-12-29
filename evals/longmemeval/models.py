@@ -122,10 +122,13 @@ class Gateway(Endpoint):
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
+            # Closing waits for every request, also for one that never becomes complete.
+            timeout = 10
+
             def do_POST(self):
-                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
                 allowed = secrets.compare_digest(self.headers.get("Authorization", "").encode(), f"Bearer {outer.token}".encode())
-                status, content = outer.forward(body) if allowed else (401, b"{}")
+                size = int(self.headers.get("Content-Length", 0))
+                status, content = outer.forward(self.rfile.read(size)) if allowed else (401, b"{}")
                 try:
                     self.send_response(status)
                     self.send_header("Content-Type", "application/json")

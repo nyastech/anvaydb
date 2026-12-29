@@ -8,6 +8,7 @@ import json
 import math
 import os
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -280,10 +281,18 @@ def late_calls_are_waited_for() -> None:
         send = lambda token: urllib.request.urlopen(
             urllib.request.Request(gateway.url, body, {"Authorization": f"Bearer {token}"}), timeout=0.2,
         )
-        require("401" in refused(urllib.error.HTTPError, lambda: send("another")), "any program can use the key")
-        require(not models.embedded and not (Path(folder) / "x").exists(), "it was paid for")
+        refused(urllib.error.URLError, lambda: send("another"))
+        require(not models.embedded and not (Path(folder) / "x").exists(), "any program can use the key")
         refused(TimeoutError, lambda: send(gateway.token))
-        gateway.close()
+        # One that never becomes complete does not keep the run from ending.
+        with mock.patch.object(gateway.server.RequestHandlerClass, "timeout", 0.3):
+            unfinished = socket.create_connection(gateway.server.server_address)
+            unfinished.sendall(b"POST / HTTP/1.1\r\nContent-Length: 9\r\nAuthorization: Bearer " + gateway.token.encode() + b"\r\n\r\n")
+            sleep(0.1)
+            started = monotonic()
+            gateway.close()
+            require(monotonic() - started < 5, "it waited for an unfinished request")
+        unfinished.close()
         lines = (Path(folder) / "x").read_text().splitlines()
         require(len(lines) == 2 and "usage" in lines[1], lines)
     models.close()
@@ -324,6 +333,8 @@ def runs_go_on_without_asking_twice(server: Path) -> None:
         require(len(stored) == sum(len(turns) for item in items for turns in item["haystack_sessions"]), "vectors were made twice")
         require(again(workers=2) == first and len(lab.models.order) == 44, "asked again")
         refused(Unusable, lambda: again(judge_again=1))
+        programs = json.loads((lab.output / "manifest.json").read_text())["harness"]
+        require({"longmemeval/run.py", "anvaydb/_client.py"} <= programs.keys(), programs)
         with (lab.output / "lock").open("w") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             require("another run" in refused(Unusable, again), "two runs at once")
