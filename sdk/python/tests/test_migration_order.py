@@ -47,6 +47,8 @@ class Service:
 
     def fetch(self, tenant, stored):
         self.world.fault(self.name, fails=False)
+        if not self.world.calm and self.world.rng.random() < 0.05:
+            return None  # It is not visible for a moment.
         return self.events.get(stored, (None, None))[1]
 
 

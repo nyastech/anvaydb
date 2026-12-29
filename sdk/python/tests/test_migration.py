@@ -623,6 +623,70 @@ class Moves(unittest.TestCase):
         self.new.events["acme", "m0"]["observed_at"] = "2026-12-23T06:00:00.1234569Z"
         self.assertEqual(self.box.reconcile("acme", NEW, self.new).different, ("r1",))
 
+    def test_08_a_known_id_is_used_after_a_repair_was_refused(self):
+        for skip in (False, True):
+            key = f"r{skip}"
+            self.new.refuse = set()
+            self.put(key)
+            self.deliver()
+            stored = self.new.ids["acme", key]
+            hidden = self.new.events.pop(("acme", stored))
+            self.box.reconcile("acme", NEW, self.new, repair=True)
+            self.new.refuse = {key}
+            self.deliver()
+            if skip:
+                self.box.skip("acme", NEW, key, reason="it is gone")
+            # It was only not visible for a while.
+            self.new.events["acme", stored] = hidden
+            self.erase(key)
+            self.deliver()
+            self.assertEqual(self.new.events, {})
+
+    def test_09_each_known_copy_is_checked(self):
+        self.put("r1")
+        self.deliver()
+        self.erase("r1")
+        self.deliver()
+        with self.db:
+            self.db.execute("INSERT INTO memory_copies SELECT number, 'new', 'copy' FROM memory_items WHERE kind = 'event'")
+        self.new.events["acme", "copy"] = event("note r1")
+        plain, self.new.erase = self.new.erase, lambda *words: None
+        self.assertEqual(self.box.reconcile("acme", NEW, self.new, repair=True).left_over, ("r1",))
+        self.deliver()
+        # The service says that it did it.
+        self.assertEqual(self.box.reconcile("acme", NEW, self.new, repair=True).left_over, ("r1",))
+        self.new.erase = plain
+        self.deliver()
+        self.assertTrue(self.box.reconcile("acme", NEW, self.new).clean)
+        self.assertEqual(self.new.events, {})
+
+    def test_14_a_check_from_before_a_return_does_not_count(self):
+        self.put("r1")
+        self.deliver()
+        test = self
+
+        class Returns(Service):
+            def fetch(self, *words):
+                found = test.new.events["acme", "m0"]
+                db = test.connect()
+                Outbox(db).disable("acme", NEW)
+                Outbox(db).enable("acme", NEW, holds_history=False)
+                db.close()
+                return found
+
+            def recall(self, *words):
+                self.fetch()
+                return Found(())
+
+        with self.assertRaises(LookupError):
+            self.box.reconcile("acme", NEW, Returns())
+        self.assertIsNone(self.db.execute("SELECT 1 FROM memory_checks").fetchone())
+        returns = Returns()
+        shadow = Shadow(self.connect, {OLD: self.old, NEW: returns})
+        shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now())
+        shadow.close()
+        self.assertEqual(self.comparisons(), [])
+
     def test_12_an_erasure_from_before_the_check_has_to_be_in_it(self):
         self.box.close_history("acme", gaps=[])
         self.put("r1")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import random
 import re
+import secrets
 import sqlite3
 import time
 from collections import Counter
@@ -40,6 +41,7 @@ CREATE TABLE IF NOT EXISTS memory_copies (
 );
 CREATE TABLE IF NOT EXISTS memory_backends (
     tenant TEXT NOT NULL, backend TEXT NOT NULL, holds_history INTEGER NOT NULL,
+    enabled TEXT NOT NULL,
     PRIMARY KEY (tenant, backend)
 );
 CREATE TABLE IF NOT EXISTS memory_history (
@@ -192,12 +194,13 @@ class Outbox:
         if not self._db.in_transaction:
             raise RuntimeError("begin a transaction first")
 
-    def _require(self, tenant: str, backend: str) -> bool:
-        """Whether the backend holds history. Fails if it is not enabled, such as by a typo."""
-        holds_history = self.backends(tenant).get(backend)
-        if holds_history is None:
-            raise LookupError(f"{backend} is not enabled for {tenant}")
-        return holds_history
+    def _require(self, tenant: str, backend: str, since: str | None = None) -> str:
+        """Fails if the backend is not enabled, such as by a typo, or if it was disabled in between.
+        Returns what to give as ``since`` later."""
+        enabled = self._one("SELECT enabled FROM memory_backends WHERE tenant = ? AND backend = ?", tenant, backend)
+        if enabled is None or since not in (None, enabled):
+            raise LookupError(f"{backend} is not enabled for {tenant}, or was disabled meanwhile")
+        return enabled
 
     def _one(self, query: str, *values: Any) -> Any:
         row = self._db.execute(query, values).fetchone()
@@ -217,7 +220,8 @@ class Outbox:
                     raise ValueError(f"{backend} is enabled for {tenant} with another holds_history")
                 return
             self._db.execute(
-                "INSERT INTO memory_backends VALUES (?, ?, ?)", (tenant, backend, holds_history)
+                "INSERT INTO memory_backends VALUES (?, ?, ?, ?)",
+                (tenant, backend, holds_history, secrets.token_hex(8)),
             )
             # Not what is erased, since that has no content any more. If it was enabled before, it
             # keeps what it has.
@@ -234,7 +238,7 @@ class Outbox:
                 "INSERT INTO memory_deliveries (number, backend, tenant, state) "
                 "SELECT number, ?1, tenant, 'waiting' FROM memory_items gone WHERE tenant = ?2 AND kind = 'erase' "
                 "AND (?3 OR EXISTS (SELECT 1 FROM memory_items e JOIN memory_deliveries d ON d.number = e.number "
-                "WHERE e.tenant = ?2 AND e.key = gone.key AND e.kind = 'event' AND d.backend = ?1 AND (d.state = 'done' OR d.attempts > 0))) "
+                "WHERE e.tenant = ?2 AND e.key = gone.key AND e.kind = 'event' AND d.backend = ?1 AND (d.stored_id IS NOT NULL OR d.attempts > 0))) "
                 "ON CONFLICT (number, backend) DO UPDATE SET state = 'waiting', next_at = 0 WHERE state = 'disabled'",
                 (backend, tenant, holds_history),
             )
@@ -300,9 +304,8 @@ class Outbox:
         # What was never sent, or refused, is nowhere. What was tried may be there although no
         # answer came, so it is sent again to learn its ID, and then erased.
         self._db.execute(
-            "UPDATE memory_deliveries SET note = 'erased before it was stored', "
-            # A repair that did not begin yet: the ID is known from before.
-            "state = CASE WHEN state = 'waiting' AND stored_id IS NOT NULL THEN 'done' ELSE 'skipped' END "
+            # If the ID is known from before a repair, the erasure uses it all the same.
+            "UPDATE memory_deliveries SET state = 'skipped', note = 'erased before it was stored' "
             "WHERE (state = 'refused' OR (state = 'waiting' AND NOT unsure)) "
             "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
             (tenant, key),
@@ -382,7 +385,7 @@ class Outbox:
         self, name: str, backend: Backend, tenant: str, key: str, kind: str
     ) -> tuple[str, str | None, str | None]:
         row = self._db.execute(
-            "SELECT i.event, i.scope, d.state, d.stored_id, d.unsure FROM memory_items i LEFT JOIN memory_deliveries d "
+            "SELECT i.event, i.scope, d.number, d.stored_id, d.unsure FROM memory_items i LEFT JOIN memory_deliveries d "
             "ON d.number = i.number AND d.backend = ? WHERE i.tenant = ? AND i.key = ? AND i.kind = 'event'",
             (name, tenant, key),
         ).fetchone()
@@ -392,8 +395,8 @@ class Outbox:
             if self.backends(tenant).get(name):
                 return "refused", None, "not known here: erase it there by hand, and then skip this"
             return "done", None, None
-        _, scope, was, stored_id, unsure = row
-        if was == "done":
+        _, scope, _, stored_id, unsure = row
+        if stored_id is not None:
             backend.erase(tenant, stored_id, scope)
             for (copy,) in self._db.execute(
                 "SELECT stored_id FROM memory_copies WHERE backend = ? AND number = "
@@ -424,7 +427,7 @@ class Outbox:
             if state == "refused" and kind == "event" and erase is not None:
                 state = "skipped"
             noted = self._db.execute(
-                "UPDATE memory_deliveries SET state = ?1, stored_id = ?2, note = ?3, unsure = ?4, "
+                "UPDATE memory_deliveries SET state = ?1, stored_id = COALESCE(?2, stored_id), note = ?3, unsure = ?4, "
                 "settled_at = COALESCE(?6, settled_at), "
                 # If an erasure is repeated, what was served since the first one was still wrong.
                 "first_done_at = COALESCE(first_done_at, ?6) "
@@ -440,18 +443,12 @@ class Outbox:
                     "WHERE backend = ? AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
                     (name, tenant, key),
                 )
-                # None was added since, or this would not be noted.
-                self._db.execute(
-                    "DELETE FROM memory_copies WHERE backend = ? AND number = "
-                    "(SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
-                    (name, tenant, key),
-                )
             if not noted and kind == "event" and state == "done" and erase is not None:
                 # This took longer than its lease, and the event may be erased by now. So it may have
                 # been stored again, and is erased again. An erasure that is under way does not count.
                 self._db.execute(
                     "INSERT OR IGNORE INTO memory_copies SELECT number, backend, stored_id FROM memory_deliveries "
-                    "WHERE number = ? AND backend = ? AND state = 'done' AND stored_id != ?",
+                    "WHERE number = ? AND backend = ? AND state != 'waiting' AND stored_id != ?",
                     (number, name, stored_id),
                 )
                 late = self._db.execute(
@@ -539,6 +536,7 @@ class Outbox:
         """Reads each event up to the watermark from the backend, and compares it. With
         ``repair``, what is missing is sent again, and what is left over is erased again. Then
         deliver that, and check once more."""
+        since = self._require(tenant, name)
         started, watermark = self._clock(), self.status(tenant, name).watermark
         found: dict[str, list[str]] = {"missing": [], "different": [], "left_over": []}
         checked = last = 0
@@ -548,10 +546,10 @@ class Outbox:
             (tenant, last, watermark),
         ).fetchall():
             last = rows[-1][0]
-            seen = [(number, key, *self._compare(tenant, name, backend, number)) for number, key in rows]
+            seen = [(number, key, *self._compare(tenant, name, backend, number, since)) for number, key in rows]
             with self._own():
                 # It may have been disabled meanwhile, and then nothing may be sent again.
-                self._require(tenant, name)
+                self._require(tenant, name, since)
                 for number, key, verdict, was_erased in seen:
                     if verdict is None or not self._note(number, name, verdict, was_erased, repair):
                         continue
@@ -559,6 +557,7 @@ class Outbox:
                     if verdict in found:
                         found[verdict].append(key)
         with self._own():
+            self._require(tenant, name, since)
             self._db.execute(
                 "INSERT INTO memory_checks (tenant, backend, watermark, started_at, checked) VALUES (?, ?, ?, ?, ?)",
                 (tenant, name, watermark, started, checked),
@@ -574,10 +573,12 @@ class Outbox:
     def _note(self, number: int, name: str, verdict: str, was_erased: bool, repair: bool) -> bool:
         """Returns false if an erasure came in between, so that the verdict means nothing."""
         noted = self._db.execute(
-            "UPDATE memory_deliveries SET checked_at = ?, problem = ? WHERE number = ? AND backend = ? AND state = 'done' "
+            "UPDATE memory_deliveries SET checked_at = ?, problem = ? WHERE number = ? AND backend = ? AND (state = 'done' OR ?) "
             f"AND ? = (SELECT {_ERASED} FROM memory_items i WHERE i.number = memory_deliveries.number)",
-            (self._clock(), None if verdict == "same" else verdict, number, name, was_erased),
+            (self._clock(), None if verdict == "same" else verdict, number, name, was_erased, was_erased),
         ).rowcount
+        if noted and was_erased and verdict == "same":
+            self._db.execute("DELETE FROM memory_copies WHERE number = ? AND backend = ?", (number, name))
         if noted and repair and verdict == "missing":
             self._db.execute(
                 "UPDATE memory_deliveries SET state = 'waiting', next_at = 0 WHERE number = ? AND backend = ?", (number, name)
@@ -591,37 +592,48 @@ class Outbox:
             )
         return bool(noted)
 
-    def _compare(self, tenant: str, name: str, backend: Backend, number: int) -> tuple[str | None, bool]:
+    def _compare(
+        self, tenant: str, name: str, backend: Backend, number: int, since: str
+    ) -> tuple[str | None, bool]:
         """The verdict, or ``None`` if there is nothing to compare, and whether it is erased."""
-        event, stored_id, accepted, is_erased, erasure = self._db.execute(
-            f"SELECT i.event, d.stored_id, d.accepted, {_ERASED}, (SELECT w.state FROM memory_items e JOIN memory_deliveries w "
+        event, state, stored_id, accepted, is_erased, erasure = self._db.execute(
+            f"SELECT i.event, d.state, d.stored_id, d.accepted, {_ERASED}, (SELECT w.state FROM memory_items e JOIN memory_deliveries w "
             "ON w.number = e.number AND w.backend = d.backend WHERE e.tenant = i.tenant AND e.key = i.key "
             "AND e.kind = 'erase') FROM memory_items i LEFT JOIN memory_deliveries d "
-            "ON d.number = i.number AND d.backend = ? AND d.state = 'done' WHERE i.number = ?",
+            "ON d.number = i.number AND d.backend = ? WHERE i.number = ?",
             (name, number),
         ).fetchone()
-        if stored_id is None or (is_erased and erasure not in ("done", "skipped")):
+        if stored_id is None or (erasure not in ("done", "skipped") if is_erased else state != "done"):
             return None, bool(is_erased)
-        for attempt in range(_FETCH_ATTEMPTS):
-            # Nothing more is asked once it is disabled.
-            self._require(tenant, name)
-            try:
-                stored = backend.fetch(tenant, stored_id)
-                break
-            except Exception:
-                if attempt == _FETCH_ATTEMPTS - 1:
-                    raise
-                time.sleep(0.2 * 2**attempt)
         if is_erased:
-            return ("same" if stored is None else "left_over"), True
+            copies = self._db.execute(
+                "SELECT stored_id FROM memory_copies WHERE number = ? AND backend = ?", (number, name)
+            ).fetchall()
+            for (copy,) in [(stored_id,), *copies]:
+                if self._fetch(tenant, name, backend, copy, since) is not None:
+                    return "left_over", True
+            return "same", True
+        stored = self._fetch(tenant, name, backend, stored_id, since)
         if stored is None:
             return "missing", False
-        # As text, since `True == 1` in Python.
         try:
             same = accepted or _written(stored) == event
         except (AttributeError, KeyError, TypeError, ValueError):
             same = False
+        # As text, since `True == 1` in Python.
         return ("same" if same else "different"), False
+
+    def _fetch(self, tenant: str, name: str, backend: Backend, stored_id: str, since: str) -> Mapping[str, Any] | None:
+        for attempt in range(_FETCH_ATTEMPTS):
+            # Nothing more is asked once it is disabled.
+            self._require(tenant, name, since)
+            try:
+                return backend.fetch(tenant, stored_id)
+            except Exception:
+                if attempt == _FETCH_ATTEMPTS - 1:
+                    raise
+                time.sleep(0.2 * 2**attempt)
+        raise AssertionError("not reached")
 
     def accept_differences(self, tenant: str, backend: str, *, reason: str) -> list[str]:
         """Accepts all events that the last check found different, and returns their keys. Look
@@ -734,7 +746,7 @@ class Outbox:
                 # An erasure from before the check, which was carried out only after its event was looked at.
                 "SELECT COUNT(*) FROM memory_items e JOIN memory_deliveries w ON w.number = e.number "
                 "JOIN memory_items i ON i.tenant = e.tenant AND i.key = e.key AND i.kind = 'event' "
-                "JOIN memory_deliveries d ON d.number = i.number AND d.backend = w.backend AND d.state = 'done' "
+                "JOIN memory_deliveries d ON d.number = i.number AND d.backend = w.backend AND d.stored_id IS NOT NULL "
                 "WHERE e.tenant = ? AND e.kind = 'erase' AND w.backend = ? AND e.enqueued_at < ? "
                 "AND (d.checked_at IS NULL OR d.checked_at < w.settled_at)",
                 tenant, to, check[1],

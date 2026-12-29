@@ -109,6 +109,7 @@ class Shadow:
         outbox, tenant, other = Outbox(connection), asked.tenant, asked.other
         if other not in outbox.backends(tenant):
             return
+        since = outbox._require(tenant, other)
         route, reads_from, changed_at = outbox._route(tenant)
         if reads_from != asked.serving or changed_at > asked.asked_at:
             # It is from before the last change, so it says nothing about the time since.
@@ -127,8 +128,7 @@ class Shadow:
             asked.took_ms, other_ms, answer.cost,
         )
         with outbox._own():
-            if other not in outbox.backends(tenant):
-                return
+            outbox._require(tenant, other, since)
             connection.execute(
                 "INSERT INTO memory_comparisons (tenant, backend, route, compared_at, error, hits, overlap, unauthorized, "
                 "unknown, serving_ms, other_ms, cost) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
