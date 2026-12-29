@@ -33,6 +33,7 @@ STORE = ("--data-dir", "/data/store")
 PATIENCE_SECONDS = 60
 PLACES = ("checkpoints", "ledger", "mark")
 DOWNTIMES = ("restart_ms", "resize_ms", "rollback_ms", "upgrade_ms")
+PROBLEMS = ("lifecycle_lost", "lifecycle_stored_twice", "lifecycle_different", "lifecycle_failed_checks")
 CHECKS = ("resent_once", "old_token_refused", "second_refused", "same_history", "same_search", "withdrawn_elsewhere")
 
 
@@ -138,6 +139,8 @@ class Client(threading.Thread):
         self.sent: list[tuple[dict, str]] = []
         self.resent, self.resent_once = 0, True
         self.held = threading.Lock()
+        # How many were confirmed before the last change.
+        self.mark: int | None = None
 
     def run(self) -> None:
         number = 0
@@ -169,8 +172,9 @@ class Client(threading.Thread):
             require(not self.wrong, f"refused: {self.wrong}")
             require(time.monotonic() < deadline, "nothing is stored any more")
             time.sleep(0.02)
-        # As if the answers of the last ones from before had been lost.
-        for body, event in self.sent[max(before - 5, 0):before]:
+        # As if the answers of the last ones from before the change had been lost.
+        mark, self.mark = before if self.mark is None else self.mark, None
+        for body, event in self.sent[max(mark - 5, 0):mark]:
             status, reply = self.host.ask("/v1/experience?wait=captured", body)
             self.resent += 1
             self.resent_once &= (status, reply.get("event_id"), reply.get("replayed")) == (202, event, True)
@@ -214,8 +218,9 @@ def search(host: Host, wanted: str) -> list:
     return [first["id"], first["text"], first["context"]]
 
 
-def away(host: Host, change) -> float:
+def away(host: Host, client: Client, change) -> float:
     """Milliseconds from the stop until the server is ready after the change."""
+    client.mark = len(client.sent)
     began = time.monotonic()
     host.down()
     change()
@@ -225,7 +230,7 @@ def away(host: Host, change) -> float:
 
 def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict:
     row, resent = {"cycle": number}, client.resent
-    row["restart_ms"] = away(host, lambda: None)
+    row["restart_ms"] = away(host, client, lambda: None)
     client.goes_on()
 
     def resize() -> None:
@@ -234,7 +239,7 @@ def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict
         host.shell(f"cp -a /host/{old.name}/. /host/{host.data.name}/ && rm -r /host/{old.name}")
         host.memory = "1g" if host.memory == "3g" else "3g"
 
-    row["resize_ms"] = away(host, resize)
+    row["resize_ms"] = away(host, client, resize)
     client.goes_on()
 
     old_token, old = host.token, host.credential
@@ -248,9 +253,9 @@ def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict
         host.once("backup", *STORE)
         host.image = image
 
-    row["rollback_ms"] = away(host, lambda: go_to(RELEASE))
+    row["rollback_ms"] = away(host, client, lambda: go_to(RELEASE))
     client.goes_on()
-    row["upgrade_ms"] = away(host, lambda: go_to(lab.image))
+    row["upgrade_ms"] = away(host, client, lambda: go_to(lab.image))
     client.goes_on()
 
     second = f"{host.project}-second"
@@ -266,29 +271,30 @@ def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict
     client.goes_on()
     host.compose("down", project=second)
 
+    # Nothing is stored until both have answered, since a search depends on all that is there.
     with client.held:
         host.down()
         stored = dict(client.stored)
         said = host.once("export", *STORE, "--to", f"/host/checkpoints/export-{number}")
-    row["exported"] = int(re.search(r" with (\d+) events ", said)[1])
-    other = Host(lab, root, f"elsewhere-{number}")
-    host.shell(f"mv /host/checkpoints/export-{number} /host/export-{number}")
-    lab.run("run", "--rm", "--network", "none", "-v", f"{root}:/all", HELPER, "sh", "-ec",
-            f"mv /all/{host.root.name}/export-{number} /all/{other.root.name}/export")
-    other.once("import", "--from", "/host/export", *STORE)
-    host.up()
-    other.up()
-    other.issue()
-    other.known_at = host.known_at
-    here, lost = answers(host, stored)
-    there, _ = answers(other, stored)
-    row |= {"resent": client.resent - resent, "resent_once": client.resent_once}
-    row |= {"stored": len(stored), "lost": lost, "different": sum(here[event] != there[event] for event in stored)}
-    row["same_history"] = history(host) == history(other)
-    last = list(stored)[-1]
-    row["same_search"] = search(host, last) == search(other, last)
-    # Tokens do not move with an export.
-    row["withdrawn_elsewhere"] = other.ask(f"/v1/events/{last}", token=host.token)[0] == 401
+        row["exported"] = int(re.search(r" with (\d+) events ", said)[1])
+        other = Host(lab, root, f"elsewhere-{number}")
+        host.shell(f"mv /host/checkpoints/export-{number} /host/export-{number}")
+        lab.run("run", "--rm", "--network", "none", "-v", f"{root}:/all", HELPER, "sh", "-ec",
+                f"mv /all/{host.root.name}/export-{number} /all/{other.root.name}/export")
+        other.once("import", "--from", "/host/export", *STORE)
+        host.up()
+        other.up()
+        other.issue()
+        other.known_at = host.known_at
+        here, lost = answers(host, stored)
+        there, _ = answers(other, stored)
+        row |= {"resent": client.resent - resent, "resent_once": client.resent_once}
+        row |= {"stored": len(stored), "lost": lost, "different": sum(here[event] != there[event] for event in stored)}
+        row["same_history"] = history(host) == history(other)
+        last = list(stored)[-1]
+        row["same_search"] = search(host, last) == search(other, last)
+        # Tokens do not move with an export.
+        row["withdrawn_elsewhere"] = other.ask(f"/v1/events/{last}", token=host.token)[0] == 401
     row["disk_bytes"] = int(host.shell(f"du -sk /host/{host.data.name}").split()[0]) * 1024
     other.compose("down")
     return row
@@ -355,8 +361,9 @@ def disk_is_lost(host: Host, stored: dict[str, str]) -> None:
     require(host.ask(f"/v1/events/{later}")[0] == 404, "another checkpoint was taken")
 
 
-def lifecycle(lab: Lab, root: Path, cycles: int, events: int) -> list[dict]:
-    host, rows = Host(lab, root, "first"), []
+def lifecycle(lab: Lab, root: Path, cycles: int, events: int, rows: list[dict]) -> None:
+    """Adds a row for each cycle, also if one of them shows a problem."""
+    host = Host(lab, root, "first")
     host.up()
     host.access("new-tenant")
     host.access("grant", "--actor", ACTOR, "--scope", SCOPE, "--action", "capture,lookup,recall,decide")
@@ -374,7 +381,8 @@ def lifecycle(lab: Lab, root: Path, cycles: int, events: int) -> list[dict]:
         client.ended.set()
         client.join()
     disk_is_lost(host, client.stored)
-    return rows
+    told = summary(rows)
+    require(not any(told[name] for name in PROBLEMS), f"not as before: {told}")
 
 
 def clear(lab: Lab, root: Path) -> None:
@@ -420,7 +428,7 @@ def main() -> int:
         for name, case in (
             ("v12b_01_02_03_nothing_starts_without_its_disk_settings_or_image", lambda: refuses_to_start(lab, root)),
             ("v12b_04_to_14_nothing_is_lost_in_the_life_of_a_server",
-             lambda: rows.extend(lifecycle(lab, root, args.cycles, args.events))),
+             lambda: lifecycle(lab, root, args.cycles, args.events, rows)),
         ):
             began, failure = time.monotonic(), ""
             try:
@@ -440,7 +448,6 @@ def main() -> int:
         report = {"metrics": summary(rows), "lifecycle": rows}
         (args.output / "v12b-metrics.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps(report["metrics"], indent=2))
-        failures += any(report["metrics"][name] for name in ("lifecycle_lost", "lifecycle_stored_twice", "lifecycle_different", "lifecycle_failed_checks"))
     return 1 if failures else 0
 
 
