@@ -6,5 +6,3 @@
 !rust-toolchain.toml
 !benchmarks
 !crates
-deploy/**/.env
-deploy/**/settings.env

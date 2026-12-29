@@ -35,6 +35,18 @@ ANVAY_MEMORY=4g
 docker compose up -d --wait
 ```
 
+**A server whose backups fail is still healthy, so look.** Make a checkpoint now as below. It has to say
+`made checkpoint` and an ID. Once you have given access, `access list` has to show `"pending":0`. Later, let something tell
+you when `docker compose logs` has `a checkpoint could not be made` or `changes could not be stored outside this server`.
+
+Docker does not try again if the disk is mounted later than it starts. Let it wait for the disk with
+`sudo systemctl edit docker`, and then restart the machine once to see that all comes back:
+
+```ini
+[Unit]
+RequiresMountsFor=/mnt/anvaydb
+```
+
 ## Give access
 ```bash
 access() { docker compose exec -T anvaydb anvaydb access --data-dir /data/store "$@"; }
@@ -58,22 +70,37 @@ Each of these stops the server. **Applications have to send a request again if t
 | Restart | `docker compose restart` |
 | Make a checkpoint now | `docker compose stop`, `docker compose run --rm anvaydb backup --data-dir /data/store`, `docker compose up -d --wait` |
 | Give it more memory | Set `ANVAY_MEMORY`, then `docker compose up -d --wait` |
-| Move to a larger disk | Stop, make a checkpoint, copy with `sudo cp -a /mnt/anvaydb/data/. /mnt/larger/data/`, set `ANVAY_DATA`, start. Delete the old folder only once all works |
-| Upgrade | Stop, make a checkpoint, set `ANVAY_IMAGE`, start |
-| Go back | The same with the old image. **If the old server refuses the store, its format is newer.** Then restore the checkpoint from before the upgrade to a new folder. What was stored since is not in it |
+| Move to a larger disk | Stop, make a checkpoint, make the folder on it as in the setup, copy with `sudo cp -a /mnt/anvaydb/data/. /mnt/larger/data/`, set `ANVAY_DATA`, start. Delete the old folder only once all works |
+| Upgrade | Stop, make a checkpoint **and write down its ID**, set `ANVAY_IMAGE`, start |
+| Go back | Stop, make a checkpoint, set the old `ANVAY_IMAGE`, start. If the old server refuses the store, see below |
+
+**If the old server refuses the store,** its format is newer. Then only the checkpoint from before the upgrade helps, and what
+was stored since is not in it. Set `ANVAY_DATA` to a new folder, and restore with the ID that you wrote down, since the newest
+one is taken otherwise:
+
+```bash
+docker compose run --rm anvaydb restore --data-dir /data/store --checkpoint <ID>
+```
+
+Go on as after the loss of a disk. The newest 7 checkpoints are kept, one a day, so this works for about a week.
+`ANVAY_BACKUP_KEEP` in `settings.env` changes that.
 
 Never start two servers on copies of one disk. On the same disk, the second one refuses to start. That does not hold for network
 file systems without locks, so do not use those.
 
 ## If the disk is lost
-Make sure that the old server is stopped. Make an empty folder on a new disk as above, set `ANVAY_DATA`, and:
+Make sure that the old server is stopped. Make an empty folder on a new disk as above. In `.env`, set `ANVAY_DATA` to it and
+`ANVAY_ADDRESS` to `127.0.0.1:3141`, so that no application reaches the server yet:
 
 ```bash
 docker compose run --rm anvaydb restore --data-dir /data/store
 docker compose up -d --wait
 ```
 
-Do it once before you need it.
+**Erasures and changes of access that were not stored outside yet are undone.** Look at `access list`, and repeat what is
+missing. A token that you withdrew just before the loss could work again. Only then set the old address and start again.
+
+Do all this once before you need it.
 
 ## Leave
 Stop the server, and make a folder for the export that user 65532 can write to:
@@ -82,8 +109,17 @@ Stop the server, and make a folder for the export that user 65532 can write to:
 docker compose run --rm -v /mnt/export:/export anvaydb export --data-dir /data/store --to /export/shop
 ```
 
-It has everything in plain text except tokens. On the other machine, `import --from /export/shop --data-dir /data/store`
-makes a new store from it. Then issue new tokens there.
+It has everything in plain text except tokens. Set up the other machine as above, but do not start it yet. **It needs three
+places of its own for backups.** With those of the old store, a later restore would find two stores. Copy the export so that
+user 65532 can read it, and then:
+
+```bash
+docker compose run --rm -v /mnt/export:/export anvaydb import --from /export/shop --data-dir /data/store
+docker compose up -d --wait
+```
+
+Issue new tokens there. Do not start the old server again, since nothing merges what both would store. Delete the export
+once you do not need it: later erasures do not reach it.
 
 ## On Nyas
 **Nobody has tried this on hosted Nyas yet.** The tests run in local Docker. What an installation there needs:

@@ -3,10 +3,12 @@
 
 Each cycle restarts the server, moves it to another disk with more memory, replaces its token, goes back to the
 published release and forward again, starts a second server on the same disk, and moves all to a server elsewhere.
-Everything it makes is removed again. All data is made up."""
+Everything it makes is removed again, except images that it pulled. All data is made up."""
 
 import argparse
+import http.client
 import json
+import re
 import shutil
 import signal
 import socket
@@ -31,7 +33,7 @@ STORE = ("--data-dir", "/data/store")
 PATIENCE_SECONDS = 60
 PLACES = ("checkpoints", "ledger", "mark")
 DOWNTIMES = ("restart_ms", "resize_ms", "rollback_ms", "upgrade_ms")
-CHECKS = ("old_token_refused", "second_refused", "same_history", "same_search", "withdrawn_elsewhere")
+CHECKS = ("resent_once", "old_token_refused", "second_refused", "same_history", "same_search", "withdrawn_elsewhere")
 
 
 def require(holds: bool, what: str) -> None:
@@ -71,9 +73,9 @@ class Host:
         """As root, since the files are the server's."""
         return self.lab.run("run", "--rm", "--network", "none", "-v", f"{self.root}:/host", HELPER, "sh", "-ec", script).stdout
 
-    def compose(self, *words: str, check: bool = True, project: str = ""):
+    def compose(self, *words: str, check: bool = True, project: str = "", address: str = ""):
         settings = {
-            "ANVAY_IMAGE": self.image, "ANVAY_DATA": self.data, "ANVAY_ADDRESS": self.address,
+            "ANVAY_IMAGE": self.image, "ANVAY_DATA": self.data, "ANVAY_ADDRESS": address or self.address,
             "ANVAY_MEMORY": self.memory, "ANVAY_SETTINGS": self.root / "settings.env",
         }
         # sudo drops the environment, so the values go through a file.
@@ -88,8 +90,13 @@ class Host:
     def access(self, *words: str) -> dict:
         return json.loads(self.compose("exec", "-T", "anvaydb", "anvaydb", "access", *STORE, *words).stdout)
 
+    def container(self, project: str = "") -> str:
+        return self.compose("ps", "-aq", project=project).stdout.strip()
+
     def up(self) -> None:
         self.compose("up", "-d")
+        given = int(self.lab.run("inspect", "-f", "{{.HostConfig.Memory}}", self.container()).stdout)
+        require(given == int(self.memory.removesuffix("g")) << 30, f"the server has a limit of {given} bytes")
         deadline = time.monotonic() + PATIENCE_SECONDS
         while self.ask("/v1/admin/ready")[0] != 200:
             require(time.monotonic() < deadline, f"not ready: {self.compose('logs', check=False).stdout[-2000:]}")
@@ -97,8 +104,7 @@ class Host:
 
     def down(self) -> None:
         self.compose("stop")
-        name = self.compose("ps", "-aq").stdout.strip()
-        code = self.lab.run("inspect", "-f", "{{.State.ExitCode}}", name).stdout.strip()
+        code = self.lab.run("inspect", "-f", "{{.State.ExitCode}}", self.container()).stdout.strip()
         require(code == "0", f"the server stopped with {code}")
         self.compose("rm", "-f")
 
@@ -112,7 +118,7 @@ class Host:
                 return answer.status, json.load(answer)
         except urllib.error.HTTPError as error:
             return error.code, json.loads(error.read() or b"{}")
-        except (OSError, ValueError):
+        except (OSError, ValueError, http.client.HTTPException):
             return 0, {}
 
     def issue(self) -> str:
@@ -129,6 +135,9 @@ class Client(threading.Thread):
         super().__init__(daemon=True)
         self.host, self.stored, self.ended, self.wrong = host, {}, threading.Event(), []
         self.pause = 0.0
+        self.sent: list[tuple[dict, str]] = []
+        self.resent, self.resent_once = 0, True
+        self.held = threading.Lock()
 
     def run(self) -> None:
         number = 0
@@ -138,11 +147,17 @@ class Client(threading.Thread):
                 "scope": SCOPE, "modality": "feedback", "content": {"kind": "text", "text": text},
                 "context": {"observed_at": "2026-12-23T06:00:00Z", "labels": ["review"]}, "idempotency_key": f"review-{number}",
             }
-            status, reply = self.host.ask("/v1/experience?wait=captured", body)
-            if status == 202:
-                self.stored[reply["event_id"]] = text
-                number += 1
-            elif status not in (0, 503):
+            # Holding it ends only with an answer, so that what is stored is known then.
+            with self.held:
+                status = 0
+                while status in (0, 503) and not self.ended.is_set():
+                    status, reply = self.host.ask("/v1/experience?wait=captured", body)
+                    time.sleep(0.02 if status in (0, 503) else 0)
+                if status == 202:
+                    self.stored[reply["event_id"]] = text
+                    self.sent.append((body, reply["event_id"]))
+                    number += 1
+            if status != 202 and not self.ended.is_set():
                 self.wrong.append((status, reply))
                 return
             time.sleep(self.pause or 0.001)
@@ -154,6 +169,11 @@ class Client(threading.Thread):
             require(not self.wrong, f"refused: {self.wrong}")
             require(time.monotonic() < deadline, "nothing is stored any more")
             time.sleep(0.02)
+        # As if the answers of the last ones from before had been lost.
+        for body, event in self.sent[max(before - 5, 0):before]:
+            status, reply = self.host.ask("/v1/experience?wait=captured", body)
+            self.resent += 1
+            self.resent_once &= (status, reply.get("event_id"), reply.get("replayed")) == (202, event, True)
 
 
 def answers(host: Host, stored: dict[str, str]) -> tuple[dict, int]:
@@ -204,7 +224,7 @@ def away(host: Host, change) -> float:
 
 
 def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict:
-    row = {"cycle": number}
+    row, resent = {"cycle": number}, client.resent
     row["restart_ms"] = away(host, lambda: None)
     client.goes_on()
 
@@ -212,7 +232,7 @@ def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict
         host.once("backup", *STORE)
         old, host.data = host.data, host.disk(f"data-{number + 1}")
         host.shell(f"cp -a /host/{old.name}/. /host/{host.data.name}/ && rm -r /host/{old.name}")
-        host.memory = f"{1 + number % 2 * 2}g"
+        host.memory = "1g" if host.memory == "3g" else "3g"
 
     row["resize_ms"] = away(host, resize)
     client.goes_on()
@@ -233,23 +253,24 @@ def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict
     row["upgrade_ms"] = away(host, lambda: go_to(lab.image))
     client.goes_on()
 
-    address, host.address = host.address, free_address()
     second = f"{host.project}-second"
-    host.compose("up", "-d", "--no-deps", project=second)
-    name = host.compose("ps", "-aq", project=second).stdout.strip()
+    host.compose("up", "-d", "--no-deps", project=second, address=free_address())
+    name = host.container(second)
     deadline = time.monotonic() + PATIENCE_SECONDS
     said = ""
     while "owns the data directory" not in said and time.monotonic() < deadline:
         said = lab.run("logs", name).stderr
         time.sleep(0.1)
-    row["second_refused"] = "owns the data directory" in said and host.ask("/v1/admin/ready")[0] == 0
-    host.compose("down", project=second)
-    host.address = address
+    row["second_refused"] = "owns the data directory" in said
+    # Beside the second one, which Docker starts again and again.
     client.goes_on()
+    host.compose("down", project=second)
 
-    host.down()
-    stored = dict(client.stored)
-    host.once("export", *STORE, "--to", f"/host/checkpoints/export-{number}")
+    with client.held:
+        host.down()
+        stored = dict(client.stored)
+        said = host.once("export", *STORE, "--to", f"/host/checkpoints/export-{number}")
+    row["exported"] = int(re.search(r" with (\d+) events ", said)[1])
     other = Host(lab, root, f"elsewhere-{number}")
     host.shell(f"mv /host/checkpoints/export-{number} /host/export-{number}")
     lab.run("run", "--rm", "--network", "none", "-v", f"{root}:/all", HELPER, "sh", "-ec",
@@ -261,6 +282,7 @@ def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict
     other.known_at = host.known_at
     here, lost = answers(host, stored)
     there, _ = answers(other, stored)
+    row |= {"resent": client.resent - resent, "resent_once": client.resent_once}
     row |= {"stored": len(stored), "lost": lost, "different": sum(here[event] != there[event] for event in stored)}
     row["same_history"] = history(host) == history(other)
     last = list(stored)[-1]
@@ -300,16 +322,37 @@ def refuses_to_start(lab: Lab, root: Path) -> None:
 
 
 def disk_is_lost(host: Host, stored: dict[str, str]) -> None:
-    """V12b-13: a new disk gets everything from the last checkpoint, and the token still works."""
+    """V12b-13 and V12b-14: a new disk gets everything from the last checkpoint or from a chosen one."""
+    def restore(name: str, *words: str) -> None:
+        host.shell(f"rm -r /host/{host.data.name}")
+        host.data = host.disk(name)
+        host.once("restore", *STORE, *words)
+        host.up()
+        _, lost = answers(host, stored)
+        require(lost == 0, f"{lost} events are lost")
+        history(host)
+
+    def store(key: str) -> str:
+        content = {"kind": "text", "text": f"Stored {key}."}
+        body = {"scope": SCOPE, "modality": "feedback", "content": content, "idempotency_key": key,
+                "context": {"observed_at": "2026-12-23T06:00:00Z", "labels": ["review"]}}
+        status, reply = host.ask("/v1/experience?wait=captured", body)
+        require(status == 202, f"not stored: {status} {reply}")
+        return reply["event_id"]
+
+    host.down()
+    before = re.search(r"made checkpoint (\S+)", host.once("backup", *STORE))[1]
+    host.up()
+    later = store("after-the-upgrade")
     host.down()
     host.once("backup", *STORE)
-    host.shell(f"rm -r /host/{host.data.name}")
-    host.data = host.disk("data-new")
-    host.once("restore", *STORE)
-    host.up()
-    _, lost = answers(host, stored)
-    require(lost == 0, f"{lost} events are lost")
-    history(host)
+    restore("data-newest")
+    require(host.ask(f"/v1/events/{later}")[0] == 200, "the newest checkpoint was not taken")
+    host.down()
+    # As after an upgrade that has to be undone.
+    host.image = RELEASE
+    restore("data-chosen", "--checkpoint", before)
+    require(host.ask(f"/v1/events/{later}")[0] == 404, "another checkpoint was taken")
 
 
 def lifecycle(lab: Lab, root: Path, cycles: int, events: int) -> list[dict]:
@@ -347,6 +390,8 @@ def summary(rows: list[dict]) -> dict:
     return {
         "lifecycle_cycles": len(rows),
         "lifecycle_events": max(row["stored"] for row in rows),
+        "lifecycle_resent": sum(row["resent"] for row in rows),
+        "lifecycle_stored_twice": sum(abs(row["exported"] - row["stored"]) for row in rows),
         "lifecycle_lost": sum(row["lost"] for row in rows),
         "lifecycle_different": sum(row["different"] for row in rows),
         "lifecycle_failed_checks": sum(row[check] is not True for row in rows for check in CHECKS),
@@ -374,7 +419,7 @@ def main() -> int:
         lab.run("pull", "-q", RELEASE)
         for name, case in (
             ("v12b_01_02_03_nothing_starts_without_its_disk_settings_or_image", lambda: refuses_to_start(lab, root)),
-            ("v12b_04_to_13_nothing_is_lost_in_the_life_of_a_server",
+            ("v12b_04_to_14_nothing_is_lost_in_the_life_of_a_server",
              lambda: rows.extend(lifecycle(lab, root, args.cycles, args.events))),
         ):
             began, failure = time.monotonic(), ""
@@ -395,7 +440,7 @@ def main() -> int:
         report = {"metrics": summary(rows), "lifecycle": rows}
         (args.output / "v12b-metrics.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps(report["metrics"], indent=2))
-        failures += any(report["metrics"][name] for name in ("lifecycle_lost", "lifecycle_different", "lifecycle_failed_checks"))
+        failures += any(report["metrics"][name] for name in ("lifecycle_lost", "lifecycle_stored_twice", "lifecycle_different", "lifecycle_failed_checks"))
     return 1 if failures else 0
 
 

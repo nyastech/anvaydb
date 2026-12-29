@@ -605,14 +605,15 @@ def check_access(workload: dict, steps: list, rotations: list, metrics: dict) ->
 def check_lifecycle(workload: dict, rows: list, metrics: dict) -> list[str]:
     """Each cycle holds how long the server was away for each change, and what was lost or differs after them."""
     times = ("restart_ms", "resize_ms", "rollback_ms", "upgrade_ms")
-    checks = ("old_token_refused", "second_refused", "same_history", "same_search", "withdrawn_elsewhere")
+    checks = ("resent_once", "old_token_refused", "second_refused", "same_history", "same_search", "withdrawn_elsewhere")
     if [row.get("cycle") for row in rows] != list(range(workload["lifecycle_cycles"])):
         return ["raw report does not have every cycle"]
+    numbers = ("cycle", "stored", "resent", "exported", "lost", "different", "disk_bytes")
     stored = workload["events_before"]
     for row in rows:
-        if set(row) != {"cycle", "stored", "lost", "different", "disk_bytes", *times, *checks}:
+        if set(row) != {*numbers, *times, *checks} or {type(row[name]) for name in numbers} != {int}:
             return ["raw report holds an unusable cycle"]
-        counts = {type(row["lost"]), type(row["different"])} == {int} and is_count(row["disk_bytes"])
+        counts = is_count(row["resent"]) and is_count(row["exported"]) and is_count(row["disk_bytes"])
         if not counts or not all(is_time(row[name]) for name in times) or {type(row[name]) for name in checks} != {bool}:
             return ["raw report holds an unusable cycle"]
         if not 0 <= row["lost"] <= row["stored"] or not 0 <= row["different"] <= row["stored"]:
@@ -624,6 +625,8 @@ def check_lifecycle(workload: dict, rows: list, metrics: dict) -> list[str]:
     return unlike(metrics, {
         "lifecycle_cycles": len(rows),
         "lifecycle_events": stored,
+        "lifecycle_resent": sum(row["resent"] for row in rows),
+        "lifecycle_stored_twice": sum(abs(row["exported"] - row["stored"]) for row in rows),
         "lifecycle_lost": sum(row["lost"] for row in rows),
         "lifecycle_different": sum(row["different"] for row in rows),
         "lifecycle_failed_checks": sum(not row[name] for row in rows for name in checks),
