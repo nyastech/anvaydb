@@ -203,6 +203,8 @@ def is_amount(value: object) -> bool:
 
 
 def check_model(name: str, model: dict) -> None:
+    if not all(isinstance(model[field], str) and model[field].strip() for field in ("url", "model")):
+        raise Unusable(f"the {name} needs a url and the name of a model")
     price = model["usd_per_million_tokens"]
     prices = [price["input"], price["output"]] if name != "embedding" else [price]
     if not all(map(is_amount, prices)):

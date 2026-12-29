@@ -4,6 +4,7 @@ import http.client
 import json
 import math
 import os
+import secrets
 import threading
 import time
 import urllib.error
@@ -116,11 +117,15 @@ class Gateway(Endpoint):
         super().__init__("embedding", config, ledger)
         #: Why no call can succeed any more.
         self.problem: Exception | None = None
+        #: Only the servers of this run get it, so that no other program of this machine can spend anything.
+        self.token = secrets.token_hex(32)
         outer = self
 
         class Handler(BaseHTTPRequestHandler):
             def do_POST(self):
-                status, content = outer.forward(self.rfile.read(int(self.headers["Content-Length"])))
+                body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                allowed = secrets.compare_digest(self.headers.get("Authorization", "").encode(), f"Bearer {outer.token}".encode())
+                status, content = outer.forward(body) if allowed else (401, b"{}")
                 try:
                     self.send_response(status)
                     self.send_header("Content-Type", "application/json")

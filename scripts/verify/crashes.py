@@ -17,7 +17,6 @@ Runs every night on main (`.github/workflows/nightly.yml`), or by hand:
 import argparse
 import http.client
 import json
-import os
 import random
 import subprocess
 import sys
@@ -195,9 +194,8 @@ class Writer:
 
 def launch(server: Path, data: Path, log) -> subprocess.Popen:
     command = [server, "serve", "--data-dir", data, "--profile", "demo", "--listen", "127.0.0.1:0"]
-    return subprocess.Popen(
-        command, stdout=subprocess.PIPE, stderr=log, text=True, env=os.environ | {"ANVAY_DEMO_TOKEN": TOKEN},
-    )
+    # Without the settings of whoever runs this, such as those of a paid embedding model.
+    return subprocess.Popen(command, stdout=subprocess.PIPE, stderr=log, text=True, env={"ANVAY_DEMO_TOKEN": TOKEN})
 
 
 def start(server: Path, data: Path, log) -> tuple[subprocess.Popen, str]:

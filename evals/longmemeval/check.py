@@ -276,8 +276,13 @@ def late_calls_are_waited_for() -> None:
     with tempfile.TemporaryDirectory() as folder:
         ledger = Ledger(Path(folder) / "x", 1)
         gateway = Gateway(synthetic.config(models.url, ["hybrid"])["embedding"], ledger)
-        request = urllib.request.Request(gateway.url, json.dumps({"model": "m", "input": ["a word " * 9]}).encode())
-        refused(OSError, lambda: urllib.request.urlopen(request, timeout=0.2))
+        body = json.dumps({"model": "m", "input": ["a word " * 9]}).encode()
+        send = lambda token: urllib.request.urlopen(
+            urllib.request.Request(gateway.url, body, {"Authorization": f"Bearer {token}"}), timeout=0.2,
+        )
+        require("401" in refused(urllib.error.HTTPError, lambda: send("another")), "any program can use the key")
+        require(not models.embedded and not (Path(folder) / "x").exists(), "it was paid for")
+        refused(TimeoutError, lambda: send(gateway.token))
         gateway.close()
         lines = (Path(folder) / "x").read_text().splitlines()
         require(len(lines) == 2 and "usage" in lines[1], lines)
@@ -375,6 +380,14 @@ def unusable_files_are_refused(server: Path) -> None:
             for value in wrong:
                 refused(Unusable, lambda: lab.run(["lexical"], **{field: value}))
         models = {name: ["usd_per_million_tokens", "max_output_tokens", "tries", "timeout_s", "pause_s"] for name in ("reader", "judge")}
+        for name in ("embedding", "reader", "judge"):
+            for field in ("url", "model"):
+                for value in (None, " ", 1):
+                    config = synthetic.config(lab.models.url, ["hybrid"])
+                    config[name] = config[name] | {field: value}
+                    refused(Unusable, lambda: run.execute(config, lab.dataset, lab.output, server))
+                config[name].pop(field)
+                refused(Unusable, lambda: run.execute(config, lab.dataset, lab.output, server))
         for name, fields in ({"embedding": ["usd_per_million_tokens", "dimension"]} | models).items():
             for field in fields:
                 for value in wrong:
