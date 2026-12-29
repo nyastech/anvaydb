@@ -114,6 +114,8 @@ def turns_arrive_in_order(server: Path) -> None:
     for item in items:
         for name in ("haystack_session_ids", "haystack_dates", "haystack_sessions"):
             item[name].reverse()
+    # Two that begin at once, and the next before the turns of these have had a second each.
+    items[0]["haystack_dates"] = ["2023/05/01 10:00"] * 2 + ["2023/04/01 10:00"] * 3
     # So slow that a question asked at once would come before the vectors.
     slow = lambda name, texts: sleep(0.3) if name == "embedding" and len(texts) > 1 else None
     for backend, semantic in (("lexical", "off"), ("hybrid", "ok")):
@@ -354,7 +356,7 @@ def stopping_by_hand(server: Path) -> None:
 
 def unusable_files_are_refused(server: Path) -> None:
     good = synthetic.make(2, 3, 18)
-    changes = [{"question_type": "other"}, {"question_date": "yesterday"}, {"haystack_dates": []}, {"answer": " "}]
+    changes = [{"question_type": "other"}, {"question_date": "yesterday"}, {"haystack_dates": []}, {"answer": " "}, {"answer": None}, {"question": None}, {"question_id": None}]
     changes += [{"answer_session_ids": ["elsewhere"]}, {"answer_session_ids": []}, {"haystack_sessions": [[{}]] * 3}]
     changes += [{"haystack_session_ids": ["same"] * 3, "answer_session_ids": ["same"]}, {"question_id": good[1]["question_id"]}]
     files = [[good[0] | change, good[1]] for change in changes]
@@ -368,19 +370,26 @@ def unusable_files_are_refused(server: Path) -> None:
         refused(Unusable, lambda: lab.run(["full-history"], more=1))
         refused(Unusable, lambda: lab.run(["hybrid"], embedding=None))
         refused(Unusable, lambda: lab.run(["lexical"], limits={"events": 51, "context_bytes": 1}))
-        for price in (-1, float("nan"), float("inf"), "1", True, None):
-            refused(Unusable, lambda: lab.run(["lexical"], usd_limit=price))
-            for name, wrong in (("embedding", price), ("reader", {"input": price, "output": 1}), ("judge", {"input": 1, "output": price})):
-                config = synthetic.config(lab.models.url, ["hybrid"])
-                config[name] = config[name] | {"usd_per_million_tokens": wrong}
-                refused(Unusable, lambda: run.execute(config, lab.dataset, lab.output, server))
-        config = synthetic.config(lab.models.url, ["hybrid"])
-        config["reader"] = config["reader"] | {"max_output_tokens": -5}
-        refused(Unusable, lambda: run.execute(config, lab.dataset, lab.output, server))
+        wrong = [-1, float("nan"), float("inf"), "1", True, None]
+        for field in ("usd_limit", "seed", "workers", "judge_again"):
+            for value in wrong:
+                refused(Unusable, lambda: lab.run(["lexical"], **{field: value}))
+        models = {name: ["usd_per_million_tokens", "max_output_tokens", "tries", "timeout_s", "pause_s"] for name in ("reader", "judge")}
+        for name, fields in ({"embedding": ["usd_per_million_tokens", "dimension"]} | models).items():
+            for field in fields:
+                for value in wrong:
+                    config = synthetic.config(lab.models.url, ["hybrid"])
+                    prices = name != "embedding" and field == "usd_per_million_tokens"
+                    config[name] = config[name] | {field: {"input": 1, "output": value} if prices else value}
+                    refused(Unusable, lambda: run.execute(config, lab.dataset, lab.output, server))
         config = synthetic.config(lab.models.url, ["hybrid"])
         config["embedding"]["key_env"] = "NOT_SET_IN_ANY_TEST"
         refused(Unusable, lambda: run.execute(config, lab.dataset, lab.output, server))
         require(not lab.output.exists(), "something was done")
+        config = synthetic.config(lab.models.url, ["no-memory"])
+        config["reader"] = config["reader"] | {"options": {"tools": []}}
+        refused(ValueError, lambda: run.execute(config, lab.dataset, lab.output, server))
+        lab.run(["no-memory"])
 
 
 CASES = (

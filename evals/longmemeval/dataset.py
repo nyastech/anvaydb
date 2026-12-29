@@ -86,20 +86,29 @@ def _split(item: dict, names: random.Random) -> tuple[History, Key]:
         raise Unusable(f"{len(ids)} sessions with {len(dates)} dates and {len(sessions)} texts")
     if item["question_type"] not in TYPES:
         raise Unusable(f"unknown question type: {item['question_type']!r}")
-    if not str(item["question"]).strip() or not str(item["answer"]).strip():
+    question, answer = item["question"], item["answer"]
+    # Some answers are numbers.
+    if not isinstance(question, str) or type(answer) not in (str, int, float) or not isinstance(item["question_id"], str):
+        raise Unusable("the question, its answer or its ID is no text")
+    if not question.strip() or not str(answer).strip():
         raise Unusable("the question or its answer is empty")
     contents: dict[str, list] = {}
     for name, turns in zip(ids, sessions, strict=True):
         if contents.setdefault(name, turns) != turns:
             raise Unusable(f"two different sessions are named {name!r}")
     evidence = set(item["answer_session_ids"])
-    key = Key(str(item["question_id"]), item["question_type"], item["question"], str(item["answer"]), frozenset())
+    key = Key(item["question_id"], item["question_type"], question, str(answer), frozenset())
     if not key.has_no_answer and not (evidence and evidence <= set(ids)):
         raise Unusable("the evidence is not in the history")
     order = sorted(range(len(ids)), key=lambda place: parse_time(dates[place]))
     labels = {place: f"{names.getrandbits(64):016x}" for place in order}
-    blind = tuple(Session(labels[place], _turns(parse_time(dates[place]), sessions[place])) for place in order)
-    history = History(f"{names.getrandbits(64):016x}", item["question"], parse_time(item["question_date"]), blind)
+    blind, after = [], datetime.min.replace(tzinfo=timezone.utc)
+    for place in order:
+        # Sessions can begin within the time that the turns of the one before take here.
+        turns = _turns(max(parse_time(dates[place]), after), sessions[place])
+        after = turns[-1][0] + timedelta(seconds=1) if turns else after
+        blind.append(Session(labels[place], turns))
+    history = History(f"{names.getrandbits(64):016x}", question, parse_time(item["question_date"]), tuple(blind))
     marked = frozenset(labels[place] for place in order if ids[place] in evidence)
     return history, Key(key.question_id, key.kind, key.question, key.answer, marked)
 

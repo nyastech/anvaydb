@@ -63,12 +63,13 @@ class Run:
     def __init__(self, config: dict, output: Path, server: Path, client_class=memory.Client):
         self.config, self.server, self.client_class = config, server, client_class
         self.ledger = Ledger(output / "spending.jsonl", config["usd_limit"])
-        self.embedding = Gateway(config["embedding"], self.ledger) if config["embedding"] else None
         self.reader = Model("reader", config["reader"], self.ledger)
         self.judge = Model("judge", config["judge"], self.ledger)
         self.found, self.answers, self.labels = (
             Records(output / f"{name}.jsonl") for name in ("found", "answers", "labels")
         )
+        # Last, since it starts to listen.
+        self.embedding = Gateway(config["embedding"], self.ledger) if config["embedding"] else None
 
     def remember(self, backend: str, history: History) -> memory.Found:
         """What was found before is not looked for again, since its vectors were paid for."""
@@ -192,7 +193,33 @@ def fixed(manifest: dict) -> dict:
     return keep({name: value for name, value in manifest.items() if name != "machine"})
 
 
+def is_whole(value: object, least: int) -> bool:
+    return type(value) is int and value >= least
+
+
+def is_amount(value: object) -> bool:
+    """Any other number would let the spending limit be passed."""
+    return type(value) in (int, float) and math.isfinite(value) and value >= 0
+
+
+def check_model(name: str, model: dict) -> None:
+    price = model["usd_per_million_tokens"]
+    prices = [price["input"], price["output"]] if name != "embedding" else [price]
+    if not all(map(is_amount, prices)):
+        raise Unusable(f"the prices of the {name} are numbers from 0")
+    if name == "embedding":
+        if not is_whole(model["dimension"], 1):
+            raise Unusable("the dimension is a whole number from 1")
+    elif not is_whole(model["max_output_tokens"], 1) or not is_whole(model["tries"], 1):
+        raise Unusable(f"max_output_tokens and tries of the {name} are whole numbers from 1")
+    elif not is_amount(model["timeout_s"]) or not model["timeout_s"] or not is_amount(model["pause_s"]):
+        raise Unusable(f"timeout_s and pause_s of the {name} are seconds")
+    if model.get("key_env") and model["key_env"] not in os.environ:
+        raise Unusable(f"not in the environment: {model['key_env']}")
+
+
 def check(config: dict) -> None:
+    """Before anything is sent or stored."""
     if config.keys() != FIELDS:
         raise Unusable(f"the settings lack or do not know: {sorted(config.keys() ^ FIELDS)}")
     names = config["backends"]
@@ -200,21 +227,20 @@ def check(config: dict) -> None:
         raise Unusable(f"backends are some of {BACKENDS}, each once")
     if ("hybrid" in names) != bool(config["embedding"]):
         raise Unusable("hybrid needs an embedding model, and nothing else does")
+    # Without a fixed seed, the random names would be others when a run goes on.
+    if not all(is_whole(config[name], least) for name, least in (("seed", 0), ("workers", 1), ("judge_again", 0))):
+        raise Unusable("seed, workers and judge_again are whole numbers")
+    if not is_amount(config["usd_limit"]):
+        raise Unusable("usd_limit is a number from 0")
     limits = config["limits"]
-    if limits.keys() != MOST.keys() or not all(1 <= limits[name] <= most for name, most in MOST.items()):
+    if limits.keys() != MOST.keys() or not all(is_whole(limits[name], 1) and limits[name] <= MOST[name] for name in MOST):
         raise Unusable(f"the limits are from 1 to {MOST}")
-    models = [config[name] for name in ("embedding", "reader", "judge") if config[name]]
-    prices = [config["usd_limit"]]
-    for price in (each["usd_per_million_tokens"] for each in models):
-        prices += [price["input"], price["output"]] if isinstance(price, dict) else [price]
-    # Any other number would let the spending limit be passed.
-    if not all(type(price) in (int, float) and math.isfinite(price) and price >= 0 for price in prices):
-        raise Unusable("the limit and the prices are numbers from 0")
-    outputs = [config[name]["max_output_tokens"] for name in ("reader", "judge")]
-    if not all(type(most) is int and most > 0 for most in outputs):
-        raise Unusable("max_output_tokens is a whole number from 1")
-    if unset := [each["key_env"] for each in models if each.get("key_env") and each["key_env"] not in os.environ]:
-        raise Unusable(f"not in the environment: {unset}")
+    for name in ("embedding", "reader", "judge"):
+        try:
+            if config[name]:
+                check_model(name, config[name])
+        except (KeyError, TypeError) as error:
+            raise Unusable(f"the settings of the {name} are not complete: {error!r}") from error
 
 
 def execute(config: dict, dataset: Path, output: Path, server: Path, client_class=memory.Client) -> dict:
@@ -234,11 +260,12 @@ def carry_out(config: dict, pairs: list, checksum: str, output: Path, server: Pa
     file, now = output / "manifest.json", manifest(config, checksum, server)
     if file.exists() and fixed(json.loads(file.read_text())) != fixed(now):
         raise Unusable(f"{output} has a run with other settings, data or programs")
+    # Refuses the settings that are left. Until then, a corrected run can use the same folder.
+    run = Run(config, output, server, client_class)
     # At once or not at all, so that a run can always go on.
     draft = output / "manifest.json.new"
     draft.write_text(json.dumps(now, indent=2) + "\n")
     draft.replace(file)
-    run = Run(config, output, server, client_class)
     try:
         run.answer_all([history for history, _ in pairs])
     finally:
