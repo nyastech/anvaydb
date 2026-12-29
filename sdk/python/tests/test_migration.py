@@ -747,6 +747,39 @@ class Moves(unittest.TestCase):
             self.assertEqual(box.deliver(NEW, self.new), 1)
             self.assertFalse(db.in_transaction)
 
+    def test_07_two_ids_of_one_event_are_both_erased(self):
+        for stored in ("a", "b", "c"):
+            self.old.events["acme", stored] = event("note h1")
+        self.put("h1", stored={OLD: "a"})
+        self.put("h1", stored={OLD: "b"})
+        self.erase("h1")
+        self.deliver()
+        self.assertEqual(list(self.old.events), [("acme", "c")])
+        # This one was found only after the erasure.
+        self.assertFalse(self.put("h1", stored={OLD: "c"}))
+        self.deliver()
+        self.assertEqual(self.old.events, {})
+        self.assertFalse(self.put("h1", stored={OLD: "c"}))
+        self.assertEqual(self.deliver(), (0, 0))
+
+    def test_09_a_check_that_was_overtaken_does_not_count(self):
+        self.put("r1")
+        self.deliver()
+        test = self
+
+        class Overtaken(Service):
+            def fetch(self, *words):
+                found = test.new.events.pop(("acme", "m0"))
+                db = test.connect()
+                other = Outbox(db, clock=lambda: test.now)
+                other.reconcile("acme", NEW, test.new, repair=True)
+                test.now += 1000
+                other.deliver(NEW, test.new)
+                db.close()
+                return found
+
+        self.assertEqual(self.box.reconcile("acme", NEW, Overtaken()).unsolved, 1)
+
     def test_09_an_erasure_during_a_check_sends_nothing_again(self):
         self.put("r1")
         self.deliver()

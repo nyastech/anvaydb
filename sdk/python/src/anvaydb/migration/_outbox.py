@@ -287,6 +287,14 @@ class Outbox:
         self._lock()
         erased = self._one("SELECT 1 FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'erase'", tenant, key)
         if erased:
+            for name, stored_id in (stored or {}).items():
+                if self._add_copy(tenant, key, name, stored_id):
+                    # It was erased without this ID.
+                    self._db.execute(
+                        "UPDATE memory_deliveries SET state = 'waiting', next_at = 0, attempts = attempts + 1 WHERE backend = ? "
+                        "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'erase')",
+                        (name, tenant, key),
+                    )
             return False
         number = self._add(tenant, key, "event", event["scope"], written)
         if number is None:
@@ -295,12 +303,23 @@ class Outbox:
                 raise ValueError(f"{key} is there with another content")
         for name, stored_id in (stored or {}).items():
             # Also for an event that is there, but was not sent yet.
-            self._db.execute(
+            known = self._db.execute(
                 "UPDATE memory_deliveries SET state = 'done', stored_id = ?, settled_at = ? WHERE backend = ? AND state = 'waiting' "
                 "AND attempts = 0 AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
                 (stored_id, self._clock(), name, tenant, key),
-            )
+            ).rowcount
+            if not known:
+                self._add_copy(tenant, key, name, stored_id)
         return number is not None
+
+    def _add_copy(self, tenant: str, key: str, backend: str, stored_id: str) -> bool:
+        """Keeps one more ID of an event, for its erasure. Returns whether it is new."""
+        return bool(self._db.execute(
+            "INSERT OR IGNORE INTO memory_copies SELECT d.number, d.backend, ?1 FROM memory_deliveries d "
+            "JOIN memory_items i ON i.number = d.number WHERE i.tenant = ?2 AND i.key = ?3 AND i.kind = 'event' "
+            "AND d.backend = ?4 AND d.stored_id IS NOT ?1",
+            (stored_id, tenant, key, backend),
+        ).rowcount)
 
     def erase(self, tenant: str, key: str) -> bool:
         """Erases an event everywhere, in the open transaction. Its content also leaves the
@@ -402,14 +421,13 @@ class Outbox:
             if self.backends(tenant).get(name):
                 return "refused", None, "not known here: erase it there by hand, and then skip this"
             return "done", None, None
-        _, scope, _, stored_id, unsure = row
+        _, scope, number, stored_id, unsure = row
         if stored_id is not None:
             backend.erase(tenant, stored_id, scope)
-            for (copy,) in self._db.execute(
-                "SELECT stored_id FROM memory_copies WHERE backend = ? AND number = "
-                "(SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')", (name, tenant, key)
-            ).fetchall():
-                backend.erase(tenant, copy, scope)
+        for (copy,) in self._db.execute(
+            "SELECT stored_id FROM memory_copies WHERE number = ? AND backend = ?", (number, name)
+        ).fetchall():
+            backend.erase(tenant, copy, scope)
         # There may be one more, such as from a repair whose answer was lost.
         if unsure:
             return "refused", None, "may be there without a known ID: erase it there by hand, and then skip this"
@@ -561,8 +579,8 @@ class Outbox:
             with self._own():
                 # It may have been disabled meanwhile, and then nothing may be sent again.
                 self._require(tenant, name, since)
-                for number, key, verdict, erasure in seen:
-                    if verdict is None or not self._note(number, name, verdict, erasure, repair):
+                for number, key, verdict, was_erased, version in seen:
+                    if verdict is None or not self._note(number, name, verdict, was_erased, version, repair):
                         continue
                     checked += 1
                     if verdict in found:
@@ -581,17 +599,16 @@ class Outbox:
             "SELECT COUNT(*) FROM memory_deliveries WHERE tenant = ? AND backend = ? AND problem IS NOT NULL", tenant, name
         )
 
-    def _note(self, number: int, name: str, verdict: str, erasure: int | None, repair: bool) -> bool:
-        """Returns false if an erasure came in between or was repeated, so that the verdict means
-        nothing."""
-        was_erased = erasure is not None
+    def _note(self, number: int, name: str, verdict: str, was_erased: bool, version: int, repair: bool) -> bool:
+        """Returns false if the event was erased, or either was sent again in between, so that the
+        verdict means nothing."""
         noted = self._db.execute(
             "UPDATE memory_deliveries SET checked_at = ?, problem = ? WHERE number = ? AND backend = ? AND (state = 'done' OR ?) "
             f"AND ? = (SELECT {_ERASED} FROM memory_items i WHERE i.number = memory_deliveries.number) "
-            "AND ? IS (SELECT w.attempts FROM memory_items i JOIN memory_items e ON e.tenant = i.tenant AND e.key = i.key "
-            "AND e.kind = 'erase' JOIN memory_deliveries w ON w.number = e.number AND w.backend = memory_deliveries.backend "
-            "AND w.state IN ('done', 'skipped') WHERE i.number = memory_deliveries.number)",
-            (self._clock(), None if verdict == "same" else verdict, number, name, was_erased, was_erased, erasure),
+            "AND ? = CASE WHEN NOT ? THEN attempts ELSE (SELECT w.attempts FROM memory_items i "
+            "JOIN memory_items e ON e.tenant = i.tenant AND e.key = i.key AND e.kind = 'erase' JOIN memory_deliveries w ON w.number = e.number AND w.backend = memory_deliveries.backend "
+            "AND w.state IN ('done', 'skipped') WHERE i.number = memory_deliveries.number) END",
+            (self._clock(), None if verdict == "same" else verdict, number, name, was_erased, was_erased, version, was_erased),
         ).rowcount
         if noted and repair and verdict == "missing":
             self._db.execute(
@@ -608,35 +625,35 @@ class Outbox:
 
     def _compare(
         self, tenant: str, name: str, backend: Backend, number: int, since: str
-    ) -> tuple[str | None, int | None]:
-        """The verdict, or ``None`` if there is nothing to compare. If it is erased, also how often
-        that was tried."""
-        event, state, stored_id, accepted, is_erased, erasure, attempts = self._db.execute(
-            f"SELECT i.event, d.state, d.stored_id, d.accepted, {_ERASED}, w.state, w.attempts FROM memory_items i "
+    ) -> tuple[str | None, bool, int]:
+        """The verdict, or ``None`` if there is nothing to compare, whether it is erased, and how
+        often that or its delivery was tried."""
+        event, state, stored_id, accepted, attempts, is_erased, erasure, erased_attempts = self._db.execute(
+            f"SELECT i.event, d.state, d.stored_id, d.accepted, d.attempts, {_ERASED}, w.state, w.attempts FROM memory_items i "
             "LEFT JOIN memory_deliveries d ON d.number = i.number AND d.backend = ?1 "
             "LEFT JOIN memory_items e ON e.tenant = i.tenant AND e.key = i.key AND e.kind = 'erase' "
             "LEFT JOIN memory_deliveries w ON w.number = e.number AND w.backend = ?1 WHERE i.number = ?2",
             (name, number),
         ).fetchone()
         if stored_id is None or (erasure not in ("done", "skipped") if is_erased else state != "done"):
-            return None, None
+            return None, bool(is_erased), 0
         if is_erased:
             copies = self._db.execute(
                 "SELECT stored_id FROM memory_copies WHERE number = ? AND backend = ?", (number, name)
             ).fetchall()
             for (copy,) in [(stored_id,), *copies]:
                 if self._fetch(tenant, name, backend, copy, since) is not None:
-                    return "left_over", attempts
-            return "same", attempts
+                    return "left_over", True, erased_attempts
+            return "same", True, erased_attempts
         stored = self._fetch(tenant, name, backend, stored_id, since)
         if stored is None:
-            return "missing", None
+            return "missing", False, attempts
         try:
             same = accepted or _written(stored) == event
         except (AttributeError, KeyError, TypeError, ValueError):
             same = False
         # As text, since `True == 1` in Python.
-        return ("same" if same else "different"), None
+        return ("same" if same else "different"), False, attempts
 
     def _fetch(self, tenant: str, name: str, backend: Backend, stored_id: str, since: str) -> Mapping[str, Any] | None:
         for attempt in range(_FETCH_ATTEMPTS):

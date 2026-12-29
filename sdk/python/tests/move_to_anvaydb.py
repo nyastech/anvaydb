@@ -312,13 +312,13 @@ class Move:
         texts = Counter(event["text"] for event in kept.values())
         there = Counter(event["request"]["content"]["text"] for event in self.server.events(tenant, self.folder / f"export-{tenant}"))
         old = Counter(event["text"] for (owner, _), event in self.incumbent.stored.items() if owner == tenant)
-        contents = db.execute("SELECT COUNT(*) FROM memory_items WHERE tenant = ? AND kind = 'event' AND event IS NOT NULL",
-                              (tenant,)).fetchone()[0]
+        contents = {key for (key,) in db.execute(
+            "SELECT key FROM memory_items WHERE tenant = ? AND kind = 'event' AND event IS NOT NULL", (tenant,))}
         return {
             "kept": len(kept), "erased": len(erased),
             "lost": (texts - there).total() + (texts - old).total(),
             # More than there should be: stored twice, erased and still there, or never committed.
-            "extra": (there - texts).total() + (old - texts).total() + abs(contents - len(kept)),
+            "extra": (there - texts).total() + (old - texts).total() + len(contents ^ set(kept)),
             "twice": sum(times > 1 for (owner, _), times in self.incumbent.times.items() if owner == tenant),
         }
 
