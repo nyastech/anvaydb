@@ -3,6 +3,8 @@
 
 mod socket;
 
+use std::collections::BTreeSet;
+
 use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp};
 use anvay_storage::{Store, StoreError};
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,9 @@ pub use self::socket::{AccessSocket, ask_server};
 
 /// The demo profile sets the access of this one at each start.
 pub const DEMO_TENANT: Uuid = Uuid::from_u128(0xde30);
+
+/// What one command may grant or withdraw. All of it is one write.
+const MAX_GRANTS: usize = 10_000;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -88,8 +93,7 @@ fn check_end(until: Option<Timestamp>, now: Timestamp) -> Result<(), Refusal> {
 }
 
 fn list(store: &Store, tenant: Uuid) -> Result<Value, Refusal> {
-    let credentials = store.credentials(tenant).map_err(failed)?;
-    let grants = store.grants(tenant).map_err(failed)?;
+    let (credentials, grants) = store.access(tenant).map_err(failed)?;
     let credentials = credentials.iter().map(|each| {
         json!({
             "credential": each.id, "actor": each.principal, "until": time(each.expires_at),
@@ -118,6 +122,19 @@ fn list_all(store: &Store, wanted: Option<Uuid>) -> Result<Value, Refusal> {
     Ok(json!({ "tenants": tenants.collect::<Result<Vec<_>, _>>()? }))
 }
 
+fn grant(
+    store: &Store, tenant: Uuid, actor: &Principal, places: BTreeSet<(ScopePath, Action)>,
+    until: Option<Timestamp>,
+) -> Result<Value, Refusal> {
+    let grant = |(scope, action)| {
+        let principal = actor.clone();
+        Grant { principal, scope, action, expires_at: until, revoked: false }
+    };
+    let grants: Vec<_> = places.into_iter().map(grant).collect();
+    store.put_grants(tenant, &grants).map_err(failed)?;
+    Ok(json!({ "tenant": tenant, "actor": actor, "granted": grants.len() }))
+}
+
 /// Makes a token. Only its hash is stored, so this is the only time that it can be seen.
 fn issue(
     store: &Store, tenant: Uuid, actor: &Principal, until: Option<Timestamp>, now: Timestamp,
@@ -143,18 +160,18 @@ fn issue(
     }))
 }
 
-/// One for each action in each scope.
-fn grants(
-    actor: &Principal, scopes: &[ScopePath], actions: &[Action], until: Option<Timestamp>,
-) -> Vec<Grant> {
-    let grant = |scope: &ScopePath, action| Grant {
-        principal: actor.clone(),
-        scope: scope.clone(),
-        action,
-        expires_at: until,
-        revoked: false,
-    };
-    scopes.iter().flat_map(|scope| actions.iter().map(move |each| grant(scope, *each))).collect()
+/// Each action in each scope, once.
+fn places(
+    scopes: Vec<ScopePath>, actions: Vec<Action>,
+) -> Result<BTreeSet<(ScopePath, Action)>, Refusal> {
+    // First, or a short command with many repetitions could fill the memory of the server.
+    let scopes: BTreeSet<_> = scopes.into_iter().collect();
+    let actions: BTreeSet<_> = actions.into_iter().collect();
+    if scopes.len().saturating_mul(actions.len()) > MAX_GRANTS {
+        return Err(format!("one command can change at most {MAX_GRANTS} grants"));
+    }
+    let pairs = |scope: ScopePath| actions.iter().map(move |action| (scope.clone(), *action));
+    Ok(scopes.into_iter().flat_map(pairs).collect())
 }
 
 /// How many changes a restore would not know yet, if this store has backups. It never fails,
@@ -186,15 +203,13 @@ fn run(store: &Store, command: AccessCommand, now: Timestamp) -> Result<Value, S
         AccessCommand::List { tenant } => list_all(store, tenant),
         AccessCommand::NewTenant => Ok(json!({ "tenant": store.create_tenant().map_err(failed)? })),
         AccessCommand::Grant { tenant, actor, scopes, actions, until } => {
-            let tenant = chosen(tenant)?;
             check_end(until, now)?;
-            let grants = grants(&actor, &scopes, &actions, until);
-            store.put_grants(tenant, &grants).map_err(failed)?;
-            Ok(json!({ "tenant": tenant, "actor": actor, "granted": grants.len() }))
+            grant(store, chosen(tenant)?, &actor, places(scopes, actions)?, until)
         }
         AccessCommand::Withdraw { tenant, actor, scopes, actions } => {
             let tenant = chosen(tenant)?;
-            store.withdraw_grants(tenant, &actor, &scopes, &actions).map_err(failed)?;
+            let places = places(scopes, actions)?;
+            store.withdraw_grants(tenant, &actor, &places).map_err(failed)?;
             Ok(json!({ "tenant": tenant, "actor": actor, "withdrawn": true }))
         }
         AccessCommand::Issue { tenant, actor, until } => {

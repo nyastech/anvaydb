@@ -1,8 +1,9 @@
 //! What an operator needs to see and change access. Each change is made as a whole or not at all.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp};
+use rocksdb::Snapshot;
 use uuid::Uuid;
 
 use super::{credential_key, grant_key, hash};
@@ -51,34 +52,30 @@ impl Store {
         name(&credential_key(&hash(token)))
     }
 
-    fn credential_rows(&self, tenant: Uuid) -> Result<Vec<Row<Credential>>, StoreError> {
-        let mut rows = self.scan(ACCESS, &Key::global(Kind::Credential).into_bytes())?;
+    fn credential_rows(
+        &self, view: &Snapshot<'_>, tenant: Uuid,
+    ) -> Result<Vec<Row<Credential>>, StoreError> {
+        let mut rows = self.scan_at(view, ACCESS, &Key::global(Kind::Credential).into_bytes())?;
         rows.retain(|(_, record): &Row<Credential>| record.tenant == tenant);
         Ok(rows)
     }
 
-    /// Every credential of a tenant, also those that were withdrawn.
+    /// All access that a tenant has at one moment, also what was withdrawn.
     ///
     /// # Errors
-    /// Fails if they cannot be read.
-    pub fn credentials(&self, tenant: Uuid) -> Result<Vec<CredentialInfo>, StoreError> {
+    /// Fails if it cannot be read.
+    pub fn access(&self, tenant: Uuid) -> Result<(Vec<CredentialInfo>, Vec<Grant>), StoreError> {
+        let view = self.snapshot();
         let info = |(key, record): Row<Credential>| CredentialInfo {
             id: name(&key),
             principal: record.principal,
             expires_at: record.expires_at,
             revoked: record.revoked,
         };
-        Ok(self.credential_rows(tenant)?.into_iter().map(info).collect())
-    }
-
-    /// Every grant of a tenant, also those that were withdrawn.
-    ///
-    /// # Errors
-    /// Fails if they cannot be read.
-    pub fn grants(&self, tenant: Uuid) -> Result<Vec<Grant>, StoreError> {
-        let rows: Vec<Row<Grant>> =
-            self.scan(ACCESS, &Key::tenant(Kind::Grant, tenant).into_bytes())?;
-        Ok(rows.into_iter().map(|(_, grant)| grant).collect())
+        let credentials = self.credential_rows(&view, tenant)?.into_iter().map(info).collect();
+        let prefix = Key::tenant(Kind::Grant, tenant).into_bytes();
+        let grants: Vec<Row<Grant>> = self.scan_at(&view, ACCESS, &prefix)?;
+        Ok((credentials, grants.into_iter().map(|(_, grant)| grant).collect()))
     }
 
     fn grants_of(
@@ -127,23 +124,17 @@ impl Store {
         })
     }
 
-    /// Withdraws the grants of an actor for these actions in each of these scopes. Those that are
+    /// Withdraws the grants of an actor for each of these actions in its scope. Those that are
     /// withdrawn already stay so, so that this can be repeated.
     ///
     /// # Errors
     /// Fails with [`StoreError::Denied`] if one of them was never made, and then changes none.
     pub fn withdraw_grants(
-        &self, tenant: Uuid, principal: &Principal, scopes: &[ScopePath], actions: &[Action],
+        &self, tenant: Uuid, principal: &Principal, places: &BTreeSet<(ScopePath, Action)>,
     ) -> Result<(), StoreError> {
-        let mut keys: Vec<_> = scopes
-            .iter()
-            .flat_map(|scope| actions.iter().map(move |action| (scope, *action)))
-            .map(|(scope, action)| grant_key(tenant, principal, scope, action))
-            .collect();
-        keys.sort_unstable();
-        keys.dedup();
         self.change_access_if_any(|changes| {
-            for key in keys {
+            for (scope, action) in places {
+                let key = grant_key(tenant, principal, scope, *action);
                 let mut grant: Grant = self.get(ACCESS, &key)?.ok_or(StoreError::Denied)?;
                 if !grant.revoked {
                     grant.revoked = true;
@@ -160,7 +151,7 @@ impl Store {
     /// Fails with [`StoreError::Denied`] if the tenant has none with this name, or several.
     pub fn withdraw_credential(&self, tenant: Uuid, id: &str) -> Result<(), StoreError> {
         self.change_access_if_any(|changes| {
-            let mut rows = self.credential_rows(tenant)?;
+            let mut rows = self.credential_rows(&self.snapshot(), tenant)?;
             rows.retain(|(key, _)| name(key) == id);
             let [(key, record)] = rows.as_mut_slice() else { return Err(StoreError::Denied) };
             if !record.revoked {
@@ -180,7 +171,7 @@ impl Store {
     ) -> Result<Removed, StoreError> {
         let mut removed = Removed { credentials: 0, grants: 0 };
         self.change_access_if_any(|changes| {
-            let mut credentials = self.credential_rows(tenant)?;
+            let mut credentials = self.credential_rows(&self.snapshot(), tenant)?;
             credentials.retain(|(_, record)| record.principal == *principal);
             let grants = self.grants_of(tenant, principal)?;
             if credentials.is_empty() && grants.is_empty() {

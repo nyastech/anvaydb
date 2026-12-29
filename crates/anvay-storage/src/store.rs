@@ -461,9 +461,15 @@ impl Store {
     pub(crate) fn scan<T: DeserializeOwned>(
         &self, family: &str, prefix: &[u8],
     ) -> Result<Vec<Row<T>>, StoreError> {
+        self.scan_at(&self.snapshot(), family, prefix)
+    }
+
+    pub(crate) fn scan_at<T: DeserializeOwned>(
+        &self, view: &Snapshot<'_>, family: &str, prefix: &[u8],
+    ) -> Result<Vec<Row<T>>, StoreError> {
         let start = IteratorMode::From(prefix, Direction::Forward);
         let mut found = Vec::new();
-        for entry in self.db.iterator_cf(self.family(family)?, start) {
+        for entry in view.iterator_cf(self.family(family)?, start) {
             let (key, value) = entry?;
             if !key.starts_with(prefix) {
                 break;

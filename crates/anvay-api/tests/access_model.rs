@@ -277,6 +277,53 @@ fn no_token_survives_the_removal_of_its_actor() {
 }
 
 #[test]
+fn a_command_with_many_repetitions_or_grants_is_no_burden() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let tenant = Some(store.create_tenant().unwrap());
+    let run = |scopes: Vec<ScopePath>, actions: &[Action]| {
+        let (actor, actions) = (actor(0), actions.to_vec());
+        let command = AccessCommand::Grant { tenant, actor, scopes, actions, until: None };
+        run_access_command(&store, command, Timestamp::from_micros(1))
+    };
+    // All pairs of these would be 1.6 billion.
+    let done = run(vec![scope(0); 20_000], &ACTIONS.repeat(10_000)).unwrap();
+    assert_eq!(done["granted"], 8);
+    let many =
+        |count| (0..count).map(|n| ScopePath::parse(&format!("org:o/ws:{n}")).unwrap()).collect();
+    assert!(run(many(1_251), &ACTIONS).unwrap_err().contains("at most 10000"));
+    assert_eq!(run(many(1_250), &ACTIONS).unwrap()["granted"], 10_000);
+}
+
+#[test]
+fn a_list_shows_one_moment() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let tenant = store.create_tenant().unwrap();
+    let run = |command| run_access_command(&store, command, Timestamp::from_micros(1)).unwrap();
+    let ended = AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        threads.spawn(|| {
+            for _ in 0..200 {
+                let (scopes, actions) = (vec![scope(0)], vec![Action::Capture]);
+                let (tenant, actor) = (Some(tenant), actor(0));
+                let named = actor.clone();
+                run(AccessCommand::Grant { tenant, actor: named, scopes, actions, until: None });
+                run(AccessCommand::Issue { tenant, actor: actor.clone(), until: None });
+                run(AccessCommand::Remove { tenant, actor });
+            }
+            ended.store(true, Ordering::Relaxed);
+        });
+        while !ended.load(Ordering::Relaxed) {
+            let (credentials, grants) = store.access(tenant).unwrap();
+            // The grant is made before each token and withdrawn with it.
+            let is_live = credentials.iter().any(|each| !each.revoked);
+            assert!(!is_live || grants.iter().any(|grant| !grant.revoked));
+        }
+    });
+}
+
+#[test]
 fn only_what_still_worked_is_counted_as_removed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path(), Options::default()).unwrap();

@@ -1,10 +1,10 @@
 //! A running server has the store to itself, so commands reach it through a socket in the data
 //! directory. Only the user of the server, and root, can use it.
 
-use std::fs::{Permissions, metadata, remove_file, set_permissions};
+use std::fs::{Permissions, metadata, remove_file, set_permissions, symlink_metadata};
 use std::io::{ErrorKind, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -52,9 +52,9 @@ impl AccessSocket {
 
     fn bind(data_dir: &Path) -> std::io::Result<Self> {
         let path = data_dir.join(NAME);
-        match remove_file(&path) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-            _ => {}
+        // Anything else with this name is not the server's to remove. Binding fails then.
+        if symlink_metadata(&path).is_ok_and(|found| found.file_type().is_socket()) {
+            remove_file(&path)?;
         }
         let listener = UnixListener::bind(&path)?;
         set_permissions(&path, Permissions::from_mode(0o600))?;
@@ -175,6 +175,19 @@ mod tests {
         let mut reply = Vec::new();
         let _ = stream.read_to_end(&mut reply).await;
         String::from_utf8(reply).unwrap()
+    }
+
+    #[tokio::test]
+    async fn another_file_with_the_name_of_the_socket_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(NAME);
+        std::fs::write(&path, "mine").unwrap();
+        assert!(AccessSocket::open(dir.path()).is_none());
+        assert_eq!(std::fs::read(&path).unwrap(), b"mine");
+        remove_file(&path).unwrap();
+        // One that a killed server left is replaced.
+        drop(AccessSocket::open(dir.path()).unwrap());
+        assert!(AccessSocket::open(dir.path()).is_some());
     }
 
     #[tokio::test]
