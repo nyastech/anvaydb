@@ -23,6 +23,7 @@ from time import monotonic, sleep
 from unittest import mock
 from xml.sax.saxutils import quoteattr
 
+import models
 import run
 import score
 import synthetic
@@ -301,22 +302,42 @@ def vectors_are_checked_like_in_the_server(_: Path) -> None:
             good = {"index": 0, "embedding": [0.5, 1]}
             for other, usable in (
                 ({"index": 1}, True), ({}, False), ({"index": 2}, False), ({"index": None}, False),
-                *(({"index": 1, "embedding": each}, False) for each in ([1], [0, 0], [math.nan, 1], [None, 1], None)),
+                ({"index": 1.0}, False), ({"index": True}, False), ({"index": 1, "embedding": [1, 0]}, True),
+                *(({"index": 1, "embedding": each}, False) for each in (
+                    [1], [0, 0], [math.nan, 1], [None, 1], None, [True, 1], [1e100, 1], [1e-60, 0], ["1", 1],
+                )),
             ):
                 content = json.dumps({"data": [good | other, good]}).encode()
                 require(gateway.has_vectors(body, content) == usable, other)
-            meter, now = gateway.meter(), monotonic()
-            require(meter.delivered(1) is None, "no call")
-            meter.calls = [Call(now - 9, 0.7, True), Call(now, None)]
-            require((meter.delivered(1), meter.delivered(0.5), meter.delivered(1, now - 1)) == (True, False, None), "the newest call")
-            meter.calls = [Call(now - 9, 0.7, True), Call(now - 5, None)]
-            require(meter.delivered(1) is False, "a call that hangs")
+            meter, now = gateway.meter(["ready", "why"]), monotonic()
+            body = lambda *texts: json.dumps({"input": texts}).encode()
+            require([meter.begin(now, body(*each)).within for each in (["why"], ["why", "a"], ["a"])] == [0.5, 29, 29], "limits")
+            why, batch = lambda *more: Call(now - 5, frozenset(["why"]), 0.5, *more), lambda *more: Call(now - 4, frozenset("ab"), 29, *more)
+            one = Call(now - 3, frozenset("a"), 29, 1, True)
+            for calls, all_of_them, of_question in (
+                ([], None, None), ([why(0.4, True)], True, True), ([why(0.7, True)], False, False), ([why()], False, False),
+                ([batch(1, True)], True, None), ([batch()], None, None),
+                # What fails stays known while it is tried again, and is not hidden by what works.
+                ([batch(1, False), batch()], False, None), ([batch(1, False), one], False, None),
+                ([batch(1, False), one, batch(1, True)], True, None),
+            ):
+                meter.calls = calls
+                require((meter.delivered(), meter.delivered("why")) == (all_of_them, of_question), calls)
+            meter.calls = [why(0.1, True)]
+            require(meter.delivered("why", now - 1) is None, "an earlier call")
         finally:
             gateway.close()
 
 
 def slow_replies_are_too_late(_: Path) -> None:
     """Each byte comes in time, but not all of them."""
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        # As if finding the address had taken all of the time: nothing would end the reply any more.
+        connected: list = []
+        request = urllib.request.Request(f"http://127.0.0.1:{listener.getsockname()[1]}", b"{}")
+        request.timeout = 1
+        refused(urllib.error.URLError, lambda: models._Http(connected, monotonic()).http_open(request))
+        require(not connected, "it goes on with a connection that came too late")
     start, rest = b"HTTP/1.1 200 OK\r\n", b"Content-Length: 40\r\n\r\n"
     for at_once, slowly in ((start + rest, b" " * 40), (start + b"X: ", b"a" * 40 + b"\r\n" + rest)):
         with socket.create_server(("127.0.0.1", 0)) as listener, tempfile.TemporaryDirectory() as folder:

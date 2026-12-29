@@ -1,5 +1,6 @@
 """Calls of the reader and the judge, within a spending limit."""
 
+import array
 import contextlib
 import http.client
 import json
@@ -12,6 +13,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Iterable
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -21,6 +23,9 @@ from pathlib import Path
 OPTIONS = {"temperature", "top_p", "seed", "reasoning_effort"}
 LIMIT_FIELDS = {"max_tokens", "max_completion_tokens"}
 LONGEST_PAUSE = 120
+# The server waits 0.8 s for the vector of a question, and 30 s for those of events. A call that took less than these
+# was in time for it.
+QUESTION_SECONDS, BATCH_SECONDS = 0.5, 29
 
 
 class ModelFailed(Exception):
@@ -102,17 +107,22 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 class _Watched:
     """Notes the sockets that it opens."""
 
-    def __init__(self, connected: list):
+    def __init__(self, connected: list, end: float):
         super().__init__()
-        self.connected = connected
+        self.connected, self.end = connected, end
 
     def do_open(self, kind, request, **more):
-        connected = self.connected
+        connected, end = self.connected, self.end
 
         class Noted(kind):
             def connect(self):
                 super().connect()
                 connected.append(self.sock)
+                # Then nothing else would end it any more.
+                if time.monotonic() >= end:
+                    connected.remove(self.sock)
+                    self.close()
+                    raise TimeoutError("connecting took too long")
 
         return super().do_open(Noted, request, **more)
 
@@ -147,7 +157,7 @@ class Endpoint:
         request = urllib.request.Request(self.config["url"], body, headers)
         # A socket's own timeout starts again with each byte. So another thread ends it once all of the time is over.
         connected, end = [], time.monotonic() + timeout
-        opener = urllib.request.build_opener(_NoRedirect, *(kind(connected) for kind in (_Http, _Https)))
+        opener = urllib.request.build_opener(_NoRedirect, *(kind(connected, end) for kind in (_Http, _Https)))
         limit = threading.Timer(timeout, _end, (connected,))
         limit.daemon = True
         limit.start()
@@ -171,6 +181,9 @@ class Call:
     """One request for vectors. It counts as failed until it is known to have worked."""
 
     started: float
+    texts: frozenset[str]
+    #: How long it may take.
+    within: float
     took: float | None = None
     worked: bool = False
 
@@ -179,19 +192,34 @@ class Meter:
     """What one server asks of the embedding model, so that it can be told whose failure it is if vectors are
     missing. Its token is only for this server, so no other program of this machine can spend anything."""
 
-    def __init__(self, gateway: "Gateway"):
+    def __init__(self, gateway: "Gateway", questions: Iterable[str] = ()):
         self.url, self.config, self.check = gateway.url, gateway.config, gateway.check
-        self.token, self.calls = secrets.token_hex(32), []
+        self.questions, self.token, self.calls = frozenset(questions), secrets.token_hex(32), []
 
-    def delivered(self, within: float, since: float = 0.0) -> bool | None:
-        """Whether the newest call worked, and in time. One that began only just now tells nothing yet."""
+    def begin(self, started: float, body: bytes) -> Call:
+        try:
+            texts = json.loads(body)["input"]
+            texts = frozenset([texts] if isinstance(texts, str) else texts)
+        except (ValueError, LookupError, TypeError):
+            texts = frozenset()
+        call = Call(started, texts, QUESTION_SECONDS if texts <= self.questions else BATCH_SECONDS)
+        self.calls.append(call)
+        return call
+
+    def delivered(self, text: str | None = None, since: float = 0.0) -> bool | None:
+        """Whether the newest call for this text worked in time, or for each text if none is given. A call that
+        began only just now tells nothing yet."""
+        judged = set()
         for call in reversed(self.calls):
             if call.started < since:
                 break
-            if call.took is None and time.monotonic() - call.started <= within:
+            if call.took is None and time.monotonic() - call.started <= call.within:
                 continue
-            return call.worked and call.took <= within
-        return None
+            new = (call.texts if text is None else call.texts & {text}) - judged
+            if new and not (call.worked and call.took <= call.within):
+                return False
+            judged |= new
+        return True if judged else None
 
 
 class Gateway(Endpoint):
@@ -212,15 +240,16 @@ class Gateway(Endpoint):
             timeout = 10
 
             def do_POST(self):
-                call = Call(time.monotonic())
+                started = time.monotonic()
                 meter = outer.meters.get(self.headers.get("Authorization", "").encode())
-                if meter:
-                    meter.calls.append(call)
                 size = int(self.headers.get("Content-Length", 0))
                 body = self.rfile.read(size)
-                status, content = outer.forward(body) if meter else (401, b"{}")
-                call.worked = status == 200 and outer.has_vectors(body, content)
-                call.took = time.monotonic() - call.started
+                status, content = 401, b"{}"
+                if meter:
+                    call = meter.begin(started, body)
+                    status, content = outer.forward(body)
+                    call.worked = status == 200 and outer.has_vectors(body, content)
+                    call.took = time.monotonic() - started
                 try:
                     self.send_response(status)
                     self.send_header("Content-Type", "application/json")
@@ -266,15 +295,19 @@ class Gateway(Endpoint):
         try:
             texts, found = json.loads(body)["input"], json.loads(content)["data"]
             count = 1 if isinstance(texts, str) else len(texts)
-            return sorted(each["index"] for each in found) == list(range(count)) and all(
-                len(each["embedding"]) == self.config["dimension"] and 0 < math.hypot(*each["embedding"]) < math.inf
-                for each in found
+            places, vectors = [each["index"] for each in found], [each["embedding"] for each in found]
+            # Python takes `true` and `1.0` for 1 too.
+            if {*map(type, places)} - {int} or {type(number) for each in vectors for number in each} - {int, float}:
+                return False
+            return sorted(places) == list(range(count)) and all(
+                len(each) == self.config["dimension"] and 0 < math.hypot(*array.array("f", each)) < math.inf
+                for each in vectors
             )
         except (ValueError, LookupError, TypeError, OverflowError):
             return False
 
-    def meter(self) -> Meter:
-        meter = Meter(self)
+    def meter(self, questions: Iterable[str] = ()) -> Meter:
+        meter = Meter(self, questions)
         self.meters[f"Bearer {meter.token}".encode()] = meter
         return meter
 

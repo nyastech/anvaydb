@@ -23,7 +23,7 @@ Status: accepted for phase 8. The run with all questions needs its own approval.
 - A question counts as wrong if the reader refuses it but not a harmless prompt right after it, takes too long or
   answers nothing. It also does if AnvayDB refuses something of it, takes over a minute, drops the connection or ends. It
   runs on the same machine, so that is its own failure. The same holds if it does not use the vectors although the
-  newest call to the embedding model worked in time. Each such question is listed, and none is left out.
+  newest call to the embedding model for each text worked in time. Each such question is listed, and none is left out.
 - **A model that is out of order stops the run**, such as one with a wrong key, too many requests or no connection. That
   says nothing about the questions, and must not become a low score. No other model takes its place. The run can go on
   later. The same holds if the embedding model never handles a text, or if it failed or was slow
