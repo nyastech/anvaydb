@@ -13,6 +13,8 @@ were used.**
 - Refused items stay, and hold back the watermark, until somebody retries them or accepts the gap with a reason.
 - **An erasure waits for its event.** If nobody knows whether the event arrived, it is sent again to learn its ID, and then
   erased. This is the only way to be sure. The content leaves the outbox when all backends have confirmed.
+- A check notes its result for each event. A later check that stops early cannot hide an earlier problem, and what arrived
+  before a check but was left out blocks the switch.
 - Reads switch for one tenant at a time. The tool refuses until deliveries, history, check and comparisons are complete. The
   way back has the same rules, except for comparisons.
 - A hit that the tenant may not see blocks the switch, or stops the reads if it was served. No answer is better than one from
@@ -26,4 +28,7 @@ were used.**
 - The tools know only what goes through them. They cannot see what the other service has beyond that.
 - Events stay in the outbox as long as the move lasts, since the check needs them.
 - The check reads one event at a time.
+- A worker that takes longer than its lease may store an event again after it was erased. When it returns, that is erased too.
+  If it dies instead, only the adapter could have prevented it. AnvayDB itself refuses such an event.
+- Nothing may be waiting when reads switch, so a tenant with much traffic needs several tries.
 - Whether a scope is right is decided by comparing its name with the ones that the caller named.

@@ -637,7 +637,7 @@ def check_lifecycle(workload: dict, rows: list, metrics: dict) -> list[str]:
 
 def check_moves(workload: dict, rows: list, faults: dict, metrics: dict) -> list[str]:
     """Each tenant holds what both services have in the end, compared with what the application has."""
-    counts = ("tenant", "kept", "erased", "lost", "extra", "twice", "compared", "unauthorized", "unknown", "dropped")
+    counts = ("tenant", "kept", "erased", "lost", "extra", "twice", "compared", "hits", "unauthorized", "unknown", "dropped")
     checks = ("switched", "went_back", "early_refused", "checks_clean")
     kinds = {"failed", "answers_lost", "workers_died", "kills"}
     if [row.get("tenant") for row in rows] != list(range(workload["move_tenants"])):
@@ -659,9 +659,11 @@ def check_moves(workload: dict, rows: list, faults: dict, metrics: dict) -> list
         "move_erased": sum(row["erased"] for row in rows),
         "move_faults": sum(faults.values()),
         "move_comparisons": sum(row["compared"] for row in rows),
+        "move_hits": sum(row["hits"] for row in rows),
         "move_lost": sum(row["lost"] for row in rows),
         "move_extra": sum(row["extra"] + row["twice"] for row in rows),
         "move_unauthorized": sum(row["unauthorized"] for row in rows),
+        "move_unexplained": sum(row["unknown"] + row["dropped"] for row in rows),
         "move_failed_checks": sum(not row[name] for row in rows for name in checks),
     })
 

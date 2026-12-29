@@ -17,8 +17,14 @@ def event(text, **more):
     return {"scope": SCOPE, "text": text, "observed_at": "2026-12-23T06:00:00Z", **more}
 
 
+def now():
+    return {"asked_at": time.time(), "took_ms": 3.0}
+
+
 class Service:
     """A memory service in this process, which can fail in each way that matters."""
+
+    global_ids = True
 
     def __init__(self):
         self.lock = threading.Lock()
@@ -127,7 +133,7 @@ class Moves(unittest.TestCase):
         for number in range(8):
             self.put(f"r{number}")
         self.assertEqual(self.deliver(), (8, 0))
-        self.assertEqual(self.new.calls, 5)
+        self.assertEqual(self.new.calls, 3)
         self.assertEqual(self.box.status("acme", OLD).watermark, 8)
         behind = self.box.status("acme", NEW)
         self.assertEqual((behind.waiting, behind.watermark, behind.head), (8, 0, 8))
@@ -245,8 +251,14 @@ class Moves(unittest.TestCase):
         found = self.box.reconcile("acme", NEW, self.new, repair=True)
         self.assertEqual((found.missing, found.different, found.left_over), (("a",), ("b",), ("d",)))
         self.assertFalse(found.clean)
-        self.assertEqual(self.deliver(), (0, 1))
-        self.assertEqual(self.box.reconcile("acme", NEW, self.new).missing, ())
+        # A check that stops early hides nothing.
+        early = self.box.reconcile("acme", NEW, self.new)
+        self.assertEqual((early.watermark, early.checked, early.clean), (0, 0, False))
+        self.assertEqual(self.deliver(), (0, 2))
+        found = self.box.reconcile("acme", NEW, self.new)
+        self.assertEqual((found.missing, found.different, found.left_over, found.unsolved), ((), ("b",), (), 1))
+        self.assertEqual(self.box.accept_differences("acme", NEW, reason="labels are not kept"), ["b"])
+        self.assertTrue(self.box.reconcile("acme", NEW, self.new).clean)
         # The same moment and labels, written differently.
         self.new.events["acme", ids["c"]] |= {"observed_at": "2026-12-23T07:00:00.0+01:00", "labels": []}
         self.assertNotIn("c", self.box.reconcile("acme", NEW, self.new).different)
@@ -256,7 +268,7 @@ class Moves(unittest.TestCase):
 
     def comparisons(self):
         return self.db.execute(
-            "SELECT failed, overlap, unauthorized, unknown FROM memory_comparisons ORDER BY id").fetchall()
+            "SELECT error, overlap, unauthorized, unknown FROM memory_comparisons ORDER BY id").fetchall()
 
     def test_10_a_comparison_never_disturbs_the_application(self):
         self.put("r1")
@@ -264,20 +276,20 @@ class Moves(unittest.TestCase):
         self.deliver()
         shadow = self.shadow()
         served = self.old.recall("acme", SCOPE, "note", 5)
-        shadow.compare("acme", OLD, NEW, SCOPE, "note", served, 3.0)
+        shadow.compare("acme", OLD, NEW, SCOPE, "note", served, **now())
         ids = {key: stored for (_, key), stored in self.new.ids.items()}
         self.new.answer = Found((Hit(ids["r1"], SCOPE), Hit("strange", SCOPE)), cost=0.5)
         shadow.close()
-        self.assertEqual(self.comparisons()[0][0], 0)
+        self.assertIsNone(self.comparisons()[0][0])
         shadow = self.shadow()
-        shadow.compare("acme", OLD, NEW, SCOPE, "note", served, 3.0)
-        self.assertIsNone(shadow.close())
-        self.assertEqual(self.comparisons()[-1], (0, 0.5, 0, 1))
+        shadow.compare("acme", OLD, NEW, SCOPE, "note", served, **now())
+        self.assertTrue(shadow.close())
+        self.assertEqual(self.comparisons()[-1], (None, 0.5, 0, 1))
         self.new.fail_before = True
         shadow = self.shadow()
-        shadow.compare("acme", OLD, NEW, SCOPE, "note", served, 3.0)
+        shadow.compare("acme", OLD, NEW, SCOPE, "note", served, **now())
         shadow.close()
-        self.assertEqual(self.comparisons()[-1], (1, None, 0, 0))
+        self.assertEqual(self.comparisons()[-1], ("ConnectionError", None, 0, 0))
         self.assertEqual(shadow.broken, 0)
 
         entered, go_on = threading.Event(), threading.Event()
@@ -291,11 +303,13 @@ class Moves(unittest.TestCase):
         self.new = Hangs()
         shadow = self.shadow(waiting=1)
         began = time.monotonic()
-        shadow.compare("acme", OLD, NEW, SCOPE, "note", served, 3.0)
+        shadow.compare("acme", OLD, NEW, SCOPE, "note", served, **now())
         entered.wait(10)
-        shadow.compare("acme", OLD, NEW, SCOPE, "note", served, 3.0)
-        shadow.compare("acme", OLD, NEW, SCOPE, "note", served, 3.0)
+        shadow.compare("acme", OLD, NEW, SCOPE, "note", served, **now())
+        shadow.compare("acme", OLD, NEW, SCOPE, "note", served, **now())
         self.assertLess(time.monotonic() - began, 5)
+        while not shadow.dropped and time.monotonic() - began < 10:
+            time.sleep(0.01)
         self.assertEqual(shadow.dropped, 1)
         go_on.set()
         shadow.close()
@@ -318,7 +332,7 @@ class Moves(unittest.TestCase):
         for hit in (Hit(ids["secret"], SCOPE), Hit(ids["gone"], SCOPE), Hit("x", "org:acme/dept:legal")):
             self.new.answer = Found((hit,))
             shadow = self.shadow()
-            shadow.compare("acme", OLD, NEW, SCOPE, "note", served, 1.0)
+            shadow.compare("acme", OLD, NEW, SCOPE, "note", served, **now())
             shadow.close()
             self.assertEqual(self.comparisons()[-1][2], 1)
         self.assertEqual(self.box.route("acme"), OLD)
@@ -329,11 +343,11 @@ class Moves(unittest.TestCase):
         self.new.answer = None
         # A scope that the caller named is fine.
         shadow = self.shadow()
-        shadow.compare("acme", OLD, NEW, SCOPE, "x", Found((Hit("y", "org:acme"),)), 1.0, also_allowed=["org:acme"])
+        shadow.compare("acme", OLD, NEW, SCOPE, "x", Found((Hit("y", "org:acme"),)), **now(), also_allowed=["org:acme"])
         shadow.close()
         self.assertEqual(self.box.route("acme"), OLD)
         shadow = self.shadow()
-        shadow.compare("acme", OLD, NEW, SCOPE, "x", Found((Hit("y", "org:acme"),)), 1.0)
+        shadow.compare("acme", OLD, NEW, SCOPE, "x", Found((Hit("y", "org:acme"),)), **now())
         shadow.close()
         self.assertIsNone(self.box.route("acme"))
         self.assertEqual(self.box.route("globex"), OLD)
@@ -357,7 +371,7 @@ class Moves(unittest.TestCase):
         self.assertEqual(reasons(), ["new was not reconciled lately"])
         self.new.events.clear()
         self.box.reconcile("acme", NEW, self.new, repair=True)
-        self.assertEqual(reasons(), ["new lacks 2 waiting and 0 refused items", "the last check of new found 2 problems"])
+        self.assertEqual(reasons(), ["new lacks 2 waiting and 0 refused items", "new has 2 problems that a check found"])
         self.deliver()
         self.box.reconcile("acme", NEW, self.new)
         self.now += 4000
@@ -379,10 +393,19 @@ class Moves(unittest.TestCase):
         self.deliver()
         self.box.stop_reads("acme", reason="incident")
         self.assertIsNone(self.box.route("acme"))
-        with self.assertRaises(NotReady):
+        self.box.reconcile("acme", OLD, self.old)
+        with self.assertRaises(NotReady) as refused:
             self.box.switch_reads("acme", OLD, reason="back", comparisons=0)
+        self.assertEqual(refused.exception.reasons, ["old lacks 1 waiting and 0 refused items"])
         self.old.fail_before = False
         self.deliver()
+        # What arrived before a check has to be in it, also if a later check stopped early.
+        self.now += 1
+        self.db.execute("UPDATE memory_checks SET started_at = ?", (self.now,))
+        self.db.commit()
+        with self.assertRaises(NotReady) as refused:
+            self.box.switch_reads("acme", OLD, reason="back", comparisons=0)
+        self.assertEqual(refused.exception.reasons, ["the last check of old left out 1 events"])
         self.box.reconcile("acme", OLD, self.old)
         self.box.switch_reads("acme", OLD, reason="back", comparisons=0)
         self.assertEqual(len(self.old.recall("acme", SCOPE, "note", 9).hits), 2)
@@ -423,6 +446,268 @@ class Moves(unittest.TestCase):
         self.box.enable("acme", NEW, holds_history=False)
         self.deliver()
         self.assertEqual([row[:2] for row in self.box.refused("acme", NEW)], [("r4", "erase")])
+
+    def test_08_history_that_comes_late_does_not_bring_an_event_back(self):
+        other = self.connect()
+        self.addCleanup(other.close)
+        result = []
+        self.db.execute("BEGIN IMMEDIATE")
+        self.box.erase("acme", "h1")
+
+        def backfill():
+            db = self.connect()
+            with db:
+                result.append(Outbox(db).enqueue("acme", "h1", event("note h1"), stored={OLD: "m9"}))
+            db.close()
+
+        thread = threading.Thread(target=backfill)
+        thread.start()
+        time.sleep(0.2)
+        self.db.commit()
+        thread.join()
+        self.assertEqual(result, [False])
+        # Without a transaction, both statements would count at once.
+        loose = sqlite3.connect(self.path, isolation_level=None)
+        self.addCleanup(loose.close)
+        with self.assertRaises(RuntimeError):
+            Outbox(loose).enqueue("acme", "x", event("x"))
+
+    def test_08_a_worker_that_is_too_late_leaves_no_copy(self):
+        stalled, go_on = threading.Event(), threading.Event()
+        service = self.new
+
+        class Stalls(Service):
+            def store(self, tenant, key, item):
+                stalled.set()
+                go_on.wait(10)
+                # The service forgot the key with the event.
+                service.events[tenant, "late"] = dict(item)
+                return "late"
+
+        def late():
+            db = self.connect()
+            Outbox(db, clock=lambda: self.now).deliver(NEW, Stalls(), limit=1)
+            db.close()
+
+        self.put("r1")
+        thread = threading.Thread(target=late)
+        thread.start()
+        stalled.wait(10)
+        self.deliver()
+        self.erase("r1")
+        self.deliver()
+        self.assertEqual(service.events, {})
+        go_on.set()
+        thread.join()
+        self.assertEqual(len(service.events), 1)
+        self.assertEqual(self.deliver(), (0, 1))
+        self.assertEqual(service.events, {})
+
+    def test_08_an_erasure_that_was_overtaken_is_repeated(self):
+        stalled, erased, noted = threading.Event(), threading.Event(), threading.Event()
+        service = self.new
+
+        class Stalls(Service):
+            def store(self, tenant, key, item):
+                stalled.set()
+                erased.wait(10)
+                service.events[tenant, "late"] = dict(item)
+                return "late"
+
+        def late():
+            db = self.connect()
+            Outbox(db, clock=lambda: self.now).deliver(NEW, Stalls(), limit=1)
+            db.close()
+            noted.set()
+
+        self.put("r1")
+        threading.Thread(target=late).start()
+        stalled.wait(10)
+        self.deliver()
+        self.erase("r1")
+        plain = service.erase
+
+        def erase(*words):
+            # The late worker stores it after this, and before the erasure is noted.
+            plain(*words)
+            erased.set()
+            noted.wait(10)
+
+        service.erase = erase
+        self.now += 1000
+        self.box.deliver(NEW, service, limit=1)
+        self.assertEqual(len(service.events), 1)
+        self.assertEqual(self.deliver()[1], 1)
+        self.assertEqual(service.events, {})
+
+    def test_08_an_event_that_may_be_there_is_erased_by_hand(self):
+        class Taken(Service):
+            def store(self, *words):
+                raise Refused("409 IDEMPOTENCY_KEY_TAKEN", may_be_stored=True)
+
+        self.new = Taken()
+        self.put("r1")
+        self.deliver()
+        self.erase("r1")
+        self.deliver()
+        self.assertEqual([row[:2] for row in self.box.refused("acme", NEW)], [("r1", "erase")])
+
+    def test_09_a_repair_does_not_undo_an_erasure(self):
+        self.put("r1")
+        self.deliver()
+        self.new.events.clear()
+        db = self.connect()
+        self.addCleanup(db.close)
+        test = self
+
+        class Erases(Service):
+            def fetch(self, *words):
+                with db:
+                    Outbox(db).erase("acme", "r1")
+                test.deliver_only_new()
+                return None
+
+        self.box.reconcile("acme", NEW, Erases(), repair=True)
+        self.deliver()
+        status = self.box.status("acme", NEW)
+        self.assertEqual((status.waiting, self.new.events, self.new.calls), (0, {}, 1))
+        # Something left over is erased again.
+        self.new.events["acme", "m0"] = event("note r1")
+        self.assertEqual(self.box.reconcile("acme", NEW, self.new, repair=True).left_over, ("r1",))
+        self.deliver()
+        self.assertTrue(self.box.reconcile("acme", NEW, self.new).clean)
+
+    def deliver_only_new(self):
+        db = self.connect()
+        self.now += 1000
+        Outbox(db, clock=lambda: self.now).deliver(NEW, self.new)
+        db.close()
+
+    def test_02_a_name_that_is_not_enabled_is_an_error(self):
+        for call in (
+            lambda: self.box.status("acme", "typo"), lambda: self.box.reconcile("acme", "typo", self.new),
+            lambda: self.put("r1", stored={"typo": "m1"}),
+        ):
+            with self.assertRaises(LookupError):
+                call()
+        for empty in ({"data": None}, {"text": None}):
+            with self.assertRaises(ValueError):
+                self.box.enqueue("acme", "r1", {"scope": SCOPE, "observed_at": "2026-12-23T06:00:00Z", **empty})
+        self.box.enable("acme", NEW, holds_history=False)
+        with self.assertRaises(ValueError):
+            self.box.enable("acme", NEW, holds_history=True)
+
+    def test_03_a_tenant_whose_requests_fail_does_not_hold_up_others(self):
+        class Rejects(Service):
+            def store(self, tenant, *words):
+                if tenant == "acme":
+                    raise PermissionError
+                return super().store(tenant, *words)
+
+        self.new = Rejects()
+        self.enable("globex")
+        for number in range(20):
+            self.put(f"r{number}")
+        self.put("g1", "globex")
+        self.assertEqual(self.deliver()[1], 1)
+
+    def test_11_what_was_served_is_checked_whatever_the_other_does(self):
+        self.enable("globex")
+        self.put("mine")
+        self.put("secret", "globex")
+        self.put("gone")
+        self.deliver()
+        self.erase("gone")
+        before = time.time()
+        self.box._clock = time.time
+        self.box.deliver(OLD, self.old)
+        ids = {key: stored for (_, key), stored in self.old.ids.items()}
+        go_on = threading.Event()
+
+        class Hangs(Service):
+            def recall(self, *words):
+                go_on.wait(10)
+                return Found(())
+
+        def serve(stored, asked_at, expected, global_ids=True):
+            self.old.global_ids, self.new = global_ids, Hangs()
+            shadow = self.shadow(waiting=1)
+            for _ in range(3):
+                shadow.compare("acme", OLD, NEW, SCOPE, "x", Found((Hit(ids["mine"], SCOPE),)), **now())
+            shadow.compare("acme", OLD, NEW, SCOPE, "x", Found((Hit(stored, SCOPE),)), asked_at=asked_at, took_ms=1)
+            deadline = time.monotonic() + 2
+            while self.box.route("acme") != expected and time.monotonic() < deadline:
+                time.sleep(0.01)
+            time.sleep(0.1)
+            self.assertEqual(self.box.route("acme"), expected)
+            go_on.set()
+            self.assertTrue(shadow.close())
+            go_on.clear()
+            with self.db:
+                self.db.execute("DELETE FROM memory_reads WHERE backend IS NULL")
+
+        # It was erased after the answer, or the ID means something else for this tenant.
+        serve(ids["gone"], before - 1, OLD)
+        serve(ids["secret"], time.time(), OLD, global_ids=False)
+        serve(ids["gone"], time.time(), None)
+        serve(ids["secret"], time.time(), None)
+
+    def test_10_a_connection_that_fails_does_not_block(self):
+        def fails():
+            raise sqlite3.OperationalError
+
+        shadow = Shadow(fails, {OLD: self.old, NEW: self.new}, waiting=1)
+        for _ in range(5):
+            shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now())
+        self.assertTrue(shadow.close(10))
+        self.assertEqual(shadow.broken, 5)
+
+    def test_13_a_check_from_before_the_switch_does_not_count(self):
+        self.box.close_history("acme", gaps=[])
+        self.put("r1")
+        self.deliver()
+        for name, service in ((OLD, self.old), (NEW, self.new)):
+            self.box.reconcile("acme", name, service)
+        self.now += 1
+        self.box.switch_reads("acme", NEW, reason="move", comparisons=0)
+        with self.assertRaises(NotReady) as refused:
+            self.box.switch_reads("acme", OLD, reason="back", comparisons=0)
+        self.assertEqual(refused.exception.reasons, ["old was not reconciled lately"])
+
+    def test_14_a_check_from_before_does_not_count_after_a_return(self):
+        self.box.close_history("acme", gaps=[])
+        self.put("r1")
+        self.deliver()
+        self.box.reconcile("acme", NEW, self.new)
+        self.box.disable("acme", NEW)
+        self.new.events.clear()
+        self.box.enable("acme", NEW, holds_history=False)
+        with self.assertRaises(NotReady) as refused:
+            self.box.switch_reads("acme", NEW, reason="move", comparisons=0)
+        self.assertEqual(refused.exception.reasons, ["new was not reconciled lately"])
+
+    def test_09_a_request_that_fails_once_does_not_end_a_check(self):
+        self.put("r1")
+        self.deliver()
+
+        class Flaky(Service):
+            def fetch(self, *words):
+                self.calls += 1
+                if self.calls < 3:
+                    raise ConnectionError
+                return super().fetch(*words)
+
+        flaky = Flaky()
+        flaky.events = self.new.events
+        self.assertTrue(self.box.reconcile("acme", NEW, flaky).clean)
+
+    def test_08_erased_content_is_not_left_in_the_file(self):
+        with self.db:
+            self.box.enqueue("acme", "r1", event("quagga" * 5000))
+        self.deliver()
+        self.erase("r1")
+        self.deliver()
+        self.assertNotIn(b"quaggaquagga", self.path.read_bytes())
 
 
 if __name__ == "__main__":

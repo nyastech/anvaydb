@@ -19,8 +19,14 @@ Set up AnvayDB as in [the example for one server](../deploy/single-host/README.m
 
 ## 1. Write the adapter
 Write a class with the four methods of `anvaydb.migration.Backend` for the service that you leave. The most important one is
-`store`: **it is called again if the first answer was lost, and must not store the event twice then.** AnvayDB has
-`AnvayBackend`. Give its tokens `capture`, `lookup`, `recall` and `erase`.
+`store`: **it is called again if the first answer was lost, and must not store the event twice then.** `fetch` has to return all
+that was stored, or everything counts as different.
+
+AnvayDB has one, with a client for each tenant. The tokens need `capture`, `lookup`, `recall` and `erase`:
+
+```python
+anvay_backend = AnvayBackend({"acme": Client("http://127.0.0.1:3141", os.environ["ACME_ANVAY_TOKEN"])})
+```
 
 ## 2. Store in both
 ```python
@@ -29,11 +35,14 @@ from anvaydb.migration import Outbox
 
 connection = sqlite3.connect("app.db", timeout=10)
 outbox = Outbox(connection)
+
+# Once, when you set this up:
 outbox.create_tables()
 outbox.enable("acme", "cortexdb", holds_history=True)
 outbox.enable("acme", "anvaydb", holds_history=False)
 outbox.start_reads("acme", "cortexdb")
 
+# For each review:
 with connection:  # One transaction: both are stored, or neither.
     connection.execute("INSERT INTO reviews (id, text) VALUES (?, ?)", (review_id, text))
     outbox.enqueue("acme", review_id, {
@@ -44,7 +53,8 @@ with connection:  # One transaction: both are stored, or neither.
 
 To erase, call `outbox.erase("acme", review_id)` in the transaction that deletes the review. **From now on store and erase only
 through the outbox,** or the two services drift apart. Keys and scopes stay in the outbox after an erasure, so put nothing
-personal in them.
+personal in them. What was erased is overwritten in the database file, but copies in a write-ahead log or in your backups stay
+until those are replaced.
 
 Run `deliver` again and again in a process of its own for each backend, with a connection of its own:
 
@@ -65,10 +75,13 @@ is a gap that stays.
 Call `enqueue` for each old event, with its ID in the old service, so that it is not sent there again:
 
 ```python
-outbox.enqueue("acme", old.key, event, stored={"cortexdb": old.id})
+for old in history:
+    with connection:
+        outbox.enqueue("acme", old.key, old.event, stored={"cortexdb": old.id})
 ```
 
-You can repeat this. An event that was erased meanwhile is not added again. At the end, say what could not be had:
+`old.event` has the same form as above. You can repeat this. An event that was erased meanwhile is not added again. At the
+end, say what could not be had:
 
 ```python
 outbox.close_history("acme", gaps=["runs before May 2026"])
@@ -79,20 +92,28 @@ outbox.close_history("acme", gaps=["runs before May 2026"])
 found = outbox.reconcile("acme", "anvaydb", anvay_backend, repair=True)
 ```
 
-This reads each event back and compares it. `missing` are sent again with `repair`. Look into `different` and `left_over`
-yourself. Then check again until `found.clean`. **It cannot find what the outbox does not know,** so compare the number of
-reviews with your application too.
+This reads each event back and compares it. With `repair`, what is `missing` is sent again, and what is `left_over` after an
+erasure is erased again. Let `deliver` do that, and check once more until `found.clean`. A problem counts until a check finds it
+solved.
+
+Look into `different` yourself. If the old service just keeps less than it got, `accept_differences` accepts all that the
+check found, with a reason. **Events that you accept are never compared again.** **The check cannot find what the outbox does
+not know,** so compare the number of reviews with your application too.
 
 ## 5. Compare the answers
 Your application goes on with the answer of the old service. `Shadow` asks AnvayDB the same in the background:
 
 ```python
 shadow = Shadow(lambda: sqlite3.connect("app.db", timeout=10), {"cortexdb": cortex_backend, "anvaydb": anvay_backend})
-shadow.compare("acme", "cortexdb", "anvaydb", scope, query, found, took_ms)
+shadow.compare("acme", "cortexdb", "anvaydb", scope, query, found, asked_at=asked_at, took_ms=took_ms)
 ```
 
+`found` is the answer of the old service as a `Found`, and `asked_at` is `time.time()` from before that recall. If your
+application reads several scopes at once, name the others in `also_allowed`, or their hits count as wrong.
+
 `memory_comparisons` has for each: how much of the old answer the new one has too (`overlap`), hits that the tenant may not see
-(`unauthorized`), hits that the outbox does not know (`unknown`), and the times and cost. It has no query and no text.
+(`unauthorized`), hits that the outbox does not know (`unknown`), the times and cost, and the kind of `error` if it failed. It
+has no query and no text.
 
 - **`unauthorized` must be 0.** One hit from another tenant or scope, or one that was erased, blocks the switch. If the service
   that serves the reads returns one, the reads of the tenant stop.
@@ -107,24 +128,27 @@ outbox.switch_reads("acme", "anvaydb", reason="first tenant", comparisons=1000)
 ```
 
 It refuses, and says why, unless everything has arrived, the history is closed, a clean check is less than an hour old, and
-enough comparisons were made. Go on with other tenants after a quiet week. **Stop if data is missing without a reason, if a
-tenant sees what it may not, or if AnvayDB stays slower than you allow.** Nothing measures the last one for you.
+enough comparisons were made. **Nothing may be waiting at that moment,** so call it a few times if events keep coming. What
+arrived after the check began is not checked. Go on with other tenants after a quiet week. **Stop if data is missing without a
+reason, if a tenant sees what it may not, or if AnvayDB stays slower than you allow.** Nothing measures the last one for you.
 
 ## Go back
 Both services still get everything, so going back loses nothing:
 
 ```python
 outbox.stop_reads("acme", reason="a wrong hit")  # At once, if data was shown to the wrong people.
-outbox.reconcile("acme", "cortexdb", cortex_backend)
+outbox.reconcile("acme", "cortexdb", cortex_backend)  # After the switch, not from before.
 outbox.switch_reads("acme", "cortexdb", reason="back", comparisons=0)
 ```
 
 It also refuses while the old service lacks something. After wrong hits, find the reason before any reads start again.
 
 ## Leave the old service
-Do this once you will not go back, and after you tried an export of AnvayDB. Delete what the old service has of the tenant,
-**since later erasures do not reach it any more.** Then:
+Do this once you will not go back, and after you tried an export of AnvayDB:
 
 ```python
 outbox.disable("acme", "cortexdb")
 ```
+
+Wait for `lease_seconds`, since a request may still be under way. Then delete all that the old service has of the tenant.
+**Later erasures do not reach it any more.**

@@ -9,7 +9,14 @@ from .._errors import ApiError, NotFound
 
 
 class Refused(Exception):
-    """The backend did not store this and never will. Any other error is tried again."""
+    """The backend will never do this. Any other error is tried again.
+
+    ``may_be_stored`` says that something is there under this key, whose ID is not known.
+    A later erasure then has to be done by hand."""
+
+    def __init__(self, message: str, *, may_be_stored: bool = False) -> None:
+        super().__init__(message)
+        self.may_be_stored = may_be_stored
 
 
 @dataclass(frozen=True)
@@ -31,19 +38,22 @@ class Backend(Protocol):
     """A memory service. Write one for the service that you leave.
 
     An event is a ``dict`` with ``scope``, ``text`` or ``data``, ``modality``,
-    ``observed_at`` and ``labels``."""
+    ``observed_at`` and ``labels``. An ID must never be used for another event later. If IDs
+    are different for all tenants too, set ``global_ids = True``: a hit with the ID of another
+    tenant's event is then noticed."""
 
     def store(self, tenant: str, key: str, event: Mapping[str, Any]) -> str:
         """Stores an event and returns its ID there. **It is called again with the same key
         if the first answer was lost, and must not store the event twice then.** If the
-        service has no such keys, look for one with the key before you store it. Raises
-        :class:`Refused` only if nothing is stored."""
+        service has no such keys, look for one with the key before you store it."""
 
     def erase(self, tenant: str, stored_id: str, scope: str) -> None:
-        """Returns once the event is gone, also if it was gone before."""
+        """Returns once the event is gone, also if it was gone before. Raises
+        :class:`Refused` if it is there but cannot be erased."""
 
     def fetch(self, tenant: str, stored_id: str) -> Mapping[str, Any] | None:
-        """The event as it is stored, or ``None`` if there is none."""
+        """The event as it is stored, or ``None`` if there is none. Leave nothing out that
+        was stored, or it counts as different."""
 
     def recall(self, tenant: str, scope: str, query: str, limit: int) -> Found:
         """What the service finds, best first."""
@@ -52,10 +62,16 @@ class Backend(Protocol):
 #: The same request would get the same answer. A token that is wrong can be replaced, and a
 #: server that is busy recovers, so those are tried again.
 _FINAL = frozenset({400, 409, 413, 415, 422})
+#: Another request has the key, maybe an earlier one of ours with the token of another actor.
+_TAKEN = frozenset({"IDEMPOTENCY_KEY_TAKEN", "PAYLOAD_MISMATCH"})
+_MOST_HITS = 50
 
 
 class AnvayBackend:
-    """AnvayDB, with one client for each tenant, since a token belongs to one tenant."""
+    """AnvayDB, with one client for each tenant, since a token belongs to one tenant.
+    A token needs ``capture``, ``lookup``, ``recall`` and ``erase``."""
+
+    global_ids = True
 
     def __init__(self, clients: Mapping[str, Client], *, erase_timeout: float = 60.0) -> None:
         self._clients = clients
@@ -78,14 +94,18 @@ class AnvayBackend:
             )
         except ApiError as error:
             if error.status in _FINAL:
-                raise Refused(f"{error.status} {error.code}") from error
+                raise Refused(f"{error.status} {error.code}", may_be_stored=error.code in _TAKEN) from error
             raise
+        except (TypeError, ValueError) as error:
+            # The client did not even send it.
+            raise Refused(type(error).__name__) from error
 
     def erase(self, tenant: str, stored_id: str, scope: str) -> None:
         client = self._clients[tenant]
-        client.wait_until_erased(
-            client.erase(scope, [stored_id]), timeout=self._erase_timeout
-        )
+        erased = client.erase(scope, [stored_id])
+        client.wait_until_erased(erased, timeout=self._erase_timeout)
+        if erased.not_found and self.fetch(tenant, stored_id) is not None:
+            raise Refused("it is in another scope")
 
     def fetch(self, tenant: str, stored_id: str) -> Mapping[str, Any] | None:
         try:
@@ -103,5 +123,5 @@ class AnvayBackend:
         }
 
     def recall(self, tenant: str, scope: str, query: str, limit: int) -> Found:
-        pack = self._clients[tenant].recall(scope, query, limits={"events": limit})
+        pack = self._clients[tenant].recall(scope, query, limits={"events": min(limit, _MOST_HITS)})
         return Found(tuple(Hit(event.id, event.scope) for event in pack.events))

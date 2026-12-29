@@ -35,12 +35,13 @@ class Faults:
     """Some requests fail before they are carried out, some after, and some workers die."""
 
     def __init__(self, backend, seed):
-        self.backend, self.random, self.on = backend, random.Random(seed), True
-        self.seen = Counter()
+        self.backend, self.random = backend, random.Random(seed)
+        self.global_ids = getattr(backend, "global_ids", False)
+        self.seen, self.down = Counter(), set()
 
     def __call__(self, action, *words):
-        chance = self.random.random() if self.on else 1.0
-        if chance < 0.05:
+        chance = self.random.random()
+        if chance < 0.05 or words[0] in self.down:
             self.seen["failed"] += 1
             raise ConnectionError
         answer = getattr(self.backend, action)(*words)
@@ -210,50 +211,55 @@ class Move:
                     raise AssertionError(f"{name} did not catch up: {status}, {box.refused(tenant, name)}")
                 time.sleep(0.02)
 
-    def refused_switch(self, box, tenant, to, comparisons):
+    def refused_switch(self, box, tenant, to, comparisons, why):
         try:
             box.switch_reads(tenant, to, reason="too early", comparisons=comparisons)
-        except NotReady:
-            return True
+        except NotReady as refused:
+            return any(why in reason for reason in refused.reasons)
         return False
 
     def compare(self, tenant):
         shadow = Shadow(lambda: sqlite3.connect(self.path, timeout=30), self.backends)
         for number in range(COMPARISONS):
-            place, began = PLACES[number % 8], time.monotonic()
+            place, asked_at, began = PLACES[number % 8], time.time(), time.monotonic()
             found = self.backends[OLD].recall(tenant, SCOPE, place, 10)
-            shadow.compare(tenant, OLD, NEW, SCOPE, place, found, (time.monotonic() - began) * 1000)
-        shadow.close()
+            took_ms = (time.monotonic() - began) * 1000
+            shadow.compare(tenant, OLD, NEW, SCOPE, place, found, asked_at=asked_at, took_ms=took_ms)
+        if not shadow.close(60):
+            raise AssertionError("the comparisons did not end")
         return shadow
 
     def move(self, tenant, early):
         """One tenant moves, and goes back. The other does so at the same time."""
         db, box = self.open()
         self.backfill(tenant)
-        early.append(self.refused_switch(box, tenant, NEW, 0))
+        early.append(self.refused_switch(box, tenant, NEW, 0, "was not reconciled lately"))
         self.drain(box, tenant)
         # Nothing was compared yet.
         check = box.reconcile(tenant, NEW, self.backends[NEW].backend)
-        early.append(self.refused_switch(box, tenant, NEW, COMPARISONS))
+        early.append(self.refused_switch(box, tenant, NEW, COMPARISONS, "comparisons were made"))
         for key in list(self.kept[tenant])[-1:]:
             stored = db.execute("SELECT d.stored_id FROM memory_deliveries d JOIN memory_items i USING (number) WHERE "
                                 "i.tenant = ? AND i.key = ? AND i.kind = 'event' AND backend = ?", (tenant, key, NEW))
             self.clients[tenant].wait_until_indexed(stored.fetchone()[0], timeout=60)
         shadow = self.compare(tenant)
-        compared, unauthorized, unknown = db.execute(
-            "SELECT COALESCE(SUM(NOT failed), 0), COALESCE(SUM(unauthorized), 0), COALESCE(SUM(unknown), 0) "
+        compared, hits, unauthorized, unknown = db.execute(
+            "SELECT COALESCE(SUM(error IS NULL), 0), COALESCE(SUM(hits), 0), COALESCE(SUM(unauthorized), 0), COALESCE(SUM(unknown), 0) "
             "FROM memory_comparisons WHERE tenant = ?", (tenant,)).fetchone()
         box.switch_reads(tenant, NEW, reason="move", comparisons=COMPARISONS)
         switched = box.route(tenant) == NEW
         # It goes on after the switch, and then the tenant goes back.
+        # The old service is away meanwhile.
+        self.backends[OLD].down.add(tenant)
         self.write(tenant, LIVE, AFTER, 0)
-        early.append(self.refused_switch(box, tenant, OLD, 0))
+        early.append(self.refused_switch(box, tenant, OLD, 0, "lacks"))
+        self.backends[OLD].down.discard(tenant)
         self.drain(box, tenant)
         back = box.reconcile(tenant, OLD, self.backends[OLD])
         box.switch_reads(tenant, OLD, reason="back", comparisons=0)
         again = box.reconcile(tenant, NEW, self.backends[NEW].backend)
         self.rows[tenant] = {
-            "compared": compared, "unauthorized": unauthorized, "unknown": unknown, "dropped": shadow.dropped + shadow.broken,
+            "compared": compared, "hits": hits, "unauthorized": unauthorized, "unknown": unknown, "dropped": shadow.dropped + shadow.broken,
             "switched": switched, "went_back": box.route(tenant) == OLD, "early_refused": all(early),
             "checks_clean": check.clean and back.clean and again.clean,
         }
@@ -269,7 +275,7 @@ class Move:
             box.start_reads(tenant, OLD)
         workers = [self.guard(self.worker, name) for name in (OLD, *[NEW] * 6)]
         writers = [self.guard(self.write, tenant, 0, LIVE, 0.008) for tenant in self.tenants]
-        early = {tenant: [self.refused_switch(box, tenant, NEW, 0)] for tenant in self.tenants}
+        early = {tenant: [self.refused_switch(box, tenant, NEW, 0, "the history is not closed")] for tenant in self.tenants}
         kills = 0
         while kills < KILLS:
             time.sleep(1.5)
@@ -312,7 +318,7 @@ class Move:
             "kept": len(kept), "erased": len(erased),
             "lost": (texts - there).total() + (texts - old).total(),
             # More than there should be: stored twice, erased and still there, or never committed.
-            "extra": (there - texts).total() + (old - texts).total() + contents - len(kept),
+            "extra": (there - texts).total() + (old - texts).total() + abs(contents - len(kept)),
             "twice": sum(times > 1 for (owner, _), times in self.incumbent.times.items() if owner == tenant),
         }
 

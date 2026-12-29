@@ -24,7 +24,7 @@ fn v13b_01_02_03_04_05_06_07_08_09_10_11_12_13_14_the_outbox_keeps_two_services_
     let output = python(&["-m", "unittest", "-v", "test_migration"]).output().unwrap();
     let report = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{report}");
-    assert!(report.contains("Ran 14 tests") && !report.contains("skipped"), "{report}");
+    assert!(report.contains("Ran 27 tests") && !report.contains("skipped"), "{report}");
 }
 
 fn tenant(store: &Store, token: &str) -> String {
@@ -39,10 +39,9 @@ fn tenant(store: &Store, token: &str) -> String {
     id.to_string()
 }
 
-#[test]
-fn v13b_15_16_a_move_loses_nothing_while_both_services_fail() {
-    let dir = tempfile::tempdir().unwrap();
-    let (data, report) = (dir.path().join("store"), dir.path().join("report.json"));
+/// Runs the whole move with a store in `dir`, and returns its report.
+fn moved(dir: &Path) -> Value {
+    let (data, report) = (dir.join("store"), dir.join("report.json"));
     let store = Store::open(&data, Options::default()).unwrap();
     let tokens = ["0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"];
     let tenants: Value = tokens.iter().map(|token| (tenant(&store, token), *token)).collect();
@@ -55,7 +54,13 @@ fn v13b_15_16_a_move_loses_nothing_while_both_services_fail() {
         .output()
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    let report: Value = serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap();
+    serde_json::from_slice(&std::fs::read(report).unwrap()).unwrap()
+}
+
+#[test]
+fn v13b_15_16_a_move_loses_nothing_while_both_services_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = moved(dir.path());
     let rows = report["tenants"].as_array().unwrap();
     let sum = |name: &str| rows.iter().map(|row| row[name].as_u64().unwrap()).sum::<u64>();
     let checks = ["switched", "went_back", "early_refused", "checks_clean"];
@@ -68,14 +73,18 @@ fn v13b_15_16_a_move_loses_nothing_while_both_services_fail() {
         "move_erased": sum("erased"),
         "move_faults": faults.values().map(|count| count.as_u64().unwrap()).sum::<u64>(),
         "move_comparisons": sum("compared"),
+        "move_hits": sum("hits"),
         "move_lost": sum("lost"),
         "move_extra": sum("extra") + sum("twice"),
         "move_unauthorized": sum("unauthorized"),
+        "move_unexplained": sum("unknown") + sum("dropped"),
         "move_failed_checks": failed,
     });
     let written = json!({ "metrics": metrics, "moves": rows, "move_faults": faults });
     write_metrics(dir.path(), "v13b-metrics.json", &written);
-    for name in ["move_lost", "move_extra", "move_unauthorized", "move_failed_checks"] {
+    for name in
+        ["move_lost", "move_extra", "move_unauthorized", "move_unexplained", "move_failed_checks"]
+    {
         assert_eq!(metrics[name], 0, "{written}");
     }
 }
