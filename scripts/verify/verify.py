@@ -915,6 +915,30 @@ def check_suggestions(workload: dict, answers: list, metrics: dict) -> list[str]
     })
 
 
+def check_evals(workload: dict, rows: list, metrics: dict) -> list[str]:
+    """Each answer holds how it was made, the type of its question, whether that has no answer,
+    whether the answer was in what the reader got, and whether it was scored as correct."""
+    names = workload["backends"] + workload["controls"]
+    if not all(len(row) == 5 and row[0] in names and all(type(value) is bool for value in row[2:]) for row in rows):
+        return ["raw report holds an unusable answer"]
+    asked = lambda name: sorted((kind, none) for backend, kind, none, *_ in rows if backend == name)
+    # The six types and those without an answer are equally many.
+    each = {kind: asked(names[0]).count(kind) for kind in asked(names[0])}
+    if any(asked(name) != asked(names[0]) for name in names) or sorted(each.values()) != [workload["questions"] // 7] * 7:
+        return ["raw report does not hold each question for each backend"]
+    needed = [row for row in rows if not row[2]]
+    whole = [correct for backend, *_, correct in rows if backend == "full-history"]
+    return unlike(metrics, {
+        "eval_questions": workload["questions"],
+        "eval_backends": len(workload["backends"]),
+        "eval_missing": len(names) * workload["questions"] - len(rows),
+        "eval_label_mismatches": sum(correct is not (none or there) for _, _, none, there, correct in rows),
+        "eval_missed_evidence": sum(backend in workload["backends"] and not there for backend, _, _, there, _ in needed),
+        "eval_no_memory_correct": sum(backend == "no-memory" and correct for backend, *_, correct in needed),
+        "eval_full_history_accuracy": sum(whole) / len(whole),
+    })
+
+
 def nearest_rank(values: list, percent: int) -> float:
     return sorted(values)[math.ceil(len(values) * percent / 100) - 1]
 
@@ -989,7 +1013,7 @@ def check_raw(
     facts, changes, erasures, model = [], [], [], []
     beliefs, decided, answers, restores = [], [], [], []
     transfers, histories, builds, scales = [], [], [], []
-    copies, graphs = [], []
+    copies, graphs, evals = [], [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -1023,6 +1047,7 @@ def check_raw(
         copies += report.get("copies", [])
         graphs += report.get("graphs", [])
         histories += report.get("histories", [])
+        evals += report.get("evals", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
@@ -1056,6 +1081,8 @@ def check_raw(
         return check_scale(workload, builds, scales, metrics)
     if "copied_scopes" in workload:
         return check_copies(workload, copies, graphs, metrics)
+    if "controls" in workload:
+        return check_evals(workload, evals, metrics)
     if "profiles" in workload:
         return check_index(workload, index, metrics)
     if "events_per_run" in workload:

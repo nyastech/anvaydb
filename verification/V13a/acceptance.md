@@ -9,4 +9,6 @@ The limits were set before the harness was written.
 - The stand-in reader answers correctly exactly if the evidence is in what it was given, and the stand-in judge compares
   with the key. So the labels must equal what the evidence says: none is different.
 - With the whole history all answers are correct. Without any, none that needs evidence is.
+- Only three events are given for a question, among others that repeat it. So some evidence is missed in at least one
+  question, and that is scored as wrong.
 - Retrieval figures are reported, with no limit: they describe the made-up histories only.

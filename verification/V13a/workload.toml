@@ -4,7 +4,8 @@ questions = 70
 sessions_per_history = 12
 backends = ["lexical", "hybrid"]
 controls = ["full-history", "no-memory"]
-events_per_question = 50
+# So few that some evidence is missed, or a wrong label for that would not show.
+events_per_question = 3
 context_bytes = 16384
 
 # Checked against metrics.json by the merge gate. See acceptance.md.
@@ -34,4 +35,8 @@ max = 0
 
 [[gate]]
 metric = "eval_full_history_accuracy"
+min = 1
+
+[[gate]]
+metric = "eval_missed_evidence"
 min = 1

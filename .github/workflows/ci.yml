@@ -39,6 +39,7 @@ jobs:
           fallback: none
       - run: ./bolt check
       - run: ./bolt test
+      - run: ./bolt evals
 
   container:
     name: Container

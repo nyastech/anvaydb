@@ -686,6 +686,28 @@ class GateTest(unittest.TestCase):
         self.assertIn("the workload", check([[3, 3, 0, 0]] * 3)[0])
         self.assertIn("the workload", check([[3, 0, 0, 0]] * 3)[0])
 
+    def test_eval_reports_must_support_their_metrics(self):
+        workload = {"backends": ["lexical"], "controls": ["full-history", "no-memory"], "questions": 7}
+        kinds = [(kind, False) for kind in "abcdef"] + [("a", True)]
+        rows = [
+            [backend, kind, none, found, found or none]
+            for backend in ("lexical", "full-history", "no-memory") for kind, none in kinds
+            for found in [not none and (backend == "full-history" or (backend, kind) == ("lexical", "a"))]
+        ]
+        metrics = {
+            "eval_questions": 7, "eval_backends": 1, "eval_missing": 0, "eval_label_mismatches": 0,
+            "eval_missed_evidence": 5, "eval_no_memory_correct": 0, "eval_full_history_accuracy": 1.0,
+        }
+        check = lambda rows, metrics=metrics: verify.check_evals(workload, rows, metrics)
+        self.assertEqual(check(rows), [])
+        for name in metrics:
+            self.assertIn(name, check(rows, metrics | {name: metrics[name] + 1})[0])
+        self.assertIn("eval_label_mismatches", check([rows[0][:4] + [False], *rows[1:]])[0])
+        self.assertIn("eval_no_memory_correct", "".join(check(rows[:14] + [["no-memory", "a", False, True, True]] + rows[15:])))
+        self.assertIn("each question", check(rows[1:])[0])
+        self.assertIn("each question", check(rows + rows[:1])[0])
+        self.assertIn("unusable answer", check([rows[0][:4] + [1], *rows[1:]])[0])
+
     def test_vector_reports_must_support_their_metrics(self):
         workload = {"runs": 2, "selectivity": ["largest", "smallest"], "queries_per_group": 5, "workspaces": 10}
         times = {"p50": 1.0, "p95": 2.0, "p99": 3.0}
