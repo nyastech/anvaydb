@@ -52,7 +52,8 @@ CREATE TABLE IF NOT EXISTS memory_history (
 );
 CREATE TABLE IF NOT EXISTS memory_checks (
     id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, backend TEXT NOT NULL,
-    watermark INTEGER NOT NULL, started_at REAL NOT NULL, checked INTEGER NOT NULL
+    watermark INTEGER NOT NULL, started_at REAL NOT NULL,
+    checked INTEGER -- NULL until it is complete.
 );
 CREATE TABLE IF NOT EXISTS memory_reads (
     id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, backend TEXT,
@@ -347,9 +348,16 @@ class Outbox:
     def _learn(self, tenant: str, key: str, backend: str, stored_id: str | None) -> bool:
         """Notes one more ID of an event, or that there may be one. Returns whether that is new."""
         if stored_id is not None:
+            # Unless it was also sent, this is the one that was unknown.
+            self._db.execute(
+                "UPDATE memory_deliveries SET unsure = 0 WHERE backend = ? AND attempts = 0 "
+                "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
+                (backend, tenant, key),
+            )
             return self._add_copy(tenant, key, backend, stored_id)
         return bool(self._db.execute(
             "UPDATE memory_deliveries SET unsure = 1 WHERE backend = ? AND stored_id IS NULL AND NOT unsure "
+            "AND NOT EXISTS (SELECT 1 FROM memory_copies c WHERE c.number = memory_deliveries.number AND c.backend = memory_deliveries.backend) "
             "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
             (backend, tenant, key),
         ).rowcount)
@@ -613,10 +621,18 @@ class Outbox:
     def reconcile(self, tenant: str, name: str, backend: Backend, *, repair: bool = False) -> Check:
         """Reads each event that has arrived from the backend, and compares it. With
         ``repair``, what is missing is sent again, and what is left over is erased again. Then
-        deliver that, and check once more."""
+        deliver that, and check once more.
+
+        Only the newest check counts. One that still runs when another begins ends with a ``RuntimeError``."""
         since = self._require(tenant, name)
         started, status = self._clock(), self.status(tenant, name)
         watermark = status.watermark
+        with self._own():
+            self._require(tenant, name, since)
+            check = self._db.execute(
+                "INSERT INTO memory_checks (tenant, backend, watermark, started_at) VALUES (?, ?, ?, ?)",
+                (tenant, name, watermark, started),
+            ).lastrowid
         found: dict[str, list[str]] = {"missing": [], "different": [], "left_over": []}
         checked = last = 0
         while rows := self._db.execute(
@@ -629,6 +645,7 @@ class Outbox:
             with self._own():
                 # It may have been disabled meanwhile, and then nothing may be sent again.
                 self._require(tenant, name, since)
+                self._newest(tenant, name, check)
                 for number, key, verdict, was_erased, version in seen:
                     if verdict is None or not self._note(number, name, verdict, was_erased, version, repair):
                         continue
@@ -637,12 +654,15 @@ class Outbox:
                         found[verdict].append(key)
         with self._own():
             self._require(tenant, name, since)
-            self._db.execute(
-                "INSERT INTO memory_checks (tenant, backend, watermark, started_at, checked) VALUES (?, ?, ?, ?, ?)",
-                (tenant, name, watermark, started, checked),
-            )
+            self._newest(tenant, name, check)
+            self._db.execute("UPDATE memory_checks SET checked = ? WHERE id = ?", (checked, check))
             unsolved = self._unsolved(tenant, name)
         return Check(watermark, checked, *(tuple(found[kind]) for kind in ("missing", "different", "left_over")), unsolved)
+
+    def _newest(self, tenant: str, name: str, check: int | None) -> None:
+        """What an older check saw must not replace what a newer one found."""
+        if check != self._one("SELECT MAX(id) FROM memory_checks WHERE tenant = ? AND backend = ?", tenant, name):
+            raise RuntimeError(f"another check of {name} for {tenant} has begun")
 
     def _unsolved(self, tenant: str, name: str) -> int:
         return self._one(
@@ -650,15 +670,15 @@ class Outbox:
         )
 
     def _note(self, number: int, name: str, verdict: str, was_erased: bool, version: int, repair: bool) -> bool:
-        """Returns false if the event was erased, or either was sent again in between, so that the
-        verdict means nothing."""
+        """Returns false if the event was erased, or its erasure was sent again, in between, so that
+        the verdict means nothing."""
         noted = self._db.execute(
             "UPDATE memory_deliveries SET checked_at = ?, problem = ? WHERE number = ? AND backend = ? AND (state = 'done' OR ?) "
             f"AND ? = (SELECT {_ERASED} FROM memory_items i WHERE i.number = memory_deliveries.number) "
-            "AND ? = CASE WHEN NOT ? THEN attempts ELSE (SELECT w.attempts FROM memory_items i "
+            "AND (NOT ? OR ? = (SELECT w.attempts FROM memory_items i "
             "JOIN memory_items e ON e.tenant = i.tenant AND e.key = i.key AND e.kind = 'erase' JOIN memory_deliveries w ON w.number = e.number AND w.backend = memory_deliveries.backend "
-            "AND w.state IN ('done', 'skipped') WHERE i.number = memory_deliveries.number) END",
-            (self._clock(), None if verdict == "same" else verdict, number, name, was_erased, was_erased, version, was_erased),
+            "AND w.state IN ('done', 'skipped') WHERE i.number = memory_deliveries.number))",
+            (self._clock(), None if verdict == "same" else verdict, number, name, was_erased, was_erased, was_erased, version),
         ).rowcount
         if noted and repair and verdict == "missing":
             self._db.execute(
@@ -677,9 +697,9 @@ class Outbox:
         self, tenant: str, name: str, backend: Backend, number: int, since: str
     ) -> tuple[str | None, bool, int]:
         """The verdict, or ``None`` if there is nothing to compare, whether it is erased, and how
-        often that or its delivery was tried."""
-        event, state, stored_id, accepted, attempts, is_erased, erasure, erased_attempts = self._db.execute(
-            f"SELECT i.event, d.state, d.stored_id, d.accepted, d.attempts, {_ERASED}, w.state, w.attempts FROM memory_items i "
+        often that was tried."""
+        event, state, stored_id, accepted, is_erased, erasure, erased_attempts = self._db.execute(
+            f"SELECT i.event, d.state, d.stored_id, d.accepted, {_ERASED}, w.state, w.attempts FROM memory_items i "
             "LEFT JOIN memory_deliveries d ON d.number = i.number AND d.backend = :backend "
             "LEFT JOIN memory_items e ON e.tenant = i.tenant AND e.key = i.key AND e.kind = 'erase' "
             "LEFT JOIN memory_deliveries w ON w.number = e.number AND w.backend = :backend WHERE i.number = :number",
@@ -697,13 +717,13 @@ class Outbox:
             return "same", True, erased_attempts
         stored = self._fetch(tenant, name, backend, stored_id, since)
         if stored is None:
-            return "missing", False, attempts
+            return "missing", False, 0
         try:
             same = accepted or _written(stored) == event
         except (AttributeError, KeyError, TypeError, ValueError):
             same = False
         # As text, since `True == 1` in Python.
-        return ("same" if same else "different"), False, attempts
+        return ("same" if same else "different"), False, 0
 
     def _fetch(self, tenant: str, name: str, backend: Backend, stored_id: str, since: str) -> Mapping[str, Any] | None:
         for attempt in range(_FETCH_ATTEMPTS):
@@ -812,7 +832,7 @@ class Outbox:
         if history is None and not holds_history:
             reasons.append("the history is not closed")
         check = self._db.execute(
-            "SELECT watermark, started_at FROM memory_checks WHERE tenant = ? AND backend = ? ORDER BY id DESC LIMIT 1",
+            "SELECT watermark, started_at FROM memory_checks WHERE tenant = ? AND backend = ? AND checked IS NOT NULL ORDER BY id DESC LIMIT 1",
             (tenant, to),
         ).fetchone()
         if check is None or check[0] < (history or 0) or check[1] < changed_at or self._clock() - check[1] > check_age:

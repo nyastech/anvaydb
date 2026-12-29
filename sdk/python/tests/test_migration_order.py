@@ -143,7 +143,8 @@ class World:
     def reconcile(self, name):
         try:
             return self.box.reconcile("acme", name, self.services[name], repair=True)
-        except LookupError:
+        except (LookupError, RuntimeError):
+            # It was disabled, or another check has begun meanwhile.
             return None
 
     def give_up(self, name):

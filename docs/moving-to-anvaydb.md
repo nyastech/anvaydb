@@ -99,7 +99,7 @@ found = outbox.reconcile("acme", "anvaydb", anvay_backend, repair=True)
 
 This reads each event back and compares it. With `repair`, what is `missing` is sent again, and what is `left_over` after an
 erasure is erased again. Let `deliver` do that, and check once more until `found.clean`. A problem counts until a check finds it
-solved.
+solved. Run one check at a time for each tenant and service: one that begins ends an earlier one with an error.
 
 Look into `different` yourself. If the old service just keeps less than it got, `accept_differences` accepts all that the
 check found, with a reason. **Events that you accept are never compared again.** **The check cannot find what the outbox does

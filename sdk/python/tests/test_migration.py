@@ -781,7 +781,9 @@ class Moves(unittest.TestCase):
                 db.close()
                 return found
 
-        self.assertEqual(self.box.reconcile("acme", NEW, Overtaken()).unsolved, 1)
+        with self.assertRaises(RuntimeError):
+            self.box.reconcile("acme", NEW, Overtaken())
+        self.assertEqual(self.box._unsolved("acme", NEW), 1)
 
     def test_07_history_without_an_id_is_erased_too(self):
         for wrong in ({}, {"typo": "m1"}, {OLD: "m1", NEW: "m2"}):
@@ -898,6 +900,60 @@ class Moves(unittest.TestCase):
         self.assertIsNotNone(row)
         until = self.db.execute("SELECT next_at FROM memory_deliveries WHERE backend = ?", (NEW,)).fetchone()[0]
         self.assertEqual(until, self.now + 120)
+
+    def test_07_an_id_ends_the_doubt_also_after_the_erasure(self):
+        for order in ((None, "a"), ("a", None)):
+            with self.subTest(order=order):
+                key = f"h{order}"
+                self.old.events["acme", "a"] = event("note")
+                self.erase(key)
+                for stored in order:
+                    self.put(key, stored={OLD: stored})
+                    self.deliver()
+                self.assertEqual((self.old.events, self.box.refused("acme", OLD)), ({}, []))
+
+    def test_12_an_older_check_does_not_replace_a_newer_one(self):
+        self.put("r1")
+        self.deliver()
+        test = self
+
+        class Loses(Service):
+            """It loses the event right after the first check has read it, and another check notices."""
+
+            def fetch(self, tenant, stored):
+                self.calls += 1
+                found = test.new.events.get((tenant, stored))
+                if self.calls == 1:
+                    test.new.events.clear()
+                    db = test.connect()
+                    test.assertEqual(Outbox(db, clock=lambda: test.now).reconcile("acme", NEW, test.new).missing, ("r1",))
+                    db.close()
+                return found
+
+        with self.assertRaises(RuntimeError):
+            self.box.reconcile("acme", NEW, Loses())
+        self.assertEqual(self.box._unsolved("acme", NEW), 1)
+
+    def test_08_an_id_that_is_told_does_not_hide_another_that_was_sent(self):
+        self.old.events["acme", "a"] = event("note h1")
+        self.put("h1", stored={OLD: None})
+        self.old.fail_after = True
+        self.deliver()
+        self.old.fail_after = False
+        self.put("h1", stored={OLD: "a"})
+        self.erase("h1")
+        self.deliver()
+        self.assertEqual((self.old.events, self.box.refused("acme", OLD)), ({}, []))
+
+    def test_12_a_check_that_did_not_end_does_not_count(self):
+        self.put("r1")
+        self.deliver()
+        self.new.fetch = None
+        with self.assertRaises(TypeError):
+            self.box.reconcile("acme", NEW, self.new)
+        with self.assertRaises(NotReady) as caught:
+            self.box.switch_reads("acme", NEW, reason="test", comparisons=0)
+        self.assertIn("reconciled", str(caught.exception))
 
     def test_14_an_id_that_arrives_after_the_end_is_kept(self):
         self.put("r1")
