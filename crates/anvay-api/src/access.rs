@@ -88,8 +88,12 @@ fn time(at: Option<Timestamp>) -> Option<String> {
 }
 
 fn check_end(until: Option<Timestamp>, now: Timestamp) -> Result<(), Refusal> {
-    let has_passed = until.is_some_and(|until| until <= now);
-    if has_passed { Err("this time has passed".to_owned()) } else { Ok(()) }
+    match until {
+        Some(until) if until <= now => Err("this time has passed".to_owned()),
+        // A list would show it as if there were no end.
+        Some(until) if until.to_rfc3339().is_err() => Err("this time is too late".to_owned()),
+        _ => Ok(()),
+    }
 }
 
 fn list(access: &Access) -> Value {

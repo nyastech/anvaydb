@@ -333,6 +333,22 @@ fn a_list_shows_one_moment() {
 }
 
 #[test]
+fn an_end_that_cannot_be_shown_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path(), Options::default()).unwrap();
+    let tenant = Some(store.create_tenant().unwrap());
+    let run = |command| run_access_command(&store, command, Timestamp::from_micros(1));
+    let grant = |until| {
+        let (scopes, actions) = (vec![scope(0)], vec![Action::Capture]);
+        run(AccessCommand::Grant { tenant, actor: actor(0), scopes, actions, until })
+    };
+    let until = Some(Timestamp::from_micros(i64::MAX));
+    assert!(grant(until).unwrap_err().contains("too late"));
+    grant(None).unwrap();
+    assert!(run(AccessCommand::Issue { tenant, actor: actor(0), until }).is_err());
+}
+
+#[test]
 fn only_what_still_worked_is_counted_as_removed() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path(), Options::default()).unwrap();
