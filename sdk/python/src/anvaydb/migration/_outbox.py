@@ -586,6 +586,12 @@ class Outbox:
             "WHERE i.tenant = :tenant AND i.key = :key AND d.state IN ('waiting', 'refused'))",
             {"tenant": tenant, "key": key},
         )
+        # What a backend said when it refused the event could quote it.
+        self._db.execute(
+            "UPDATE memory_deliveries SET note = NULL WHERE note IS NOT NULL AND number = "
+            "(SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event' AND event IS NULL)",
+            (tenant, key),
+        )
 
     def retry(self, tenant: str, backend: str) -> int:
         """Sends again what the backend refused, once the reason is gone."""
@@ -877,7 +883,7 @@ class Outbox:
                 "SELECT COUNT(*) FROM memory_items e JOIN memory_deliveries w ON w.number = e.number "
                 "JOIN memory_items i ON i.tenant = e.tenant AND i.key = e.key AND i.kind = 'event' "
                 "JOIN memory_deliveries d ON d.number = i.number AND d.backend = w.backend "
-                "AND (d.stored_id IS NOT NULL OR d.number IN (SELECT number FROM memory_copies WHERE backend = d.backend)) "
+                "AND (d.stored_id IS NOT NULL OR EXISTS (SELECT 1 FROM memory_copies c WHERE c.number = d.number AND c.backend = d.backend)) "
                 "WHERE e.tenant = ? AND e.kind = 'erase' AND w.backend = ? AND e.enqueued_at < ? "
                 "AND (d.checked_at IS NULL OR d.checked_at < w.settled_at)",
                 tenant, to, check[1],

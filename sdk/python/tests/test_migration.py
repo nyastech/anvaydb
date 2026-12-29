@@ -1179,6 +1179,19 @@ class Moves(unittest.TestCase):
                 found = self.db.execute("SELECT COUNT(*) FROM memory_wrong_hits WHERE backend = ?", (wrong,)).fetchone()[0]
                 self.assertEqual((found, shadow.unchecked), (1, 0))
 
+    def test_08_what_a_service_said_about_an_event_leaves_too(self):
+        def refuses(tenant, key, item):
+            raise Refused(f"not valid: {item['text']}")
+
+        self.put("r1")
+        self.new.store = refuses
+        self.deliver()
+        self.assertIn("note r1", self.box.refused("acme", NEW)[0][2])
+        self.erase("r1")
+        self.deliver()
+        self.assertIsNone(self.content("r1"))
+        self.assertNotIn("note r1", "".join(self.db.iterdump()))
+
     def test_14_an_id_that_arrives_after_the_end_is_kept(self):
         self.put("r1")
         test = self
