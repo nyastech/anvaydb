@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS memory_items (
 CREATE TABLE IF NOT EXISTS memory_deliveries (
     number INTEGER NOT NULL REFERENCES memory_items (number),
     backend TEXT NOT NULL, tenant TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('waiting', 'done', 'refused', 'skipped')),
+    state TEXT NOT NULL CHECK (state IN ('waiting', 'done', 'refused', 'skipped', 'disabled')),
     attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0,
     stored_id TEXT, note TEXT, settled_at REAL,
     unsure INTEGER NOT NULL DEFAULT 0, checked_at REAL, problem TEXT, accepted TEXT,
@@ -216,7 +216,7 @@ class Outbox:
                 "SELECT number, ?, tenant, 'waiting' FROM memory_items item WHERE tenant = ? AND kind = 'event' "
                 "AND NOT EXISTS (SELECT 1 FROM memory_items gone WHERE gone.tenant = item.tenant "
                 "AND gone.key = item.key AND gone.kind = 'erase') "
-                "ON CONFLICT (number, backend) DO UPDATE SET state = 'waiting', next_at = 0 WHERE state = 'skipped' AND note = 'disabled'",
+                "ON CONFLICT (number, backend) DO UPDATE SET state = 'waiting', next_at = 0 WHERE state = 'disabled'",
                 (backend, tenant),
             )
             # What was erased meanwhile may still be there.
@@ -320,12 +320,12 @@ class Outbox:
             down = settled == 0 and len(left_out) >= _DOWN_AFTER
             if down or (work := self._claim(name, left_out)) is None:
                 break
-            number, attempts, tenant, key, kind = work
-            unsure = False
+            number, attempts, tenant, key, kind, unsure = work
             try:
                 state, stored_id, note = self._send(name, backend, tenant, key, kind)
             except Refused as error:
-                state, stored_id, note, unsure = "refused", None, str(error)[:200], error.may_be_stored
+                state, stored_id, note = "refused", None, str(error)[:200]
+                unsure = unsure or error.may_be_stored
             except Exception as error:
                 # Only the name, since a message could quote the event.
                 self._later(number, name, attempts, type(error).__name__)
@@ -335,11 +335,11 @@ class Outbox:
             settled += 1
         return settled
 
-    def _claim(self, name: str, left_out: list[str]) -> tuple[int, int, str, str, str] | None:
+    def _claim(self, name: str, left_out: list[str]) -> tuple[int, int, str, str, str, bool] | None:
         while True:
             now = self._clock()
             row = self._db.execute(
-                "SELECT d.number, d.attempts, i.tenant, i.key, i.kind FROM memory_deliveries d "
+                "SELECT d.number, d.attempts, i.tenant, i.key, i.kind, d.unsure FROM memory_deliveries d "
                 "JOIN memory_items i ON i.number = d.number "
                 "WHERE d.backend = ? AND d.state = 'waiting' AND d.next_at <= ? "
                 f"AND d.tenant NOT IN ({', '.join('?' * len(left_out))}) "
@@ -353,16 +353,17 @@ class Outbox:
             ).fetchone()
             if row is None:
                 return None
-            number, attempts, tenant, key, kind = row
+            number, attempts, tenant, key, kind, unsure = row
             with self._own():
-                # Nobody else takes it until the lease ends, also if this process dies.
+                # Nobody else takes it until the lease ends, also if this process dies. Until there
+                # is an answer, it may be stored without a known ID.
                 taken = self._db.execute(
-                    "UPDATE memory_deliveries SET attempts = attempts + 1, next_at = ? "
+                    "UPDATE memory_deliveries SET attempts = attempts + 1, next_at = ?, unsure = 1 "
                     "WHERE number = ? AND backend = ? AND state = 'waiting' AND attempts = ?",
                     (now + self._lease, number, name, attempts),
                 ).rowcount
             if taken:
-                return number, attempts + 1, tenant, key, kind
+                return number, attempts + 1, tenant, key, kind, bool(unsure)
 
     def _send(
         self, name: str, backend: Backend, tenant: str, key: str, kind: str
@@ -410,7 +411,7 @@ class Outbox:
                 "settled_at = COALESCE(?, settled_at) "
                 # If the lease has ended and another worker took it, that one notes the result.
                 "WHERE number = ? AND backend = ? AND state = 'waiting' AND attempts = ?",
-                (state, stored_id, note, unsure, self._clock() if state == "done" else None, number, name, attempts),
+                (state, stored_id, note, unsure and state != "done", self._clock() if state == "done" else None, number, name, attempts),
             ).rowcount
             if noted and kind == "erase" and state == "done":
                 # Only a check can say that something left over is gone.
@@ -449,7 +450,7 @@ class Outbox:
         """Sends again what the backend refused, once the reason is gone."""
         with self._own():
             return self._db.execute(
-                "UPDATE memory_deliveries SET state = 'waiting', next_at = 0, unsure = 0 "
+                "UPDATE memory_deliveries SET state = 'waiting', next_at = 0 "
                 "WHERE tenant = ? AND backend = ? AND state = 'refused'",
                 (tenant, backend),
             ).rowcount
@@ -673,6 +674,15 @@ class Outbox:
                 f"AND d.checked_at IS NULL AND d.settled_at < ? AND NOT {_ERASED}",
                 tenant, to, check[1],
             )
+            unchecked += self._one(
+                # An erasure from before the check, which was carried out only after its event was looked at.
+                "SELECT COUNT(*) FROM memory_items e JOIN memory_deliveries w ON w.number = e.number "
+                "JOIN memory_items i ON i.tenant = e.tenant AND i.key = e.key AND i.kind = 'event' "
+                "JOIN memory_deliveries d ON d.number = i.number AND d.backend = w.backend AND d.state = 'done' "
+                "WHERE e.tenant = ? AND e.kind = 'erase' AND w.backend = ? AND e.enqueued_at < ? "
+                "AND (d.checked_at IS NULL OR d.checked_at < w.settled_at)",
+                tenant, to, check[1],
+            )
             if unchecked:
                 reasons.append(f"the last check of {to} left out {unchecked} events")
         if unsolved := self._unsolved(tenant, to):
@@ -704,7 +714,7 @@ class Outbox:
             if pending:
                 raise ValueError(f"{pending} erasures have not reached {backend}")
             self._db.execute(
-                "UPDATE memory_deliveries SET state = 'skipped', note = 'disabled', unsure = MAX(unsure, attempts > 0) "
+                "UPDATE memory_deliveries SET state = 'disabled' "
                 "WHERE tenant = ? AND backend = ? AND state IN ('waiting', 'refused')",
                 (tenant, backend),
             )

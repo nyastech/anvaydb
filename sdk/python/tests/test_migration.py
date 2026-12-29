@@ -552,6 +552,50 @@ class Moves(unittest.TestCase):
         self.deliver()
         self.assertEqual([row[:2] for row in self.box.refused("acme", NEW)], [("r1", "erase")])
 
+    def test_08_a_doubt_stays_until_there_is_an_id(self):
+        self.new.fail_after = True
+        self.put("r1")
+        self.deliver()
+        self.new.fail_after, self.new.refuse = False, {"r1"}
+        self.deliver()
+        self.box.retry("acme", NEW)
+        self.deliver()
+        self.erase("r1")
+        self.deliver()
+        self.assertEqual([row[:2] for row in self.box.refused("acme", NEW)], [("r1", "erase")])
+        # Without a doubt, there is nothing to do.
+        self.new.refuse = {"r2"}
+        self.put("r2")
+        self.deliver()
+        self.erase("r2")
+        self.deliver()
+        self.assertEqual(len(self.box.refused("acme", NEW)), 1)
+
+    def test_12_an_erasure_from_before_the_check_has_to_be_in_it(self):
+        self.box.close_history("acme", gaps=[])
+        self.put("r1")
+        self.deliver()
+        self.erase("r1")
+        self.now += 1
+        self.box.reconcile("acme", NEW, self.new)
+        # The service says that it did it.
+        self.new.erase = lambda *words: None
+        self.now += 1
+        self.box.deliver(NEW, self.new)
+        with self.assertRaises(NotReady) as refused:
+            self.box.switch_reads("acme", NEW, reason="move", comparisons=0)
+        self.assertEqual(refused.exception.reasons, ["the last check of new left out 1 events"])
+        self.assertEqual(self.box.reconcile("acme", NEW, self.new).left_over, ("r1",))
+
+    def test_14_an_accepted_gap_stays_whatever_its_reason(self):
+        self.new.refuse = {"r1"}
+        self.put("r1")
+        self.deliver()
+        self.box.skip("acme", NEW, "r1", reason="disabled")
+        self.box.disable("acme", NEW)
+        self.box.enable("acme", NEW, holds_history=False)
+        self.assertEqual(self.box.status("acme", NEW).waiting, 0)
+
     def test_09_a_repair_does_not_undo_an_erasure(self):
         self.put("r1")
         self.deliver()
