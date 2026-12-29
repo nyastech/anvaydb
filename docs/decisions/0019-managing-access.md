@@ -33,7 +33,7 @@ shows and withdraws it.
 - The path of a socket can have only about 100 bytes. With a longer one the server warns and runs without it, and access can be
   changed only while it is stopped.
 - While a server starts or stops, it can have the store but no socket. The command then changes nothing and says so.
-- One command grants or withdraws at most 10,000 actions in scopes.
+- One command grants or withdraws at most 10,000 actions in scopes, and is at most 1 MiB long.
 - A server that was killed leaves `access.sock` behind, and the next one replaces it. Any other file with this name
   is kept, and the server then runs without its socket.
 - Run the commands as the user of the server, or files that they make may not be readable for it. In a container that is the

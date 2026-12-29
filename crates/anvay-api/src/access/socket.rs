@@ -7,6 +7,7 @@ use std::net::Shutdown;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anvay_storage::Store;
@@ -145,25 +146,35 @@ pub fn ask_server(data_dir: &Path, command: &AccessCommand) -> Option<Result<Val
 fn ask_within(
     patience: Duration, data_dir: &Path, command: &AccessCommand,
 ) -> Option<Result<Value, String>> {
+    let command = match serde_json::to_vec(command) {
+        Ok(command) => command,
+        Err(error) => return Some(Err(error.to_string())),
+    };
+    // Also without a server, so that a command does not depend on whether one runs.
+    if command.len() as u64 > MAX_COMMAND_BYTES {
+        return Some(Err("the command is too long; use several".to_owned()));
+    }
     let path = data_dir.join(NAME);
     // A server makes no link, and one could lead to the server of another store.
     if !is_socket(&path) {
         return None;
     }
-    let command = match serde_json::to_vec(command) {
-        Ok(command) => command,
-        Err(error) => return Some(Err(error.to_string())),
-    };
     // Connecting to a server that hangs can block without an end, and it takes no time limit. So
-    // another thread does it all. If it takes too long, it ends with this process.
+    // another thread does it all. Whoever takes the turn first decides whether the command is sent.
+    let turn = Arc::new(AtomicBool::new(false));
     let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || sender.send(exchange(&path, &command)));
+    let its_turn = Arc::clone(&turn);
+    std::thread::spawn(move || sender.send(exchange(&path, &command, patience, &its_turn)));
     receiver.recv_timeout(patience).unwrap_or_else(|_| {
-        Some(Err("the server did not answer in time; look with `list` if it was done".to_owned()))
+        let was_sent = turn.swap(true, Ordering::AcqRel);
+        let what = if was_sent { "look with `list` if it was done" } else { "nothing was changed" };
+        Some(Err(format!("the server did not answer in time; {what}")))
     })
 }
 
-fn exchange(path: &Path, command: &[u8]) -> Option<Result<Value, String>> {
+fn exchange(
+    path: &Path, command: &[u8], patience: Duration, turn: &AtomicBool,
+) -> Option<Result<Value, String>> {
     let mut stream = match std::os::unix::net::UnixStream::connect(path) {
         Ok(stream) => stream,
         // The last is for a path that is too long for a socket, so a server has none either.
@@ -177,8 +188,13 @@ fn exchange(path: &Path, command: &[u8]) -> Option<Result<Value, String>> {
         }
         Err(error) => return Some(Err(format!("cannot reach the server: {error}"))),
     };
+    if turn.swap(true, Ordering::AcqRel) {
+        return Some(Err("too late".to_owned()));
+    }
     let mut ask = || {
         let mut reply = Vec::new();
+        stream.set_read_timeout(Some(patience))?;
+        stream.set_write_timeout(Some(patience))?;
         stream.write_all(command)?;
         stream.shutdown(Shutdown::Write)?;
         stream.read_to_end(&mut reply)?;
@@ -219,12 +235,34 @@ mod tests {
         let socket = tokio::net::UnixSocket::new_stream().unwrap();
         socket.bind(&path).unwrap();
         // Nobody takes these. Once the queue is full, connecting blocks too.
-        let _listener = socket.listen(1).unwrap();
+        let listener = socket.listen(1).unwrap();
         let command = AccessCommand::List { tenant: None };
+        let mut sent = 0;
         for _ in 0..4 {
-            let said = ask_within(Duration::from_millis(100), dir.path(), &command);
-            assert!(said.unwrap().unwrap_err().contains("did not answer in time"));
+            let said = ask_within(Duration::from_millis(300), dir.path(), &command);
+            let said = said.unwrap().unwrap_err();
+            sent += usize::from(!said.contains("nothing was changed"));
         }
+        assert!((1..4).contains(&sent), "{sent}");
+        // Now somebody does. What was given up does not arrive any more.
+        let mut arrived = 0;
+        for _ in 0..4 {
+            let mut stream = listener.accept().await.unwrap().0;
+            let mut command = Vec::new();
+            stream.read_to_end(&mut command).await.unwrap();
+            arrived += usize::from(!command.is_empty());
+        }
+        assert_eq!(arrived, sent);
+    }
+
+    #[test]
+    fn a_command_that_a_server_would_refuse_is_refused_without_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = format!("org:{}", "a".repeat(100));
+        let scopes = vec![anvay_core::ScopePath::parse(&scope).unwrap(); 10_000];
+        let (actor, actions) = (serde_json::from_str("\"agent:a\"").unwrap(), vec![]);
+        let command = AccessCommand::Withdraw { tenant: None, actor, scopes, actions };
+        assert!(ask_server(dir.path(), &command).unwrap().unwrap_err().contains("too long"));
     }
 
     #[tokio::test]
