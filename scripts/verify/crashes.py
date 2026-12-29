@@ -93,7 +93,10 @@ class Writer:
     def capture(self, client: Client) -> None:
         self.capturing = self.capturing or self.event()
         reply = client.expect(202, "POST", "experience?wait=captured", self.capturing)
-        self.stored[reply["event_id"]] = self.capturing["content"]["text"]
+        event = reply["event_id"]
+        if event in self.stored or event in self.erased:
+            raise AssertionError(f"{self.capturing['idempotency_key']} got the ID of another event, {event}")
+        self.stored[event] = self.capturing["content"]["text"]
         self.capturing = None
 
     def erase(self, client: Client) -> None:

@@ -7,8 +7,8 @@ tested with made-up conversations and stand-in models (`./bolt evals`), which sa
 **A run sends the conversations to the models that you name, and costs money.** Decision 0018 has the reasons for how it
 works.
 
-1. Download `longmemeval_s_cleaned.json` as the project's README says. Look at its license first: it is not part
-   of this repository, and what a run stores has parts of it.
+1. Download `longmemeval_s_cleaned.json` as the project's README says. Its page names the MIT license. It is
+   not part of this repository, and what a run stores has parts of it.
 2. Write the settings:
 
    ```json

@@ -18,7 +18,8 @@ Status: accepted for phase 8. The run with all questions needs its own approval.
 
 ## How it is scored
 - The judge's prompts, and how its reply becomes a label, are those of the official evaluator. A report is `comparable`
-  only with its judge, `gpt-4o-2024-08-06`, set as there, and 500 questions.
+  only with its judge, `gpt-4o-2024-08-06`, set as there, and with exactly its
+  file `longmemeval_s_cleaned.json`.
 - A question counts as wrong if the reader refuses it but not a harmless prompt with the same settings, takes too long or answers nothing, or if AnvayDB refuses
   something of it. It is listed, and none is left out.
 - **A model that is out of order stops the run**, such as one with a wrong key, too many requests or no connection. That

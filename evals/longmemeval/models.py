@@ -2,6 +2,7 @@
 
 import http.client
 import json
+import math
 import os
 import threading
 import time
@@ -51,10 +52,15 @@ class Ledger:
         self.calls: dict[int, float] = {}
         for entry in complete_lines(path):
             self.calls[entry["call"]] = entry["usd"]
-        self.total = sum(self.calls.values())
+        # Kept up to date, since there can be very many calls.
+        self.total = self.exactly()
 
     def spent(self) -> float:
         return self.total
+
+    def exactly(self) -> float:
+        """The same for the same calls, in whatever order they were made."""
+        return math.fsum(self.calls.values())
 
     def _write(self, call: int, usd: float, **more) -> None:
         self.total += usd - self.calls.get(call, 0.0)
@@ -221,7 +227,8 @@ class Model(Endpoint):
                 wanted = error.headers.get("Retry-After", "")
                 pause = min(float(wanted), LONGEST_PAUSE) if wanted.isdecimal() else 0.0
             except (OSError, ValueError, LookupError, TypeError, http.client.HTTPException) as error:
-                late = isinstance(getattr(error, "reason", error), TimeoutError)
+                # Connected, but no reply in time. Without a connection it is a `URLError`.
+                late = isinstance(error, TimeoutError)
                 failure = (NoAnswer if late else ModelFailed)(f"{self.purpose}: {'too late' if late else repr(error)}")
             else:
                 self.worked = True

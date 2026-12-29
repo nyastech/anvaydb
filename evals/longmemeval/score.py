@@ -7,6 +7,8 @@ from statistics import fmean
 from dataset import TYPES, Key
 
 JUDGE = "gpt-4o-2024-08-06"
+# `longmemeval_s_cleaned.json` of 2025-09-19, as huggingface.co/datasets/xiaowu0162/longmemeval-cleaned names it.
+DATASET = "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442"
 RESAMPLES = 10_000
 
 _CORRECT = (
@@ -57,10 +59,10 @@ def judge_prompt(key: Key, response: str) -> str:
     )
 
 
-def is_official(judge: dict, questions: int) -> bool:
-    """Whether the figures can stand beside those of others: all questions, and the judge as it was set there."""
+def is_official(judge: dict, dataset: str) -> bool:
+    """Whether the figures can stand beside those of others: the same questions, and the judge as it was set there."""
     settings = {"temperature": 0}
-    return (judge["model"], judge["max_output_tokens"], judge["options"], questions) == (JUDGE, 10, settings, 500)
+    return (judge["model"], judge["max_output_tokens"], judge["options"], dataset) == (JUDGE, 10, settings, DATASET)
 
 
 def label(reply: str) -> bool:

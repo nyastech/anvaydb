@@ -148,7 +148,7 @@ class Run:
         ])
 
 
-def report(run: Run, keys: dict[str, Key]) -> dict:
+def report(run: Run, keys: dict[str, Key], checksum: str) -> dict:
     by_id = {key.question_id: key for key in keys.values()}
     labels = {(each["backend"], each["alias"], each["round"]): each["correct"] for each in run.labels.all}
     each_backend = {backend: [] for backend in run.config["backends"]}
@@ -160,7 +160,7 @@ def report(run: Run, keys: dict[str, Key]) -> dict:
     seed, names = run.config["seed"], run.config["backends"]
     again = [(place, labels[(*place[:2], 0)]) for place in labels if place[2] == 1]
     return {
-        "comparable": score.is_official(run.config["judge"], len(keys)),
+        "comparable": score.is_official(run.config["judge"], checksum),
         "judge": run.config["judge"]["model"], "reader": run.config["reader"]["model"],
         "backends": {name: score.summary(each_backend[name], by_id, seed) for name in names},
         "differences": {
@@ -168,7 +168,7 @@ def report(run: Run, keys: dict[str, Key]) -> dict:
             for place, first in enumerate(names) for second in names[place + 1:]
         },
         "judged_again": {"answers": len(again), "changed": sum(labels[place] != before for place, before in again)},
-        "usd_at_most": run.ledger.spent(),
+        "usd_at_most": run.ledger.exactly(),
     }
 
 
@@ -253,7 +253,7 @@ def carry_out(config: dict, pairs: list, checksum: str, output: Path, server: Pa
         ]
         (output / f"hypotheses-{name}.jsonl").write_text("\n".join(lines) + "\n")
     run.judge_all(keys)
-    result = report(run, keys)
+    result = report(run, keys, checksum)
     (output / "report.json").write_text(json.dumps(result, indent=2) + "\n")
     return result
 

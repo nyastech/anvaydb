@@ -13,10 +13,12 @@ import sys
 import tempfile
 import tomllib
 import traceback
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import monotonic, sleep
+from unittest import mock
 from xml.sax.saxutils import quoteattr
 
 import run
@@ -24,7 +26,7 @@ import score
 import synthetic
 from dataset import FIELDS, TYPES, Key, Unusable, load
 from memory import Client, Server, full_history
-from models import Gateway, Ledger, LimitReached, ModelFailed
+from models import Gateway, Ledger, LimitReached, ModelFailed, NoAnswer
 
 WORKLOAD = Path(__file__).resolve().parents[2] / "verification/V13a/workload.toml"
 
@@ -201,14 +203,19 @@ def broken_models_stop_the_run(server: Path) -> None:
             lab.models.behave = None
             total = lab.run(["full-history"], workers=1)
             require(total["backends"]["full-history"]["accuracy"] == 1 and not total["comparable"], total)
+    with tempfile.TemporaryDirectory() as folder:
+        model = run.Model("reader", synthetic.config("http://127.0.0.1:1", ["no-memory"])["reader"], Ledger(Path(folder) / "x", 1))
+        for error, kind in ((urllib.error.URLError(TimeoutError("timed out")), ModelFailed), (TimeoutError("timed out"), NoAnswer)):
+            model.send = mock.Mock(side_effect=error)
+            refused(kind, lambda: model.ask("a question"))
     # A wrong setting is refused like a prompt that is too long, but for every prompt.
     with Lab(server, synthetic.make(2, 3, 15), lambda name, _: (400, "")) as lab:
         refused(ModelFailed, lambda: lab.run(["full-history"], workers=1))
         require(not (lab.output / "answers.jsonl").exists(), "a wrong setting was held against a question")
     official = {"model": score.JUDGE, "max_output_tokens": 10, "options": {"temperature": 0}}
-    require(score.is_official(official, 500), "the official judge")
-    for change, count in (({}, 7), ({"model": "other"}, 500), ({"options": {"temperature": 1}}, 500)):
-        require(not score.is_official(official | change, count), (change, count))
+    require(score.is_official(official, score.DATASET), "the official judge")
+    for change, data in (({}, "other"), ({"model": "other"}, score.DATASET), ({"options": {"temperature": 1}}, score.DATASET)):
+        require(not score.is_official(official | change, data), (change, data))
 
 
 def slow_vectors_are_not_held_against_a_question(server: Path) -> None:
