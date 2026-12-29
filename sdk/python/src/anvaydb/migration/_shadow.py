@@ -6,10 +6,12 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 from ._backends import Backend, Found
 from ._outbox import Outbox
+
+_T = TypeVar("_T")
 
 
 @dataclass(frozen=True)
@@ -49,8 +51,8 @@ class Shadow:
         self.unchecked = 0
         #: Comparisons that were left out, since too many were waiting.
         self.dropped = 0
-        #: Failures here, such as without a connection. If a wrong hit cannot be noted, that is tried
-        #: until it works, and each time counts.
+        #: Failures here, such as without a connection. If hits cannot be checked or a wrong one not
+        #: noted, since the database is locked, that is tried until it works, and each time counts.
         self.broken = 0
         self._threads = [
             threading.Thread(target=self._run, args=(self._served, self._check), daemon=True),
@@ -101,26 +103,32 @@ class Shadow:
 
     def _check(self, connection: sqlite3.Connection, asked: _Asked) -> None:
         outbox = Outbox(connection)
-        wrong = self._keys(connection, asked.tenant, asked.serving, asked.found, asked.allowed, asked.asked_at)[1]
+        wrong = self._insist(
+            lambda: self._keys(connection, asked.tenant, asked.serving, asked.found, asked.allowed, asked.asked_at)
+        )[1]
         if wrong:
-            self._insist(outbox, lambda: outbox._found_wrong(asked.tenant, asked.serving, wrong))
+            self._insist(lambda: self._stop(outbox, asked.tenant, asked.serving, wrong))
         try:
             self._waiting.put_nowait(asked)
         except queue.Full:
             self.dropped += 1
 
-    def _insist(self, outbox: Outbox, work: Callable[[], None]) -> None:
-        """Until it is written, reads go on from a backend that returned a wrong hit. So this does
+    def _insist(self, work: Callable[[], _T]) -> _T:
+        """Until a wrong hit is noted, reads go on from the backend that returned it. So this does
         not give up, such as while another connection holds the lock for long."""
         wait = 0.05
         while True:
             try:
-                with outbox._own():
-                    return work()
+                return work()
             except sqlite3.OperationalError:
                 self.broken += 1
                 time.sleep(wait)
                 wait = min(2 * wait, 5.0)
+
+    @staticmethod
+    def _stop(outbox: Outbox, tenant: str, name: str, hits: int) -> None:
+        with outbox._own():
+            outbox._found_wrong(tenant, name, hits)
 
     def _compare(self, connection: sqlite3.Connection, asked: _Asked) -> None:
         outbox, tenant, other = Outbox(connection), asked.tenant, asked.other
@@ -145,7 +153,9 @@ class Shadow:
         except Exception as failure:
             error = type(failure).__name__
         other_ms = (time.monotonic() - began) * 1000
-        theirs, unauthorized, unknown = self._keys(connection, tenant, other, answer, frozenset({asked.scope}), asked_at)
+        theirs, unauthorized, unknown = self._insist(
+            lambda: self._keys(connection, tenant, other, answer, frozenset({asked.scope}), asked_at)
+        )
         # What the outbox does not know cannot be found in the other, so it counts as not found.
         served = len(mine) + lacking
         overlap = len(mine & theirs) / served if served and error is None else None
@@ -157,7 +167,7 @@ class Shadow:
         if unauthorized:
             # By itself, so that nothing else can prevent it, also if the backend was disabled. The
             # reads may have been switched to it since it was asked.
-            self._insist(outbox, lambda: outbox._found_wrong(tenant, other, unauthorized))
+            self._insist(lambda: self._stop(outbox, tenant, other, unauthorized))
         with outbox._own():
             outbox._require(tenant, other, since)
             connection.execute(

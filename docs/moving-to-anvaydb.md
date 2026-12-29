@@ -125,7 +125,8 @@ cost, and the kind of `error` if it failed. It has no query and no text.
   that serves the reads returns one, the reads of the tenant stop. Once you have found the reason and removed it, call
   `outbox.resolve_wrong_hits(tenant, backend, reason=...)`.
 - **`shadow.unchecked` must stay 0.** Otherwise some answers were not checked at all, such as because the database is too slow.
-- **`serving_unknown` should be 0.** Otherwise the old service has history that you did not add.
+- **`serving_unknown` should be 0.** Otherwise the old service has history that you did not add. One can also be an event
+  whose ID is still on the way.
 - A low `overlap` can be fine. Read some of the answers before you decide. AnvayDB is only asked for `scope`, so a recall that
   read several scopes always has a low one. Compare recalls of one scope for this.
 

@@ -22,6 +22,10 @@ from anvaydb.migration import AnvayBackend, Found, Hit, NotReady, Outbox, Shadow
 
 # These match verification/V13b/workload.toml.
 HISTORY, LIVE, AFTER, COMPARISONS, KILLS = 200, 800, 100, 50, 3
+#: So many of the live ones are written during each of four stages of the move.
+MEANWHILE = 50
+#: The last one of the history. It is not erased, since the test waits until it can be found.
+LAST = str(uuid.UUID(int=1_000_000 + HISTORY - 1))
 OLD, NEW = "incumbent", "anvaydb"
 SCOPE = os.environ["ANVAY_SCOPE"]
 PLACES = ("atlas", "borneo", "cairo", "dakar", "essen", "fargo", "genoa", "haifa")
@@ -163,13 +167,13 @@ class Move:
             finally:
                 db.close()
 
-    def write(self, tenant, first, count, pause):
+    def write(self, tenant, first, count, pause, places=PLACES):
         """Reviews are stored with their items, some transactions fail, and some events are erased."""
         chance = random.Random(f"{first}-{list(self.tenants).index(tenant)}")
         db, box = self.open()
         for number in range(first, first + count):
             key = str(uuid.UUID(int=number + 1))
-            text = f"Rejected {chance.choice(PLACES)} for case {number}: they only resell."
+            text = f"Rejected {chance.choice(places)} for case {number}: they only resell."
             event = {"scope": SCOPE, "text": text, "modality": "feedback", "labels": ["review"],
                      "observed_at": f"2026-12-{number % 28 + 1:02}T06:00:00Z"}
             keeps = chance.random() >= 0.03
@@ -183,7 +187,7 @@ class Move:
             except ApplicationFailed:
                 pass
             if keeps and chance.random() < 0.05:
-                gone = chance.choice(list(self.kept[tenant]))
+                gone = chance.choice([key for key in list(self.kept[tenant]) if key != LAST])
                 with db:
                     db.execute("DELETE FROM reviews WHERE tenant = ? AND key = ?", (tenant, gone))
                     box.erase(tenant, gone)
@@ -233,24 +237,44 @@ class Move:
             raise AssertionError("the comparisons did not end")
         return shadow
 
+    def meanwhile(self, tenant, stage, work):
+        """Does a part of the move while the application stores and erases. No comparison looks for
+        what it stores then, since a hit is unknown for as long as its ID is on the way."""
+        first = LIVE - (4 - stage) * MEANWHILE
+        writer = self.guard(self.write, tenant, first, MEANWHILE, 0.01, ("a quarry", "a sawmill"))
+        try:
+            return work()
+        finally:
+            writer.join()
+
+    def switch(self, box, tenant):
+        """As somebody would, who tries until nothing is on the way."""
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                return box.switch_reads(tenant, NEW, reason="move", comparisons=COMPARISONS)
+            except NotReady as refused:
+                if time.monotonic() > deadline or not all("lacks" in reason for reason in refused.reasons):
+                    raise
+                time.sleep(0.05)
+
     def move(self, tenant, early):
         """One tenant moves, and goes back. The other does so at the same time."""
         db, box = self.open()
-        self.backfill(tenant)
+        self.meanwhile(tenant, 0, lambda: self.backfill(tenant))
         early.append(self.refused_switch(box, tenant, NEW, 0, "was not reconciled lately"))
         self.drain(box, tenant)
         # Nothing was compared yet.
-        check = box.reconcile(tenant, NEW, self.backends[NEW].backend)
+        check = self.meanwhile(tenant, 1, lambda: box.reconcile(tenant, NEW, self.backends[NEW].backend))
         early.append(self.refused_switch(box, tenant, NEW, COMPARISONS, "comparisons were made"))
-        for key in list(self.kept[tenant])[-1:]:
-            stored = db.execute("SELECT d.stored_id FROM memory_deliveries d JOIN memory_items i USING (number) WHERE "
-                                "i.tenant = ? AND i.key = ? AND i.kind = 'event' AND backend = ?", (tenant, key, NEW))
-            self.clients[tenant].wait_until_indexed(stored.fetchone()[0], timeout=60)
-        shadow = self.compare(tenant)
+        stored = db.execute("SELECT d.stored_id FROM memory_deliveries d JOIN memory_items i USING (number) WHERE "
+                            "i.tenant = ? AND i.key = ? AND i.kind = 'event' AND backend = ?", (tenant, LAST, NEW))
+        self.clients[tenant].wait_until_indexed(stored.fetchone()[0], timeout=60)
+        shadow = self.meanwhile(tenant, 2, lambda: self.compare(tenant))
         compared, hits, unauthorized, unknown = db.execute(
             "SELECT COALESCE(SUM(error IS NULL), 0), COALESCE(SUM(hits), 0), COALESCE(SUM(unauthorized), 0), COALESCE(SUM(unknown + serving_unknown), 0) "
             "FROM memory_comparisons WHERE tenant = ?", (tenant,)).fetchone()
-        box.switch_reads(tenant, NEW, reason="move", comparisons=COMPARISONS)
+        self.meanwhile(tenant, 3, lambda: self.switch(box, tenant))
         switched = box.route(tenant) == NEW
         # It goes on after the switch, and then the tenant goes back.
         # The old service is away meanwhile.
@@ -278,7 +302,7 @@ class Move:
             box.enable(tenant, NEW, holds_history=False)
             box.start_reads(tenant, OLD)
         workers = [self.guard(self.worker, name) for name in (OLD, *[NEW] * 6)]
-        writers = [self.guard(self.write, tenant, 0, LIVE, 0.008) for tenant in self.tenants]
+        writers = [self.guard(self.write, tenant, 0, LIVE - 4 * MEANWHILE, 0.01) for tenant in self.tenants]
         early = {tenant: [self.refused_switch(box, tenant, NEW, 0, "the history is not closed")] for tenant in self.tenants}
         kills = 0
         while kills < KILLS:

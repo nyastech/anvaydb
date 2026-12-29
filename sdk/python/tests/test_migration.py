@@ -1152,6 +1152,33 @@ class Moves(unittest.TestCase):
         self.assertEqual(sorted(stored for _, stored in self.old.events), ["a", "b"])
         self.assertEqual(self.box.refused("acme", OLD), [("h1", "erase", "locked")])
 
+    def test_11_hits_are_checked_once_the_database_can_be_read(self):
+        for wrong in (NEW, OLD):
+            with self.subTest(wrong=wrong):
+                bad = Found((Hit("x", "org:other"),))
+                shadow = Shadow(lambda: sqlite3.connect(self.path, timeout=0.01), {OLD: self.old, NEW: self.new})
+
+                def recall(*words):
+                    self.locks.execute("BEGIN EXCLUSIVE")
+                    self.locked.set()
+                    return bad
+
+                self.locks, self.locked = sqlite3.connect(self.path, check_same_thread=False, isolation_level=None), threading.Event()
+                self.addCleanup(self.locks.close)
+                self.new.recall = recall
+                if wrong == OLD:
+                    recall()
+                shadow.compare("acme", OLD, NEW, SCOPE, "x", bad if wrong == OLD else Found(()), **now())
+                self.assertTrue(self.locked.wait(10))
+                deadline = time.monotonic() + 10
+                while shadow.broken < 2 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.new.recall = lambda *words: Found(())
+                self.locks.execute("COMMIT")
+                self.assertTrue(shadow.close())
+                found = self.db.execute("SELECT COUNT(*) FROM memory_wrong_hits WHERE backend = ?", (wrong,)).fetchone()[0]
+                self.assertEqual((found, shadow.unchecked), (1, 0))
+
     def test_14_an_id_that_arrives_after_the_end_is_kept(self):
         self.put("r1")
         test = self
