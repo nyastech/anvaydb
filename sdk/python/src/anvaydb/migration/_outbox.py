@@ -176,6 +176,8 @@ class Outbox:
         longest_wait: float = 300.0,
         clock: Callable[[], float] = time.time,
     ) -> None:
+        if not 0 < lease_seconds < float("inf"):
+            raise ValueError("lease_seconds has to be more than 0")
         self._db = connection
         self._lease, self._longest_wait, self._clock = lease_seconds, longest_wait, clock
         if getattr(connection, "autocommit", None) is False:

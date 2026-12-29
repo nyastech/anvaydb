@@ -1184,13 +1184,23 @@ class Moves(unittest.TestCase):
             raise Refused(f"not valid: {item['text']}")
 
         self.put("r1")
+        self.new.fail_after = True
+        self.deliver()
+        self.erase("r1")
+        # It is sent again to learn its ID, and refused only now.
         self.new.store = refuses
         self.deliver()
-        self.assertIn("note r1", self.box.refused("acme", NEW)[0][2])
-        self.erase("r1")
-        self.deliver()
+        self.box.skip("acme", NEW, "r1", reason="erased by hand")
         self.assertIsNone(self.content("r1"))
         self.assertNotIn("note r1", "".join(self.db.iterdump()))
+
+    def test_01_settings_that_cannot_work_are_refused(self):
+        for lease in (0, -1, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                Outbox(self.db, lease_seconds=lease)
+        for waiting in (0, -1):
+            with self.assertRaises(ValueError):
+                Shadow(self.connect, {}, waiting=waiting)
 
     def test_14_an_id_that_arrives_after_the_end_is_kept(self):
         self.put("r1")

@@ -42,6 +42,9 @@ class Shadow:
     def __init__(
         self, connect: Callable[[], sqlite3.Connection], backends: Mapping[str, Backend], *, waiting: int = 100
     ) -> None:
+        if waiting < 1:
+            # A queue of 0 has no limit in Python.
+            raise ValueError("waiting has to be at least 1")
         self._connect, self._backends = connect, backends
         # What was served is checked by a thread of its own, however slow the other backend is.
         self._served: queue.Queue[_Asked | None] = queue.Queue(waiting * _CHECKS)
