@@ -105,17 +105,16 @@ def follow(lab, steps: list[str]) -> None:
     try:
         output = run(lab.docker, steps)
     except (Failed, subprocess.TimeoutExpired) as error:
-        # Another's container may have taken the name meanwhile. This one's id was printed. If it is gone, its
-        # volume can still be there.
         # What a guide that took too long had printed comes as bytes.
         printed = error.output.decode(errors="replace") if isinstance(error.output, bytes) else error.output or ""
         container = lab.run("ps", "-a", "--no-trunc", "-q", "-f", f"name=^/{NAME}$").stdout.strip()
-        if re.search(r"^[0-9a-f]{64}$", printed, re.MULTILINE):
-            if container and container in printed:
-                # By its id, since the name could be another's by now.
-                lab.run("rm", "-f", container, check=False)
-            # Docker keeps a volume that a container uses.
+        # Another's container may have taken the name meanwhile. This one's id was printed.
+        if container and container in printed:
+            lab.run("rm", "-f", container, check=False)
             lab.run("volume", "rm", NAME, check=False)
+        else:
+            # Without its container, nothing tells whose a volume of this name is.
+            print(f"[NOTICE] look whether `docker volume ls` still has {NAME}", file=sys.stderr)
         raise
     check_output(output)
 

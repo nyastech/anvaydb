@@ -246,6 +246,8 @@ def check(config: dict) -> None:
     limits = config["limits"]
     if limits.keys() != MOST.keys() or not all(is_whole(limits[name], 1) and limits[name] <= MOST[name] for name in MOST):
         raise Unusable(f"the limits are from 1 to {MOST}")
+    if limits["context_bytes"] <= limits["events"] * memory.LINE_BYTES:
+        raise Unusable("the context_bytes are too few for the times of so many events")
     for name in ("embedding", "reader", "judge"):
         try:
             if config[name]:

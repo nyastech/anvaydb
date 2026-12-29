@@ -147,6 +147,14 @@ def check_store(items: list[dict], entries: list[dict], ready: tuple[bool, str])
     return item["question_id"]
 
 
+def the_context_keeps_its_limit(server: Path) -> None:
+    with Lab(server, synthetic.make(3, 12, 21)) as lab:
+        lab.run(["lexical"], limits={"events": 5, "context_bytes": 300})
+        sizes = [len(each["context"].encode()) for each in lab.lines("found.jsonl")]
+        require(all(200 < size <= 300 for size in sizes), sizes)
+        refused(Unusable, lambda: lab.run(["lexical"], limits={"events": 50, "context_bytes": 1000}))
+
+
 def scores_are_right(_: Path) -> None:
     near = lambda one, two: math.isclose(one, two, abs_tol=1e-12)
     found = score.ranking(["x", "a", "y", "z", "w", "b"], frozenset("ab"))
@@ -430,6 +438,7 @@ def unusable_files_are_refused(server: Path) -> None:
 CASES = (
     ("v13a_01_hidden_things_stay_hidden", hidden_things_stay_hidden),
     ("v13a_02_turns_arrive_in_order_before_the_question", turns_arrive_in_order),
+    ("the_context_keeps_its_limit", the_context_keeps_its_limit),
     ("v13a_03_scores_are_right", scores_are_right),
     ("v13a_04_failures_count_as_wrong", failures_count_as_wrong),
     ("v13a_05_broken_models_stop_the_run", broken_models_stop_the_run),

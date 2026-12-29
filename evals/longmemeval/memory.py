@@ -21,6 +21,8 @@ SCOPE = "org:demo/dept:sales/agent:prospector"
 START_SECONDS, INDEX_SECONDS = 60, 600
 # The server waits 800 ms for the vector of a question, and then searches by words alone.
 RECALL_TRIES = 8
+# What `as_line` and the end of the line add to a text.
+LINE_BYTES = len("[2023-05-20 02:21] \n")
 
 
 class MemoryFailed(Exception):
@@ -116,7 +118,7 @@ def ask(client: Client, question: str, limits: dict, embedding: Gateway | None) 
         started = time.monotonic()
         pack = client.recall(
             SCOPE, question, include=["events"], limits={"events": limits["events"]},
-            max_text_bytes=limits["context_bytes"], timeout=60,
+            max_text_bytes=limits["context_bytes"] - limits["events"] * LINE_BYTES, timeout=60,
         )
         took = time.monotonic() - started
         if pack.semantic == ("ok" if embedding else "off"):

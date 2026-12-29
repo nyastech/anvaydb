@@ -104,15 +104,14 @@ class Release(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0, output)
 
         made, other = "ab" * 32, "cd" * 32
-        # Docker refuses this one while another container uses it.
         volume = ("volume", "rm", guide.NAME)
         for listed, printed, holder, error, removed in (
             (f"other\n{guide.NAME}\n", made, "", "already", []),
-            (f"{guide.NAME}-2\n", made, other, "exit 3", [volume]),
+            (f"{guide.NAME}-2\n", made, other, "exit 3", []),
             ("", "nothing", "", "exit 3", []),
             ("", made, made, "exit 3", [("rm", "-f", made), volume]),
-            # The guide has removed the container, and failed at its volume.
-            ("", made, "", "exit 3", [volume]),
+            # Nothing tells whose the volume is once the container is gone.
+            ("", made, "", "exit 3", []),
         ):
             lab = Lab(listed, holder)
             with self.assertRaisesRegex(AssertionError, error):
