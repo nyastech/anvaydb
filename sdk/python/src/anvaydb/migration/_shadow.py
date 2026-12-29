@@ -132,6 +132,9 @@ class Shadow:
             # It is from before the last change, so it says nothing about the time since.
             return
         mine, _, lacking = self._keys(connection, tenant, asked.serving, asked.found, asked.allowed, asked.asked_at)
+        # Nobody may see the query once it is disabled. What is under way then is covered by the wait
+        # that ``disable`` asks for.
+        outbox._require(tenant, other, since)
         error, answer, asked_at, began = None, Found(()), time.time(), time.monotonic()
         try:
             answer = self._backends[other].recall(tenant, asked.scope, asked.query, asked.limit)

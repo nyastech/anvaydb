@@ -248,7 +248,7 @@ class Move:
             self.clients[tenant].wait_until_indexed(stored.fetchone()[0], timeout=60)
         shadow = self.compare(tenant)
         compared, hits, unauthorized, unknown = db.execute(
-            "SELECT COALESCE(SUM(error IS NULL), 0), COALESCE(SUM(hits), 0), COALESCE(SUM(unauthorized), 0), COALESCE(SUM(unknown), 0) "
+            "SELECT COALESCE(SUM(error IS NULL), 0), COALESCE(SUM(hits), 0), COALESCE(SUM(unauthorized), 0), COALESCE(SUM(unknown + serving_unknown), 0) "
             "FROM memory_comparisons WHERE tenant = ?", (tenant,)).fetchone()
         box.switch_reads(tenant, NEW, reason="move", comparisons=COMPARISONS)
         switched = box.route(tenant) == NEW

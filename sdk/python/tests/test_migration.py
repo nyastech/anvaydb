@@ -1008,6 +1008,25 @@ class Moves(unittest.TestCase):
 
         self.assertEqual(self.box.reconcile("acme", OLD, Told()).checked, 0)
 
+    def test_14_no_query_is_sent_once_a_service_is_disabled(self):
+        asked = []
+        self.new.recall = lambda *words: asked.append(words) or Found(())
+        shadow, test = Shadow(self.connect, {OLD: self.old, NEW: self.new}), self
+        keys = shadow._keys
+
+        def disables(*words):
+            if threading.current_thread() is shadow._threads[1]:
+                db = test.connect()
+                if NEW in Outbox(db).backends("acme"):
+                    Outbox(db).disable("acme", NEW)
+                db.close()
+            return keys(*words)
+
+        shadow._keys = disables
+        shadow.compare("acme", OLD, NEW, SCOPE, "x", Found(()), **now())
+        self.assertTrue(shadow.close())
+        self.assertEqual((asked, shadow.broken), ([], 1))
+
     def test_14_an_id_that_arrives_after_the_end_is_kept(self):
         self.put("r1")
         test = self
