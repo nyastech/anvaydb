@@ -325,7 +325,7 @@ class Move:
 
 if __name__ == "__main__":
     began = time.monotonic()
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(dir=Path(os.environ["ANVAY_DATA"]).parent) as folder:
         move = Move(Path(folder))
         try:
             rows, faults = move.run()

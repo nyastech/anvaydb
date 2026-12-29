@@ -61,7 +61,7 @@ fn moved(dir: &Path) -> Value {
 
 #[test]
 fn v13b_15_16_a_move_loses_nothing_while_both_services_fail() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let report = moved(dir.path());
     let rows = report["tenants"].as_array().unwrap();
     let sum = |name: &str| rows.iter().map(|row| row[name].as_u64().unwrap()).sum::<u64>();
