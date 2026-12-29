@@ -1,0 +1,30 @@
+{
+  "metrics": {
+    "container_starts": 5,
+    "container_ready_ms": 516.0393379919697,
+    "container_idle_rss_mib": 22.22265625,
+    "image_bytes": 24291075
+  },
+  "container_starts": [
+    {
+      "ready_ms": 459.2841310077347,
+      "idle_rss_mib": 22.20703125
+    },
+    {
+      "ready_ms": 451.7336450226139,
+      "idle_rss_mib": 22.203125
+    },
+    {
+      "ready_ms": 516.0393379919697,
+      "idle_rss_mib": 22.22265625
+    },
+    {
+      "ready_ms": 450.78484000987373,
+      "idle_rss_mib": 22.21875
+    },
+    {
+      "ready_ms": 446.95009299903177,
+      "idle_rss_mib": 22.2109375
+    }
+  ]
+}

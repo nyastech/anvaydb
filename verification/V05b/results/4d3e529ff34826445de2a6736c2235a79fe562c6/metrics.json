@@ -1,0 +1,21 @@
+{
+  "metrics": {
+    "batch_p95_ms": 219.772,
+    "burst_p99_ms": 192.359,
+    "capture_p95_ms": 6.9959999999999996,
+    "cold_start_s": 3.449974463,
+    "failed_requests": 0,
+    "index_builds": 3,
+    "lost_events": 0,
+    "query_p95_ms": 42.605061,
+    "rebuild_mismatches": 0,
+    "rebuild_seconds": 180.855328459,
+    "recall_p95_ms": 50.243,
+    "recall_p99_ms": 194.02,
+    "scale_events": 1000000,
+    "scale_peak_rss_mib": 472.546875,
+    "unauthorized_results": 0,
+    "visible_p95_ms": 624.6350000000001,
+    "wrongly_found": 0
+  }
+}
