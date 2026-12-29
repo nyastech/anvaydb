@@ -1,0 +1,12 @@
+{
+  "metrics": {
+    "eval_questions": 70,
+    "eval_backends": 2,
+    "eval_missing": 0,
+    "eval_leaks": 0,
+    "eval_label_mismatches": 0,
+    "eval_missed_evidence": 56,
+    "eval_no_memory_correct": 0,
+    "eval_full_history_accuracy": 1.0
+  }
+}

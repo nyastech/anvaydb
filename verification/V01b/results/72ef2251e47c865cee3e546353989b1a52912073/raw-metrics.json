@@ -1,0 +1,68 @@
+{
+  "metrics": {
+    "clean_install_failures": 0,
+    "clean_install_runs": 5,
+    "restarts": 5,
+    "reused_compiled_dependencies": 0,
+    "startup_ms": 202.3003300128039,
+    "idle_rss_mib": 58.72265625,
+    "binary_bytes": 32812744
+  },
+  "installs": [
+    {
+      "run": 0,
+      "error": null,
+      "networks": [
+        "lo"
+      ],
+      "binary_bytes": 32812744,
+      "startup_ms": 195.00512900413014,
+      "restart_ms": 75.59677900280803,
+      "idle_rss_mib": 57.44921875
+    },
+    {
+      "run": 1,
+      "error": null,
+      "networks": [
+        "lo"
+      ],
+      "binary_bytes": 32812744,
+      "startup_ms": 192.77740002144128,
+      "restart_ms": 76.98287899256684,
+      "idle_rss_mib": 57.76171875
+    },
+    {
+      "run": 2,
+      "error": null,
+      "networks": [
+        "lo"
+      ],
+      "binary_bytes": 32812744,
+      "startup_ms": 193.3898749994114,
+      "restart_ms": 78.02637599525042,
+      "idle_rss_mib": 58.72265625
+    },
+    {
+      "run": 3,
+      "error": null,
+      "networks": [
+        "lo"
+      ],
+      "binary_bytes": 32812744,
+      "startup_ms": 191.25067899585702,
+      "restart_ms": 75.58816802338697,
+      "idle_rss_mib": 57.9453125
+    },
+    {
+      "run": 4,
+      "error": null,
+      "networks": [
+        "lo"
+      ],
+      "binary_bytes": 32812744,
+      "startup_ms": 202.3003300128039,
+      "restart_ms": 83.06569000706077,
+      "idle_rss_mib": 58.15625
+    }
+  ]
+}
