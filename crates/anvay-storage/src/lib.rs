@@ -25,7 +25,7 @@ mod store;
 mod vectors;
 mod wal;
 
-pub use access::{CredentialInfo, Identity, Removed};
+pub use access::{Access, CredentialInfo, Identity, Removed};
 pub use beliefs::{Belief, BeliefText, Promoted, Promotion, RecalledBeliefs, Vote};
 pub use capture::Captured;
 pub use changes::LoggedChange;

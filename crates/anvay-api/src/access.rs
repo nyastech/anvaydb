@@ -6,7 +6,7 @@ mod socket;
 use std::collections::BTreeSet;
 
 use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp};
-use anvay_storage::{Store, StoreError};
+use anvay_storage::{Access, Store, StoreError};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -92,8 +92,8 @@ fn check_end(until: Option<Timestamp>, now: Timestamp) -> Result<(), Refusal> {
     if has_passed { Err("this time has passed".to_owned()) } else { Ok(()) }
 }
 
-fn list(store: &Store, tenant: Uuid) -> Result<Value, Refusal> {
-    let (credentials, grants) = store.access(tenant).map_err(failed)?;
+fn list(access: &Access) -> Value {
+    let Access { tenant, credentials, grants } = access;
     let credentials = credentials.iter().map(|each| {
         json!({
             "credential": each.id, "actor": each.principal, "until": time(each.expires_at),
@@ -106,10 +106,10 @@ fn list(store: &Store, tenant: Uuid) -> Result<Value, Refusal> {
             "until": time(each.expires_at), "withdrawn": each.revoked,
         })
     });
-    Ok(json!({
-        "tenant": tenant, "demo": tenant == DEMO_TENANT,
+    json!({
+        "tenant": tenant, "demo": *tenant == DEMO_TENANT,
         "credentials": credentials.collect::<Vec<_>>(), "grants": grants.collect::<Vec<_>>(),
-    }))
+    })
 }
 
 fn list_all(store: &Store, wanted: Option<Uuid>) -> Result<Value, Refusal> {
@@ -118,8 +118,8 @@ fn list_all(store: &Store, wanted: Option<Uuid>) -> Result<Value, Refusal> {
     if wanted.is_some() && tenants.is_empty() {
         return Err("the store has no such tenant".to_owned());
     }
-    let tenants = tenants.into_iter().map(|tenant| list(store, tenant));
-    Ok(json!({ "tenants": tenants.collect::<Result<Vec<_>, _>>()? }))
+    let access = store.access(&tenants).map_err(failed)?;
+    Ok(json!({ "tenants": access.iter().map(list).collect::<Vec<_>>() }))
 }
 
 fn grant(
@@ -167,6 +167,10 @@ fn places(
     // First, or a short command with many repetitions could fill the memory of the server.
     let scopes: BTreeSet<_> = scopes.into_iter().collect();
     let actions: BTreeSet<_> = actions.into_iter().collect();
+    // Otherwise a withdrawal that names nothing would look done.
+    if scopes.is_empty() || actions.is_empty() {
+        return Err("name at least one scope and one action".to_owned());
+    }
     if scopes.len().saturating_mul(actions.len()) > MAX_GRANTS {
         return Err(format!("one command can change at most {MAX_GRANTS} grants"));
     }

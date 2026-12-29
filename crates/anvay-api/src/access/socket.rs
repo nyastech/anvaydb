@@ -53,7 +53,7 @@ impl AccessSocket {
     fn bind(data_dir: &Path) -> std::io::Result<Self> {
         let path = data_dir.join(NAME);
         // Anything else with this name is not the server's to remove. Binding fails then.
-        if symlink_metadata(&path).is_ok_and(|found| found.file_type().is_socket()) {
+        if is_socket(&path) {
             remove_file(&path)?;
         }
         let listener = UnixListener::bind(&path)?;
@@ -122,13 +122,23 @@ async fn answer(mut stream: UnixStream, store: Arc<Store>) {
     }
 }
 
+/// Not for a link to one.
+fn is_socket(path: &Path) -> bool {
+    symlink_metadata(path).is_ok_and(|found| found.file_type().is_socket())
+}
+
 /// Lets the server that runs on this folder do it. `None` if there is no server.
 ///
 /// # Errors
 /// Fails with the reason that the server gives, or if its answer does not arrive.
 #[must_use]
 pub fn ask_server(data_dir: &Path, command: &AccessCommand) -> Option<Result<Value, String>> {
-    let mut stream = match std::os::unix::net::UnixStream::connect(data_dir.join(NAME)) {
+    let path = data_dir.join(NAME);
+    // A server makes no link, and one could lead to the server of another store.
+    if !is_socket(&path) {
+        return None;
+    }
+    let mut stream = match std::os::unix::net::UnixStream::connect(&path) {
         Ok(stream) => stream,
         // The last is for a path that is too long for a socket, so a server has none either.
         Err(error)

@@ -122,6 +122,22 @@ fn a_path_too_long_for_a_socket_works_while_the_server_is_stopped() {
 }
 
 #[test]
+fn a_link_to_the_socket_of_another_store_is_not_followed() {
+    let (one, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let server = new_store(one.path());
+    assert!(server.terminate(Duration::from_secs(20)).unwrap().success());
+    let _other = new_store(other.path());
+    let link = one.path().join("access.sock");
+    std::os::unix::fs::symlink(other.path().join("access.sock"), link).unwrap();
+    let made = access(one.path(), &["new-tenant"]).unwrap();
+    let has = |dir: &Path| {
+        let shown = access(dir, &["list"]).unwrap();
+        shown["tenants"].as_array().unwrap().iter().any(|each| each["tenant"] == made["tenant"])
+    };
+    assert!(has(one.path()) && !has(other.path()));
+}
+
+#[test]
 fn a_token_that_could_not_be_shown_is_named() {
     let dir = tempfile::tempdir().unwrap();
     let _server = new_store(dir.path());

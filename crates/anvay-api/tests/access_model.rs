@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use anvay_api::{AccessCommand, run_access_command};
 use anvay_core::{Action, Principal, ScopePath, Timestamp};
-use anvay_storage::{Options, Store};
+use anvay_storage::{Access, Options, Store};
 use reqwest::Client;
 use serde_json::{Value, json};
 use support::{ACTOR, SCOPE, Server, body, capture, command, event_id};
@@ -289,6 +289,12 @@ fn a_command_with_many_repetitions_or_grants_is_no_burden() {
     // All pairs of these would be 1.6 billion.
     let done = run(vec![scope(0); 20_000], &ACTIONS.repeat(10_000)).unwrap();
     assert_eq!(done["granted"], 8);
+    for (scopes, actions) in [(vec![], &ACTIONS[..]), (vec![scope(0)], &[])] {
+        assert!(run(scopes.clone(), actions).unwrap_err().contains("at least one"));
+        let actions = actions.to_vec();
+        let nothing = AccessCommand::Withdraw { tenant, actor: actor(7), scopes, actions };
+        assert!(run_access_command(&store, nothing, Timestamp::from_micros(1)).is_err());
+    }
     let many =
         |count| (0..count).map(|n| ScopePath::parse(&format!("org:o/ws:{n}")).unwrap()).collect();
     assert!(run(many(1_251), &ACTIONS).unwrap_err().contains("at most 10000"));
@@ -315,7 +321,9 @@ fn a_list_shows_one_moment() {
             ended.store(true, Ordering::Relaxed);
         });
         while !ended.load(Ordering::Relaxed) {
-            let (credentials, grants) = store.access(tenant).unwrap();
+            let [Access { credentials, grants, .. }] = &store.access(&[tenant]).unwrap()[..] else {
+                panic!()
+            };
             // The grant is made before each token and withdrawn with it.
             let is_live = credentials.iter().any(|each| !each.revoked);
             assert!(!is_live || grants.iter().any(|grant| !grant.revoked));

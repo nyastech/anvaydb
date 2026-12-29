@@ -8,7 +8,7 @@ use rocksdb::Snapshot;
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-pub use self::manage::{CredentialInfo, Removed};
+pub use self::manage::{Access, CredentialInfo, Removed};
 use crate::control::AccessChanges;
 use crate::keys::{ACCESS, Key, Kind};
 use crate::records::Credential;
