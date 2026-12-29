@@ -541,6 +541,29 @@ class GateTest(unittest.TestCase):
         self.assertIn("refused_while_valid", check(rows=rotations[:1] + [[60, 1, 1, 1, 0]])[0])
         self.assertIn("accepted_after_withdrawal", check(rows=rotations[:1] + [[60, 1, 0, 1, 1]])[0])
 
+    def test_lifecycle_reports_must_support_their_metrics(self):
+        workload = {"lifecycle_cycles": 2, "events_before": 5}
+        row = {
+            "restart_ms": 9.5, "resize_ms": 20, "rollback_ms": 8, "upgrade_ms": 7, "stored": 6, "lost": 0, "different": 0,
+            "disk_bytes": 100, "old_token_refused": True, "second_refused": True, "same_history": True,
+            "same_search": True, "withdrawn_elsewhere": True,
+        }
+        rows = [row | {"cycle": 0}, row | {"cycle": 1, "stored": 9, "disk_bytes": 50}]
+        metrics = {
+            "lifecycle_cycles": 2, "lifecycle_events": 9, "lifecycle_lost": 0, "lifecycle_different": 0,
+            "lifecycle_failed_checks": 0, "lifecycle_max_downtime_ms": 20, "lifecycle_peak_disk_bytes": 100,
+        }
+        check = lambda rows=rows, metrics=metrics: verify.check_lifecycle(workload, rows, metrics)
+        self.assertEqual(check(), [])
+        for name in metrics:
+            self.assertEqual(len(check(metrics=metrics | {name: metrics[name] + 1})), 1)
+        self.assertIn("every cycle", check(rows[:1])[0])
+        self.assertIn("in every cycle", check([rows[0], rows[1] | {"stored": 6}])[0])
+        for bad in ({"lost": -1}, {"lost": 10}, {"different": True}, {"restart_ms": 0}, {"same_history": 1}, {"more": 1}):
+            self.assertIn("unusable cycle", check([rows[0], rows[1] | bad])[0])
+        for bad, name in (({"lost": 1}, "lost"), ({"different": 1}, "different"), ({"second_refused": False}, "failed_checks")):
+            self.assertIn(f"lifecycle_{name}", check([rows[0], rows[1] | bad])[0])
+
     def test_transfer_reports_must_support_their_metrics(self):
         workload = {
             "runs": 2, "events": 10, "facts": 2, "scopes": 3, "tenants": 4, "erased_first": 1, "looked_for": 4, "histories": 2,

@@ -38,4 +38,5 @@ crates/anvay-api/src/replies.rs
 Dockerfile
 .dockerignore
 compose.yaml
+deploy/*
 migrations/*

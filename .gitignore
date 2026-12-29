@@ -25,3 +25,7 @@ rustc-ice-*.txt
 
 __pycache__/
 /demo-data
+
+# Settings and keys of a deployment.
+/deploy/**/.env
+/deploy/**/settings.env

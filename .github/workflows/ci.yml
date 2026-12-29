@@ -50,6 +50,7 @@ jobs:
         with:
           persist-credentials: false
       - run: ./bolt container --starts 1
+      - run: ./bolt lifecycle --cycles 1
 
   evidence:
     name: Evidence on main

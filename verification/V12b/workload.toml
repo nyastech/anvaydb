@@ -1,0 +1,28 @@
+lifecycle_cycles = 5
+# Stored before the first cycle. A client goes on during all of them.
+events_before = 2000
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "lifecycle_cycles"
+min = 5
+
+[[gate]]
+metric = "lifecycle_events"
+min = 2001
+
+[[gate]]
+metric = "lifecycle_lost"
+max = 0
+
+[[gate]]
+metric = "lifecycle_different"
+max = 0
+
+[[gate]]
+metric = "lifecycle_failed_checks"
+max = 0
+
+[[gate]]
+metric = "lifecycle_max_downtime_ms"
+max = 60000

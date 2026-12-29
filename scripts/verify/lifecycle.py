@@ -7,7 +7,6 @@ Everything it makes is removed again. All data is made up."""
 
 import argparse
 import json
-import os
 import shutil
 import signal
 import socket
@@ -15,9 +14,11 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
 from pathlib import Path
+from xml.sax.saxutils import quoteattr
 
 from container import CHECKOUT, Lab
 from disks import HELPER
@@ -29,6 +30,8 @@ SCOPE = "org:acme/dept:sales/agent:prospector"
 STORE = ("--data-dir", "/data/store")
 PATIENCE_SECONDS = 60
 PLACES = ("checkpoints", "ledger", "mark")
+DOWNTIMES = ("restart_ms", "resize_ms", "rollback_ms", "upgrade_ms")
+CHECKS = ("old_token_refused", "second_refused", "same_history", "same_search", "withdrawn_elsewhere")
 
 
 def require(holds: bool, what: str) -> None:
@@ -125,6 +128,7 @@ class Client(threading.Thread):
     def __init__(self, host: Host) -> None:
         super().__init__(daemon=True)
         self.host, self.stored, self.ended, self.wrong = host, {}, threading.Event(), []
+        self.pause = 0.0
 
     def run(self) -> None:
         number = 0
@@ -141,12 +145,12 @@ class Client(threading.Thread):
             elif status not in (0, 503):
                 self.wrong.append((status, reply))
                 return
-            time.sleep(0.02)
+            time.sleep(self.pause or 0.001)
 
-    def goes_on(self) -> None:
-        """Until something new was stored after this."""
+    def goes_on(self, count: int = 5) -> None:
+        """Until this many were stored after this."""
         before, deadline = len(self.stored), time.monotonic() + PATIENCE_SECONDS
-        while len(self.stored) < before + 5:
+        while len(self.stored) < before + count:
             require(not self.wrong, f"refused: {self.wrong}")
             require(time.monotonic() < deadline, "nothing is stored any more")
             time.sleep(0.02)
@@ -175,6 +179,19 @@ def history(host: Host) -> list[dict]:
     values = [[value["value"] for claim in reply.get("claims", []) for value in claim["versions"]] for _, reply in told]
     require(values == [[800], [500]], f"other facts: {told}")
     return [reply for _, reply in told]
+
+
+def search(host: Host, wanted: str) -> list:
+    """What a search finds first, once the index has what was stored last."""
+    deadline = time.monotonic() + PATIENCE_SECONDS
+    while host.ask(f"/v1/events/{wanted}/status")[1].get("status") != "indexed":
+        require(time.monotonic() < deadline, "never indexed")
+        time.sleep(0.05)
+    asked = {"scope": SCOPE, "query": "atlas-7.example", "include": ["events"]}
+    status, reply = host.ask("/v1/recall", asked)
+    require(status == 200 and reply["layers"]["events"], f"nothing found: {status} {reply}")
+    first = reply["layers"]["events"][0]
+    return [first["id"], first["text"], first["context"]]
 
 
 def away(host: Host, change) -> float:
@@ -246,20 +263,108 @@ def cycle(lab: Lab, root: Path, host: Host, client: Client, number: int) -> dict
     there, _ = answers(other, stored)
     row |= {"stored": len(stored), "lost": lost, "different": sum(here[event] != there[event] for event in stored)}
     row["same_history"] = history(host) == history(other)
+    last = list(stored)[-1]
+    row["same_search"] = search(host, last) == search(other, last)
+    # Tokens do not move with an export.
+    row["withdrawn_elsewhere"] = other.ask(f"/v1/events/{last}", token=host.token)[0] == 401
     row["disk_bytes"] = int(host.shell(f"du -sk /host/{host.data.name}").split()[0]) * 1024
     other.compose("down")
     return row
+
+
+def refuses_to_start(lab: Lab, root: Path) -> None:
+    """V12b-01 to V12b-03: what is missing or wrong is noticed before a store is made."""
+    host = Host(lab, root, "unready")
+
+    def refused(why: str, *words: str) -> None:
+        done = host.compose(*(words or ("up", "-d")), check=False)
+        require(done.returncode != 0 and why in done.stderr, f"not refused for {why!r}: {done.stderr}")
+
+    data, host.data = host.data, host.root / "not-mounted/data"
+    refused("bind source path does not exist")
+    require(not host.data.exists(), "a folder was made where the disk is missing")
+    host.data = data
+    settings = host.root / "settings.env"
+    text = settings.read_text()
+    settings.unlink()
+    refused("settings.env")
+    settings.write_text(text)
+    host.image = ""
+    refused("ANVAY_IMAGE")
+    require(host.shell("ls -A /host/data-0") == "", "a store was made")
+    host.image = lab.image
+    host.up()
+    host.token = "0" * 64
+    require(host.ask(f"/v1/events/{'0' * 8}-0000-7000-8000-{'0' * 12}")[0] == 401, "somebody has access already")
+    host.compose("down")
+
+
+def disk_is_lost(host: Host, stored: dict[str, str]) -> None:
+    """V12b-13: a new disk gets everything from the last checkpoint, and the token still works."""
+    host.down()
+    host.once("backup", *STORE)
+    host.shell(f"rm -r /host/{host.data.name}")
+    host.data = host.disk("data-new")
+    host.once("restore", *STORE)
+    host.up()
+    _, lost = answers(host, stored)
+    require(lost == 0, f"{lost} events are lost")
+    history(host)
+
+
+def lifecycle(lab: Lab, root: Path, cycles: int, events: int) -> list[dict]:
+    host, rows = Host(lab, root, "first"), []
+    host.up()
+    host.access("new-tenant")
+    host.access("grant", "--actor", ACTOR, "--scope", SCOPE, "--action", "capture,lookup,recall,decide")
+    host.credential = host.issue()
+    client = Client(host)
+    client.start()
+    try:
+        client.goes_on(events)
+        client.pause = 0.02
+        record_facts(host, next(iter(client.stored)))
+        for number in range(cycles):
+            rows.append(cycle(lab, root, host, client, number))
+            print(json.dumps(rows[-1]), flush=True)
+    finally:
+        client.ended.set()
+        client.join()
+    disk_is_lost(host, client.stored)
+    return rows
+
+
+def clear(lab: Lab, root: Path) -> None:
+    for what, remove in (("ps", ("rm", "-f")), ("network", ("network", "rm"))):
+        words = ("ps", "-aq") if what == "ps" else ("network", "ls", "-q")
+        if names := lab.run(*words, "--filter", f"name={lab.name}", check=False).stdout.split():
+            lab.run(*remove, *names, check=False)
+    lab.run("run", "--rm", "--network", "none", "-v", f"{root}:/all", HELPER, "sh", "-c", "rm -rf /all/*", check=False)
+    shutil.rmtree(root, ignore_errors=True)
+
+
+def summary(rows: list[dict]) -> dict:
+    return {
+        "lifecycle_cycles": len(rows),
+        "lifecycle_events": max(row["stored"] for row in rows),
+        "lifecycle_lost": sum(row["lost"] for row in rows),
+        "lifecycle_different": sum(row["different"] for row in rows),
+        "lifecycle_failed_checks": sum(row[check] is not True for row in rows for check in CHECKS),
+        "lifecycle_max_downtime_ms": max(row[name] for row in rows for name in DOWNTIMES),
+        "lifecycle_peak_disk_bytes": max(row["disk_bytes"] for row in rows),
+    }
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cycles", type=int, default=5)
+    parser.add_argument("--events", type=int, default=2_000, help="how many to store before the first cycle")
     parser.add_argument("--image", help="test this one, which is there already, and keep it")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
-    lab, rows, hosts = Lab(), [], []
+    lab, rows, cases, failures = Lab(), [], [], 0
     root = Path(tempfile.mkdtemp(prefix="lifecycle-", dir=args.output)).resolve()
     try:
         if args.image:
@@ -267,33 +372,31 @@ def main() -> int:
         else:
             lab.build()
         lab.run("pull", "-q", RELEASE)
-        host = Host(lab, root, "first")
-        hosts.append(host)
-        host.up()
-        host.access("new-tenant")
-        host.access("grant", "--actor", ACTOR, "--scope", SCOPE, "--action", "capture,lookup,recall,decide")
-        host.credential = host.issue()
-        print("ready", host.ask("/v1/admin/ready"))
-        client = Client(host)
-        client.start()
-        client.goes_on()
-        record_facts(host, next(iter(client.stored)))
-        for number in range(args.cycles):
-            rows.append(cycle(lab, root, host, client, number))
-            print(json.dumps(rows[-1]), flush=True)
-        client.ended.set()
-        client.join()
+        for name, case in (
+            ("v12b_01_02_03_nothing_starts_without_its_disk_settings_or_image", lambda: refuses_to_start(lab, root)),
+            ("v12b_04_to_13_nothing_is_lost_in_the_life_of_a_server",
+             lambda: rows.extend(lifecycle(lab, root, args.cycles, args.events))),
+        ):
+            began, failure = time.monotonic(), ""
+            try:
+                case()
+            except Exception:  # Any problem is a failed case, and the other still runs.
+                failures += 1
+                failure = f"<failure message={quoteattr(traceback.format_exc())}/>"
+                traceback.print_exc()
+            seconds = time.monotonic() - began
+            cases.append(f'<testcase classname="lifecycle" name="{name}" time="{seconds:.3f}">{failure}</testcase>')
     finally:
-        names = lab.run("ps", "-aq", "--filter", f"name={lab.name}", check=False).stdout.split()
-        if names:
-            lab.run("rm", "-f", *names, check=False)
-        lab.run("run", "--rm", "--network", "none", "-v", f"{root}:/all", HELPER, "sh", "-c", "rm -rf /all/*", check=False)
-        shutil.rmtree(root, ignore_errors=True)
-        for network in lab.run("network", "ls", "-q", "--filter", f"name={lab.name}", check=False).stdout.split():
-            lab.run("network", "rm", network, check=False)
+        clear(lab, root)
         lab.clear() if args.image else lab.clean()
-    (args.output / "lifecycle.json").write_text(json.dumps({"cycles": rows}, indent=2) + "\n")
-    return 0
+    suite = f'<testsuite name="lifecycle" tests="{len(cases)}" failures="{failures}">{"".join(cases)}</testsuite>'
+    (args.output / "tests.xml").write_text(f"<testsuites>{suite}</testsuites>\n")
+    if rows:
+        report = {"metrics": summary(rows), "lifecycle": rows}
+        (args.output / "v12b-metrics.json").write_text(json.dumps(report, indent=2) + "\n")
+        print(json.dumps(report["metrics"], indent=2))
+        failures += any(report["metrics"][name] for name in ("lifecycle_lost", "lifecycle_different", "lifecycle_failed_checks"))
+    return 1 if failures else 0
 
 
 if __name__ == "__main__":
