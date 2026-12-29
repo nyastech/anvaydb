@@ -31,7 +31,7 @@ CREATE TABLE IF NOT EXISTS memory_deliveries (
     unsure INTEGER NOT NULL DEFAULT 0, checked_at REAL, problem TEXT, accepted TEXT,
     PRIMARY KEY (number, backend)
 );
-CREATE INDEX IF NOT EXISTS memory_due ON memory_deliveries (backend, state, next_at, number);
+CREATE INDEX IF NOT EXISTS memory_due ON memory_deliveries (backend, state, number, next_at, tenant);
 CREATE INDEX IF NOT EXISTS memory_unsettled ON memory_deliveries (tenant, backend, state, number);
 CREATE INDEX IF NOT EXISTS memory_stored ON memory_deliveries (backend, stored_id);
 CREATE TABLE IF NOT EXISTS memory_backends (
@@ -347,7 +347,8 @@ class Outbox:
                 "AND (i.kind = 'event' OR NOT EXISTS (SELECT 1 FROM memory_items e JOIN memory_deliveries w "
                 "ON w.number = e.number WHERE e.tenant = i.tenant AND e.key = i.key AND e.kind = 'event' "
                 "AND w.backend = d.backend AND w.state = 'waiting')) "
-                "ORDER BY d.next_at, d.number LIMIT 1",
+                # The oldest first, so that new events cannot keep a retry waiting for ever.
+                "ORDER BY d.number LIMIT 1",
                 (name, now, *left_out),
             ).fetchone()
             if row is None:
@@ -455,7 +456,7 @@ class Outbox:
         """Accepts that a backend never gets what it refused. This is a gap that stays."""
         with self._own():
             skipped = self._db.execute(
-                "UPDATE memory_deliveries SET state = 'skipped', note = ? WHERE backend = ? AND state = 'refused' "
+                "UPDATE memory_deliveries SET state = 'skipped', note = ?, problem = NULL WHERE backend = ? AND state = 'refused' "
                 "AND number IN (SELECT number FROM memory_items WHERE tenant = ? AND key = ?)",
                 (reason, backend, tenant, key),
             ).rowcount
@@ -622,10 +623,12 @@ class Outbox:
                 raise ValueError(f"{backend} is not enabled for {tenant}")
             self._read_from(tenant, backend, "start")
 
-    def stop_reads(self, tenant: str, *, reason: str) -> None:
-        """Stops all reads of a tenant at once, such as after it got what it may not see."""
+    def stop_reads(self, tenant: str, *, reason: str, only_from: str | None = None) -> None:
+        """Stops all reads of a tenant at once, such as after it got what it may not see. With
+        ``only_from``, it does so only if they come from this backend now."""
         with self._own():
-            self._read_from(tenant, None, reason)
+            if only_from is None or self.route(tenant) == only_from:
+                self._read_from(tenant, None, reason)
 
     def switch_reads(
         self, tenant: str, to: str, *, reason: str, comparisons: int, check_age_seconds: float = 3600.0

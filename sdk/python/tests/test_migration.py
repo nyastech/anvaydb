@@ -673,6 +673,36 @@ class Moves(unittest.TestCase):
         self.assertTrue(shadow.close())
         self.assertIsNone(self.box.route("acme"))
 
+    def test_11_a_late_finding_does_not_stop_another_backend(self):
+        self.box.stop_reads("acme", reason="a hit from before the switch", only_from=NEW)
+        self.assertEqual(self.box.route("acme"), OLD)
+        self.box.stop_reads("acme", reason="a hit", only_from=OLD)
+        self.assertIsNone(self.box.route("acme"))
+
+    def test_04_new_events_do_not_keep_a_retry_waiting(self):
+        self.new.fail_after = True
+        self.put("r1")
+        self.box.deliver(NEW, self.new)
+        self.new.fail_after = False
+        self.now += 1000
+        for number in range(3):
+            self.put(f"new{number}")
+        self.box.deliver(NEW, self.new, limit=1)
+        self.assertEqual(self.box.status("acme", NEW).watermark, 1)
+
+    def test_06_a_gap_that_was_accepted_is_no_problem_any_more(self):
+        for key in ("r1", "r2"):
+            self.put(key)
+        self.deliver()
+        self.new.events.clear()
+        self.new.refuse = {"r1", "r2"}
+        self.assertEqual(self.box.reconcile("acme", NEW, self.new, repair=True).unsolved, 2)
+        self.deliver()
+        self.box.skip("acme", NEW, "r1", reason="it is not needed")
+        self.erase("r2")
+        self.deliver()
+        self.assertTrue(self.box.reconcile("acme", NEW, self.new).clean)
+
     def test_11_the_scope_that_was_stored_counts(self):
         with self.db:
             self.box.enqueue("acme", "r1", event("note") | {"scope": "org:acme/dept:legal"})

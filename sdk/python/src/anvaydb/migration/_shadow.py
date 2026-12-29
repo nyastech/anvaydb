@@ -89,8 +89,9 @@ class Shadow:
     def _check(self, connection: sqlite3.Connection, asked: _Asked) -> None:
         outbox = Outbox(connection)
         wrong = self._keys(connection, asked.tenant, asked.serving, asked.found, asked.allowed, asked.asked_at)[1]
-        if wrong and outbox.route(asked.tenant) == asked.serving:
-            outbox.stop_reads(asked.tenant, reason=_reason(asked.serving, wrong, asked.tenant))
+        if wrong:
+            reason = _reason(asked.serving, wrong, asked.tenant)
+            outbox.stop_reads(asked.tenant, reason=reason, only_from=asked.serving)
         try:
             self._waiting.put_nowait(asked)
         except queue.Full:
