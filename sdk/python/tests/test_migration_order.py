@@ -62,7 +62,10 @@ class World:
         self.box.create_tables()
         self.services = {name: Service(self, name) for name in NAMES}
         for name in NAMES:
-            self.box.enable("acme", name, holds_history=False)
+            self.enable(name)
+        keys = [f"k{number}" for number in range(6) if self.rng.random() < 0.3]
+        self.before = {key: {"scope": SCOPE, "text": key, "observed_at": "2026-12-23T06:00:00Z"} for key in keys}
+        self.services["old"].events = {f"before-{key}": (key, item) for key, item in self.before.items()}
         self.kept, self.erased, self.given_up = {}, set(), set()
 
     def fault(self, name, fails=True, since=None):
@@ -89,6 +92,19 @@ class World:
 
     def enabled(self):
         return list(self.box.backends("acme"))
+
+    def enable(self, name):
+        self.box.enable("acme", name, holds_history=name == "old")
+
+    def history(self, key):
+        """The old service has something from before, whose ID may not be known."""
+        if "old" not in self.enabled() or key not in self.before:
+            return
+        with self.db:
+            stored = self.rng.choice((f"before-{key}", None))
+            self.box.add_history("acme", key, self.before[key], stored={"old": stored})
+        if key not in self.erased:
+            self.kept[key] = key
 
     def step(self):
         choice = self.rng.random()
@@ -119,8 +135,10 @@ class World:
                 self.box.disable("acme", name)
             except ValueError:
                 pass
+        elif choice < 0.985:
+            self.enable(name)
         else:
-            self.box.enable("acme", name, holds_history=False)
+            self.history(key)
 
     def reconcile(self, name):
         try:
@@ -160,7 +178,9 @@ class World:
         """All works again."""
         self.calm = True
         for name in NAMES:
-            self.box.enable("acme", name, holds_history=False)
+            self.enable(name)
+        for key in self.before:
+            self.history(key)
         self.unnoticed = self.look()
         for _ in range(6):
             for name in NAMES:

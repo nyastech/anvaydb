@@ -86,9 +86,11 @@ class Moves(unittest.TestCase):
         self.box.enable(tenant, NEW, holds_history=False)
         self.box.start_reads(tenant, OLD)
 
-    def put(self, key, tenant="acme", **more):
+    def put(self, key, tenant="acme", stored=None):
         with self.db:
-            return self.box.enqueue(tenant, key, event(f"note {key}"), **more)
+            if stored is not None:
+                return self.box.add_history(tenant, key, event(f"note {key}"), stored=stored)
+            return self.box.enqueue(tenant, key, event(f"note {key}"))
 
     def erase(self, key, tenant="acme"):
         with self.db:
@@ -459,7 +461,7 @@ class Moves(unittest.TestCase):
         def backfill():
             db = self.connect()
             with db:
-                result.append(Outbox(db).enqueue("acme", "h1", event("note h1"), stored={OLD: "m9"}))
+                result.append(Outbox(db).add_history("acme", "h1", event("note h1"), stored={OLD: "m9"}))
             db.close()
 
         thread = threading.Thread(target=backfill)
@@ -780,6 +782,65 @@ class Moves(unittest.TestCase):
 
         self.assertEqual(self.box.reconcile("acme", NEW, Overtaken()).unsolved, 1)
 
+    def test_07_history_without_an_id_is_erased_too(self):
+        for wrong in ({}, {"typo": "m1"}, {OLD: "m1", NEW: "m2"}):
+            with self.assertRaises(ValueError):
+                self.box.add_history("acme", "h1", event("note h1"), stored=wrong)
+        self.old.store("acme", "h1", event("note h1"))
+        self.put("h1", stored={OLD: None})
+        self.erase("h1")
+        self.assertEqual(self.deliver()[0], 2)
+        self.assertEqual((self.old.events, self.new.calls), ({}, 0))
+        # The same if the service does not take it again.
+        self.old.store("acme", "h2", event("note h2"))
+        self.old.refuse = {"h2"}
+        self.put("h2", stored={OLD: None})
+        self.deliver()
+        self.erase("h2")
+        self.deliver()
+        self.assertEqual([row[:2] for row in self.box.refused("acme", OLD)], [("h2", "erase")])
+
+    def test_07_history_of_an_event_that_was_erased_before(self):
+        self.old.events["acme", "a"] = event("note h1")
+        self.erase("h1")
+        self.deliver()
+        self.assertEqual(len(self.box.refused("acme", OLD)), 1)
+        self.assertFalse(self.put("h1", stored={OLD: "a"}))
+        self.deliver()
+        self.assertEqual((self.old.events, self.box.refused("acme", OLD)), ({}, []))
+        self.assertIsNone(self.content("h1"))
+        # A check looks for it too.
+        self.old.events["acme", "a"] = event("note h1")
+        self.assertEqual(self.box.reconcile("acme", OLD, self.old).left_over, ("h1",))
+
+    def test_07_an_id_that_is_told_during_an_erasure_counts(self):
+        self.put("h1", stored={OLD: "a"})
+        self.put("h1", stored={OLD: "b"})
+        self.erase("h1")
+        test = self
+
+        class Told(Service):
+            def erase(self, tenant, stored, scope):
+                # When the last one that was known is under way.
+                if stored == "b" and not self.calls:
+                    self.calls += 1
+                    db = test.connect()
+                    with db:
+                        Outbox(db).add_history("acme", "h1", event("note h1"), stored={OLD: "c"})
+                    db.close()
+                super().erase(tenant, stored, scope)
+
+        told = Told()
+        told.events = {("acme", stored): event("note h1") for stored in "abc"}
+        self.box.deliver(OLD, told, limit=1)
+        self.now += 1000
+        self.box.deliver(OLD, told)
+        self.assertEqual(told.events, {})
+
+    def test_01_labels_are_a_list(self):
+        with self.assertRaises(ValueError):
+            self.box.enqueue("acme", "r1", event("x", labels="review"))
+
     def test_09_an_erasure_during_a_check_sends_nothing_again(self):
         self.put("r1")
         self.deliver()
@@ -912,7 +973,6 @@ class Moves(unittest.TestCase):
     def test_02_a_name_that_is_not_enabled_is_an_error(self):
         for call in (
             lambda: self.box.status("acme", "typo"), lambda: self.box.reconcile("acme", "typo", self.new),
-            lambda: self.put("r1", stored={"typo": "m1"}),
         ):
             with self.assertRaises(LookupError):
                 call()

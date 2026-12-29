@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS memory_items (
     scope TEXT, event TEXT, enqueued_at REAL NOT NULL,
     UNIQUE (tenant, key, kind)
 );
+CREATE INDEX IF NOT EXISTS memory_order ON memory_items (tenant, kind, number);
 CREATE TABLE IF NOT EXISTS memory_deliveries (
     number INTEGER NOT NULL REFERENCES memory_items (number),
     backend TEXT NOT NULL, tenant TEXT NOT NULL,
@@ -63,6 +64,7 @@ CREATE TABLE IF NOT EXISTS memory_comparisons (
     hits INTEGER NOT NULL, overlap REAL, unauthorized INTEGER NOT NULL, unknown INTEGER NOT NULL,
     serving_ms REAL NOT NULL, other_ms REAL NOT NULL, cost REAL NOT NULL
 );
+CREATE INDEX IF NOT EXISTS memory_compared ON memory_comparisons (tenant, backend, route);
 CREATE TABLE IF NOT EXISTS memory_wrong_hits (
     id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, backend TEXT NOT NULL,
     hits INTEGER NOT NULL, found_at REAL NOT NULL, resolved TEXT
@@ -140,11 +142,14 @@ def _normal(event: Mapping[str, Any]) -> dict[str, Any]:
     content = {"text": event["text"]} if "text" in event else {"data": event["data"]}
     if None in content.values():
         raise ValueError("an event needs a content")
+    labels = event.get("labels", ())
+    if isinstance(labels, str):
+        raise ValueError("labels are a list")
     return content | {
         "scope": event["scope"],
         "modality": event.get("modality", "observation"),
         "observed_at": _instant(event["observed_at"]).isoformat(),
-        "labels": sorted(set(event.get("labels", ()))),
+        "labels": sorted(set(labels)),
     }
 
 
@@ -234,9 +239,8 @@ class Outbox:
             # keeps what it has.
             self._db.execute(
                 "INSERT INTO memory_deliveries (number, backend, tenant, state) "
-                "SELECT number, ?, tenant, 'waiting' FROM memory_items item WHERE tenant = ? AND kind = 'event' "
-                "AND NOT EXISTS (SELECT 1 FROM memory_items gone WHERE gone.tenant = item.tenant "
-                "AND gone.key = item.key AND gone.kind = 'erase') "
+                "SELECT number, ?, tenant, 'waiting' FROM memory_items i WHERE tenant = ? AND kind = 'event' "
+                f"AND NOT {_ERASED} "
                 "ON CONFLICT (number, backend) DO UPDATE SET state = 'waiting', next_at = 0 WHERE state = 'disabled'",
                 (backend, tenant),
             )
@@ -273,44 +277,72 @@ class Outbox:
         )
         return added.lastrowid
 
-    def enqueue(
-        self, tenant: str, key: str, event: Mapping[str, Any], *, stored: Mapping[str, str] | None = None
-    ) -> bool:
-        """Adds an event in the open transaction. ``key`` is its ID in the application, the same
-        for each backend. Put nothing personal in it, since it stays after an erasure.
+    def enqueue(self, tenant: str, key: str, event: Mapping[str, Any]) -> bool:
+        """Adds a new event in the open transaction. ``key`` is its ID in the application, the
+        same for each backend. Put nothing personal in it, since it stays after an erasure.
 
-        For history, ``stored`` has the ID in each backend that has the event already. Returns
-        whether the event is new. One that was erased is not added again."""
+        Returns whether the event is new. One that was erased is not added again. **For what a
+        backend may have from before, use** :meth:`add_history`."""
         written = _written(event)
-        for name in stored or {}:
-            self._require(tenant, name)
         self._lock()
-        erased = self._one("SELECT 1 FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'erase'", tenant, key)
-        if erased:
-            for name, stored_id in (stored or {}).items():
-                if self._add_copy(tenant, key, name, stored_id):
-                    # It was erased without this ID.
-                    self._db.execute(
-                        "UPDATE memory_deliveries SET state = 'waiting', next_at = 0, attempts = attempts + 1 WHERE backend = ? "
-                        "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'erase')",
-                        (name, tenant, key),
-                    )
+        if self._is_erased(tenant, key):
             return False
         number = self._add(tenant, key, "event", event["scope"], written)
         if number is None:
             present = self._one("SELECT event FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event'", tenant, key)
             if present != written:
                 raise ValueError(f"{key} is there with another content")
-        for name, stored_id in (stored or {}).items():
-            # Also for an event that is there, but was not sent yet.
-            known = self._db.execute(
+        return number is not None
+
+    def add_history(self, tenant: str, key: str, event: Mapping[str, Any], *, stored: Mapping[str, str | None]) -> bool:
+        """Adds an event from before the outbox, in the open transaction. ``stored`` has its ID in
+        each backend that holds history, or ``None`` if it may be there under an ID that you do not
+        know. Then it is sent there again under its key, to learn the ID.
+
+        It can be repeated. Returns whether the event is new here. One that was erased is not added
+        again, but erased in those backends."""
+        holding = {name for name, holds in self.backends(tenant).items() if holds}
+        if set(stored) != holding:
+            raise ValueError(f"stored has to name the backends that hold history: {', '.join(sorted(holding))}")
+        self._lock()
+        if self._is_erased(tenant, key):
+            # It may not be known here. Then only its IDs are kept.
+            number = self._add(tenant, key, "event", event["scope"], None)
+            self._db.execute(
+                "UPDATE memory_deliveries SET state = 'skipped', note = 'erased before it was known' WHERE number = ?", (number,)
+            )
+            for name, stored_id in stored.items():
+                if self._learn(tenant, key, name, stored_id):
+                    # It was erased without knowing this. An erasure that is under way does not count.
+                    self._db.execute(
+                        "UPDATE memory_deliveries SET state = 'waiting', next_at = 0, attempts = attempts + 1 WHERE backend = ? "
+                        "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'erase')",
+                        (name, tenant, key),
+                    )
+            return False
+        new = self.enqueue(tenant, key, event)
+        for name, stored_id in stored.items():
+            known = stored_id is not None and self._db.execute(
                 "UPDATE memory_deliveries SET state = 'done', stored_id = ?, settled_at = ? WHERE backend = ? AND state = 'waiting' "
                 "AND attempts = 0 AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
                 (stored_id, self._clock(), name, tenant, key),
             ).rowcount
             if not known:
-                self._add_copy(tenant, key, name, stored_id)
-        return number is not None
+                self._learn(tenant, key, name, stored_id)
+        return new
+
+    def _is_erased(self, tenant: str, key: str) -> bool:
+        return bool(self._one("SELECT 1 FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'erase'", tenant, key))
+
+    def _learn(self, tenant: str, key: str, backend: str, stored_id: str | None) -> bool:
+        """Notes one more ID of an event, or that there may be one. Returns whether that is new."""
+        if stored_id is not None:
+            return self._add_copy(tenant, key, backend, stored_id)
+        return bool(self._db.execute(
+            "UPDATE memory_deliveries SET unsure = 1 WHERE backend = ? AND stored_id IS NULL AND NOT unsure "
+            "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
+            (backend, tenant, key),
+        ).rowcount)
 
     def _add_copy(self, tenant: str, key: str, backend: str, stored_id: str) -> bool:
         """Keeps one more ID of an event, for its erasure. Returns whether it is new."""
@@ -328,9 +360,9 @@ class Outbox:
         if self._add(tenant, key, "erase", None, None) is None:
             return False
         # What was never sent, or refused, is nowhere. What was tried may be there although no
-        # answer came, so it is sent again to learn its ID, and then erased.
+        # answer came, so it is sent again to learn its ID, and then erased. If the ID is known from
+        # before a repair, the erasure uses it all the same.
         self._db.execute(
-            # If the ID is known from before a repair, the erasure uses it all the same.
             "UPDATE memory_deliveries SET state = 'skipped', note = 'erased before it was stored' "
             "WHERE (state = 'refused' OR (state = 'waiting' AND NOT unsure)) "
             "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
@@ -456,8 +488,8 @@ class Outbox:
                 # The ID from before a repair, or from another worker, may still be valid.
                 self._db.execute(
                     "INSERT OR IGNORE INTO memory_copies SELECT number, backend, stored_id FROM memory_deliveries "
-                    "WHERE number = ? AND backend = ? AND stored_id != ? AND (state != 'waiting' OR attempts = ?)",
-                    (number, name, stored_id, attempts),
+                    "WHERE number = ? AND backend = ? AND stored_id != ?",
+                    (number, name, stored_id),
                 )
             noted = self._db.execute(
                 "UPDATE memory_deliveries SET state = ?1, stored_id = COALESCE(?2, stored_id), note = ?3, unsure = ?4, "
@@ -469,13 +501,6 @@ class Outbox:
                 (state, stored_id, note, unsure and state != "done", number,
                  self._clock() if state == "done" else None, name, attempts),
             ).rowcount
-            if noted and kind == "erase" and state == "done":
-                # Only a check can say that something left over is gone.
-                self._db.execute(
-                    "UPDATE memory_deliveries SET problem = CASE problem WHEN 'left_over' THEN problem END "
-                    "WHERE backend = ? AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
-                    (name, tenant, key),
-                )
             if not noted and kind == "event" and state == "done" and erase is not None:
                 # This took longer than its lease, and the event may be erased by now. So it may have
                 # been stored again, and is erased again. An erasure that is under way does not count.
@@ -635,14 +660,14 @@ class Outbox:
             "LEFT JOIN memory_deliveries w ON w.number = e.number AND w.backend = ?1 WHERE i.number = ?2",
             (name, number),
         ).fetchone()
-        if stored_id is None or (erasure not in ("done", "skipped") if is_erased else state != "done"):
+        copies = [copy for (copy,) in self._db.execute(
+            "SELECT stored_id FROM memory_copies WHERE number = ? AND backend = ?", (number, name)
+        )] if is_erased else []
+        if (stored_id is None and not copies) or (erasure not in ("done", "skipped") if is_erased else state != "done"):
             return None, bool(is_erased), 0
         if is_erased:
-            copies = self._db.execute(
-                "SELECT stored_id FROM memory_copies WHERE number = ? AND backend = ?", (number, name)
-            ).fetchall()
-            for (copy,) in [(stored_id,), *copies]:
-                if self._fetch(tenant, name, backend, copy, since) is not None:
+            for copy in [stored_id, *copies]:
+                if copy is not None and self._fetch(tenant, name, backend, copy, since) is not None:
                     return "left_over", True, erased_attempts
             return "same", True, erased_attempts
         stored = self._fetch(tenant, name, backend, stored_id, since)
@@ -778,7 +803,8 @@ class Outbox:
                 # An erasure from before the check, which was carried out only after its event was looked at.
                 "SELECT COUNT(*) FROM memory_items e JOIN memory_deliveries w ON w.number = e.number "
                 "JOIN memory_items i ON i.tenant = e.tenant AND i.key = e.key AND i.kind = 'event' "
-                "JOIN memory_deliveries d ON d.number = i.number AND d.backend = w.backend AND d.stored_id IS NOT NULL "
+                "JOIN memory_deliveries d ON d.number = i.number AND d.backend = w.backend "
+                "AND (d.stored_id IS NOT NULL OR d.number IN (SELECT number FROM memory_copies WHERE backend = d.backend)) "
                 "WHERE e.tenant = ? AND e.kind = 'erase' AND w.backend = ? AND e.enqueued_at < ? "
                 "AND (d.checked_at IS NULL OR d.checked_at < w.settled_at)",
                 tenant, to, check[1],

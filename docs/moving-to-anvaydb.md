@@ -74,15 +74,18 @@ never take. Look at `outbox.refused(...)`, then use `retry` once the reason is g
 is a gap that stays.
 
 ## 3. Add the history
-Call `enqueue` for each old event, with its ID in the old service, so that it is not sent there again:
+Call `add_history` for each old event, with its ID in the old service, so that it is not sent there again:
 
 ```python
 for old in history:
     with connection:
-        outbox.enqueue("acme", old.key, old.event, stored={"cortexdb": old.id})
+        outbox.add_history("acme", old.key, old.event, stored={"cortexdb": old.id})
 ```
 
-`old.event` has the same form as above. You can repeat this. An event that was erased meanwhile is not added again. At the
+`old.event` has the same form as above. **If you do not know the ID, give `None`.** The event is then sent there once more, and
+your adapter has to find the one that is there by its key. Never use `enqueue` for history: an erasure could then miss it.
+
+You can repeat this. An event that was erased meanwhile is not added again. At the
 end, say what could not be had:
 
 ```python
@@ -134,8 +137,12 @@ outbox.switch_reads("acme", "anvaydb", reason="first tenant", comparisons=1000)
 
 It refuses, and says why, unless everything has arrived, the history is closed, a clean check is less than an hour old, and
 enough comparisons were made. **Nothing may be waiting at that moment,** so call it a few times if events keep coming. What
-was stored after the check began is not checked. Go on with other tenants after a quiet week. **Stop if data is missing without a
-reason, if a tenant sees what it may not, or if AnvayDB stays slower than you allow.** Nothing measures the last one for you.
+was stored after the check began is not checked. If a check takes long, also give `check_age_seconds`: the hour counts from
+its start. Go on with other tenants after a quiet week. **Stop if data is missing without a reason, if a tenant sees what it
+may not, or if AnvayDB stays slower than you allow.** Nothing measures the last one for you.
+
+Keep calling `compare` after the switch, with the names the other way round. **The first name has to be what `route` returned
+for that read,** or a wrong hit is not noticed.
 
 ## Go back
 Both services still get everything, so going back loses nothing:

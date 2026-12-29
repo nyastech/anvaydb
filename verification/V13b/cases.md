@@ -10,7 +10,7 @@
 | V13b-04 | An answer is lost after the event was stored | It is sent again later, and is there once |
 | V13b-05 | A worker dies between the request and its note | Another one goes on after the lease, and the event is there once |
 | V13b-06 | The service refuses events | They hold back the watermark until they are retried, or skipped with a reason |
-| V13b-07 | Add history twice, with the IDs in the old service | It goes only to the new one, once |
+| V13b-07 | Add history twice, with the IDs in the old service, with two IDs for one event, without an ID, and after the erasure | It goes only to the new one, once, and an erasure reaches each ID or asks for help |
 | V13b-08 | Erase before the event was sent, after a lost answer, after a refusal, one that is not known, while history adds it, and while a worker is too late | No copy is left, also not in the outbox, nothing brings it back, and what nobody can know is refused |
 | V13b-09 | Remove, change and bring back events behind the outbox, erase during a check, and let a request fail | The check names each until it is solved, sends the missing one again, and undoes no erasure |
 | V13b-10 | Compare while the new service or the database fails, hangs, or finds something else | The application does not wait, and no text is stored |

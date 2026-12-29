@@ -198,7 +198,7 @@ class Move:
             stored = self.incumbent.store(tenant, key, event)
             for _ in range(2):  # It can be repeated.
                 with db:
-                    box.enqueue(tenant, key, event, stored={OLD: stored})
+                    box.add_history(tenant, key, event, stored={OLD: stored})
             self.kept[tenant][key] = event
         box.close_history(tenant, gaps=["runs before November 2026 are not in the application"])
         db.close()
