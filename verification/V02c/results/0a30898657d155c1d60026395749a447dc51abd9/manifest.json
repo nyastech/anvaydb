@@ -1,0 +1,15 @@
+{
+  "step": "V02c",
+  "decision": "PASS",
+  "commit": "0a30898657d155c1d60026395749a447dc51abd9",
+  "input_digest": "e2cc1127a518ced97cc253edbbc4a7026a2d21cf541700675c637a88a3c6c3ac",
+  "performance": "isolated",
+  "machine": "Linux-7.0.0-1021-aws-aarch64-with-glibc2.43",
+  "files": {
+    "tests.xml": "f02a12ae6f0bdce6a23a7b9e1b7ce26e25ee0c83b034a1dd39a260873d37a422",
+    "metrics.json": "9f45c34ff5fcc1f8203c562876f87675344382776a7ba3f67894284e2990577f",
+    "review.md": "cec05cb4b65d4f17818c9125bda5dee4afb060e5e8ec7c8fafe6a4b527aacc17",
+    "raw-v02c-metrics.json": "d2e7d38b8221426c788618ff8bae15b54b1a7d4a1124794d8aab4bcabf102058",
+    "raw-v02c-rotation-metrics.json": "93d4ee412ae292ba0fd25c2ebc7f0c40706635b9c00ed40af3c22c73f0590efe"
+  }
+}
