@@ -1,4 +1,4 @@
-# Install AnvayDB 0.1.0-alpha.1
+# Install AnvayDB 0.1.0-alpha.2
 
 **This is an alpha.** Use it with synthetic data only. The storage format may still change without a migration.
 
@@ -11,8 +11,8 @@ earlier ones set.
 ## 1. Get the image
 
 ```bash
-docker pull ghcr.io/nyastech/anvaydb:0.1.0-alpha.1
-image="$(docker image inspect -f '{{index .RepoDigests 0}}' ghcr.io/nyastech/anvaydb:0.1.0-alpha.1)"
+docker pull ghcr.io/nyastech/anvaydb:0.1.0-alpha.2
+image="$(docker image inspect -f '{{index .RepoDigests 0}}' ghcr.io/nyastech/anvaydb:0.1.0-alpha.2)"
 ```
 
 `$image` now names exactly what was downloaded, by its digest.
@@ -25,7 +25,7 @@ from the tag of this version:
 ```bash
 docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.7 verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/nyastech/anvaydb/.github/workflows/release.yml@refs/tags/v0.1.0-alpha.1 \
+  --certificate-identity https://github.com/nyastech/anvaydb/.github/workflows/release.yml@refs/tags/v0.1.0-alpha.2 \
   "$image"
 ```
 
