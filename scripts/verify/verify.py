@@ -602,6 +602,39 @@ def check_access(workload: dict, steps: list, rotations: list, metrics: dict) ->
     })
 
 
+def check_lifecycle(workload: dict, rows: list, metrics: dict) -> list[str]:
+    """Each cycle holds how long the server was away for each change, and what was lost or differs after them."""
+    times = ("restart_ms", "resize_ms", "rollback_ms", "upgrade_ms", "export_ms")
+    checks = ("resent_once", "old_token_refused", "second_refused", "same_history", "same_search", "withdrawn_elsewhere")
+    if [row.get("cycle") for row in rows] != list(range(workload["lifecycle_cycles"])):
+        return ["raw report does not have every cycle"]
+    numbers = ("cycle", "stored_before", "stored", "resent", "exported", "lost", "different", "disk_bytes")
+    stored = workload["events_before"]
+    for row in rows:
+        if set(row) != {*numbers, *times, *checks} or {type(row[name]) for name in numbers} != {int}:
+            return ["raw report holds an unusable cycle"]
+        counts = is_count(row["resent"]) and is_count(row["exported"]) and is_count(row["disk_bytes"])
+        if not counts or not all(is_time(row[name]) for name in times) or {type(row[name]) for name in checks} != {bool}:
+            return ["raw report holds an unusable cycle"]
+        if not 0 <= row["lost"] <= row["stored"] or not 0 <= row["different"] <= row["stored"]:
+            return ["raw report holds an unusable cycle"]
+        # Something was stored during each.
+        if not stored <= row["stored_before"] < row["stored"]:
+            return ["raw report does not store events in every cycle"]
+        stored = row["stored"]
+    return unlike(metrics, {
+        "lifecycle_cycles": len(rows),
+        "lifecycle_events": stored,
+        "lifecycle_resent": sum(row["resent"] for row in rows),
+        "lifecycle_stored_twice": sum(abs(row["exported"] - row["stored"]) for row in rows),
+        "lifecycle_lost": sum(row["lost"] for row in rows),
+        "lifecycle_different": sum(row["different"] for row in rows),
+        "lifecycle_failed_checks": sum(not row[name] for row in rows for name in checks),
+        "lifecycle_max_downtime_ms": max(row[name] for row in rows for name in times),
+        "lifecycle_peak_disk_bytes": max(row["disk_bytes"] for row in rows),
+    })
+
+
 def check_vectors(workload: dict, runs: list, metrics: dict) -> list[str]:
     if problem := problem_in_runs(runs, ("run", "events", "dimension", "peak_rss_kib"), ()):
         return [problem]
@@ -1051,7 +1084,7 @@ def check_raw(
     beliefs, decided, answers, restores = [], [], [], []
     transfers, histories, builds, scales = [], [], [], []
     copies, graphs, evals = [], [], []
-    steps, rotations = [], []
+    steps, rotations, cycles = [], [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -1088,6 +1121,7 @@ def check_raw(
         evals += report.get("evals", [])
         steps += report.get("access_steps", [])
         rotations += report.get("rotations", [])
+        cycles += report.get("lifecycle", [])
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:
@@ -1099,6 +1133,8 @@ def check_raw(
         return check_batches(batches, metrics)
     if "access_steps" in workload:
         return check_access(workload, steps, rotations, metrics)
+    if "lifecycle_cycles" in workload:
+        return check_lifecycle(workload, cycles, metrics)
     if "queries_per_group" in workload:
         return check_vectors(workload, vectors, metrics)
     if "batches_per_second" in workload:

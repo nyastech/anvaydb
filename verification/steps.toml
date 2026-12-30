@@ -134,3 +134,9 @@ id = "V02c"
 parent = "V02"
 phase = 9
 title = "Managing access outside the demo"
+
+[[step]]
+id = "V12b"
+parent = "V12"
+phase = 9
+title = "The life of a server on a machine of its own"

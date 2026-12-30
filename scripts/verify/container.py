@@ -5,6 +5,7 @@ V11 of `disks.py` and V12a of `transfers.py`. Writes JUnit and metrics for the e
 
 import argparse
 import json
+import os
 import secrets
 import shutil
 import signal
@@ -51,7 +52,9 @@ class Lab:
         self.containers: list[str] = []
 
     def run(self, *args: str, check: bool = True) -> subprocess.CompletedProcess:
-        result = subprocess.run([*self.docker, *args], capture_output=True, text=True, cwd=CHECKOUT)
+        # Compose prefers what the shell has. That could be the settings of a real installation.
+        kept = {name: value for name, value in os.environ.items() if not name.startswith(("ANVAY_", "COMPOSE_"))}
+        result = subprocess.run([*self.docker, *args], capture_output=True, text=True, cwd=CHECKOUT, env=kept)
         if check and result.returncode != 0:
             raise RuntimeError(f"docker {args[0]} failed: {result.stderr[-2000:]}")
         return result

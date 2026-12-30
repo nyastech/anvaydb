@@ -1,0 +1,24 @@
+# One server on a machine of its own, for real data. README.md beside this has the steps.
+services:
+  anvaydb:
+    # With its digest, so that a restart never brings another version.
+    image: ${ANVAY_IMAGE:?set it to an image with its digest, such as ghcr.io/nyastech/anvaydb@sha256:...}
+    command: [serve, --data-dir, /data/store]
+    env_file: [{ path: "${ANVAY_SETTINGS:-./settings.env}", required: true }]
+    # Requests are not encrypted. Give this address only to a TLS proxy or a private network.
+    ports: ["${ANVAY_ADDRESS:-127.0.0.1:3141}:3141"]
+    volumes:
+      - type: bind
+        # A folder on the disk, not the place where it is mounted. If the disk is missing, so is the
+        # folder, and nothing starts. Otherwise a new and empty store would be made there.
+        source: ${ANVAY_DATA:?set it to a folder on the disk for the data}
+        target: /data
+        bind: { create_host_path: false }
+    mem_limit: ${ANVAY_MEMORY:-4g}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    # Longer than the server gives open requests at a stop.
+    stop_grace_period: 20s
+    restart: unless-stopped
+    logging: { driver: local, options: { max-size: 20m, max-file: "5" } }

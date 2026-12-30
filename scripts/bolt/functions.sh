@@ -194,6 +194,20 @@ container() {
     return "${status}"
 }
 
+# V12b. Needs Docker with Compose, directly or through sudo.
+lifecycle() {
+    local digest status=0 results=(target/lifecycle/tests.xml target/lifecycle/v12b-metrics.json)
+    if [[ " $* " == *" --image"* ]]; then
+        echo "[ERROR] use scripts/verify/lifecycle.py to test an image that is there" >&2
+        return 1
+    fi
+    unstamp "${results[@]}"
+    digest="$(provenance)"
+    python3 scripts/verify/lifecycle.py --output target/lifecycle "$@" || status=$?
+    stamp "${digest}" "${results[@]}"
+    return "${status}"
+}
+
 # BASELINE=<commit> also builds that commit and measures it in turn, so the
 # report cannot name the wrong binary.
 bench_capture() {
@@ -250,5 +264,5 @@ all() {
 }
 
 help() {
-    echo "Usage: ./bolt <setup|format|check|fix|build|test|bench|clean_install|container|evals|verify|all>"
+    echo "Usage: ./bolt <setup|format|check|fix|build|test|bench|clean_install|container|lifecycle|evals|verify|all>"
 }
