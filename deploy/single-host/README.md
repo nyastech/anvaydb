@@ -86,7 +86,8 @@ Do this in place of the restore below, with all the rest that is said there.
 
 **Only the newest 7 checkpoints are kept, and those that you make yourself count too.** So the one from before the upgrade can
 be gone within a day. Before you upgrade, set `ANVAY_BACKUP_KEEP` in `settings.env` high enough for as long as you may want to
-go back, such as to 30. Older checkpoints also keep what was erased since, so lower it again afterwards.
+go back, such as to 30. Older checkpoints also keep what was erased since, so lower it again later. A change of `settings.env` counts
+only after `docker compose up -d --wait`, and the next checkpoint then deletes the older ones.
 
 Never start two servers on copies of one disk. On the same disk, the second one refuses to start. That does not hold for network
 file systems without locks, so do not use those.
@@ -100,8 +101,9 @@ docker compose run --rm anvaydb restore --data-dir /data/store &&
   docker compose up -d --wait
 ```
 
-**Do not start the server if the restore failed.** It could make a new and empty store in that folder. Look at the message,
-and run the same command again.
+**Do not start the server if the restore failed.** It could make a new and empty store in that folder. Look at the message.
+If a place could not be reached, run the same command again. If it names changes that it cannot be sure about, read them, and
+add `--accept-unmarked` with the code from the message only if they are right.
 
 **Erasures and changes of access that were not stored outside yet are undone.** Look at `access list`, and repeat what is
 missing. A token that you withdrew just before the loss could work again. Only then set the old address and start again.

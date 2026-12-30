@@ -39,4 +39,5 @@ Dockerfile
 .dockerignore
 compose.yaml
 deploy/*
+sdk/python/src/anvaydb/migration/*
 migrations/*

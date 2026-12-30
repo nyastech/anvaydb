@@ -566,6 +566,31 @@ class GateTest(unittest.TestCase):
         for bad, name in (({"lost": 1}, "lost"), ({"exported": 10}, "stored_twice"), ({"export_ms": 70_000}, "max_downtime_ms"), ({"different": 1}, "different"), ({"second_refused": False}, "failed_checks")):
             self.assertIn(f"lifecycle_{name}", check([rows[0], rows[1] | bad])[0])
 
+    def test_move_reports_must_support_their_metrics(self):
+        workload = {"move_tenants": 2, "history": 2, "live": 8, "after": 1, "comparisons": 5, "kills": 3}
+        row = {
+            "kept": 9, "erased": 1, "lost": 0, "extra": 0, "twice": 0, "compared": 5, "hits": 7, "unauthorized": 0, "unknown": 0, "dropped": 0,
+            "switched": True, "went_back": True, "early_refused": True, "checks_clean": True,
+        }
+        rows, faults = [row | {"tenant": 0}, row | {"tenant": 1}], {"failed": 4, "answers_lost": 2, "workers_died": 1, "kills": 3}
+        metrics = {
+            "move_tenants": 2, "move_events": 18, "move_erased": 2, "move_faults": 10, "move_comparisons": 10, "move_hits": 14, "move_lost": 0,
+            "move_extra": 0, "move_unauthorized": 0, "move_unexplained": 0, "move_failed_checks": 0,
+        }
+        check = lambda rows=rows, faults=faults, metrics=metrics: verify.check_moves(workload, rows, faults, metrics)
+        self.assertEqual(check(), [])
+        for name in metrics:
+            self.assertEqual(len(check(metrics=metrics | {name: metrics[name] + 1})), 1)
+        self.assertIn("every tenant", check(rows[:1])[0])
+        for bad in ({"failed": 0}, {"kills": 2}, {"more": 1}, {"answers_lost": True}):
+            self.assertIn("kind of fault", check(faults=faults | bad)[0])
+        for bad in ({"lost": -1}, {"twice": 1.5}, {"switched": 1}, {"more": 1}, {"unknown": True}):
+            self.assertIn("unusable tenant", check([rows[0], rows[1] | bad])[0])
+        for bad in ({"kept": 11}, {"compared": 4}):
+            self.assertIn("workload", check([rows[0], rows[1] | bad])[0])
+        for bad, name in (({"lost": 1}, "lost"), ({"extra": 1}, "extra"), ({"twice": 1}, "extra"), ({"unauthorized": 1}, "unauthorized"), ({"unknown": 1}, "unexplained"), ({"dropped": 1}, "unexplained"), ({"went_back": False}, "failed_checks")):
+            self.assertIn(f"move_{name}", check([rows[0], rows[1] | bad])[0])
+
     def test_transfer_reports_must_support_their_metrics(self):
         workload = {
             "runs": 2, "events": 10, "facts": 2, "scopes": 3, "tenants": 4, "erased_first": 1, "looked_for": 4, "histories": 2,

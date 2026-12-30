@@ -140,3 +140,9 @@ id = "V12b"
 parent = "V12"
 phase = 9
 title = "The life of a server on a machine of its own"
+
+[[step]]
+id = "V13b"
+parent = "V13"
+phase = 9
+title = "Moving from another memory service"
