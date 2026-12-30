@@ -1121,6 +1121,7 @@ class GateTest(unittest.TestCase):
 
     def test_faults_that_are_not_a_table_block(self):
         for faults in ("null", '["failed"]', "4"):
+            self.git("reset", "-q", "--hard", self.base)
             self.add_evidence({"raw-other.json": f'{{"metrics": {{}}, "move_faults": {faults}}}'})
             self.assertIn("unusable artifacts", " ".join(verify.check_evidence("HEAD")))
 
