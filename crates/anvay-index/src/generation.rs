@@ -38,7 +38,7 @@ const FILE_LIST: &str = ".managed.json";
 
 #[derive(Debug, Error)]
 pub enum IndexError {
-    #[error("the text index failed")]
+    #[error("the text index failed: {0}")]
     Tantivy(#[from] tantivy::TantivyError),
     #[error("the text index is damaged: {0}")]
     Damaged(&'static str),
@@ -171,8 +171,12 @@ fn directory(folder: &Path) -> Result<Sealed, IndexError> {
     Ok(Sealed(MmapDirectory::open(folder).map_err(TantivyError::from)?))
 }
 
+/// Files that an earlier writer began but never committed are deleted first. A new one can
+/// choose the same name for a list of deletions, and never replaces a file.
 fn new_writer(index: &Index) -> Result<IndexWriter, IndexError> {
-    Ok(index.writer_with_num_threads(1, WRITER_MEMORY)?)
+    let writer = index.writer_with_num_threads(1, WRITER_MEMORY)?;
+    writer.garbage_collect_files().wait()?;
+    Ok(writer)
 }
 
 /// One complete text index in its own folder.

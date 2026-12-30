@@ -84,3 +84,29 @@ fn v10a_12_files_that_are_still_in_use_are_waited_for() {
     assert!(generation.rewrite().unwrap());
     assert_eq!(left(), 0);
 }
+
+/// The names of deletion files have the number of the operation. It is the same again if two
+/// servers in a row are the first to apply a change after they started.
+#[test]
+fn v05a_03_a_crash_while_deletions_are_written_does_not_stop_the_index() {
+    let (folder, crashed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (generation, ids) = generation(folder.path(), 8, 1);
+    let copy = |name: &std::ffi::OsStr| {
+        std::fs::copy(folder.path().join(name), crashed.path().join(name)).unwrap();
+    };
+    for entry in std::fs::read_dir(folder.path()).unwrap() {
+        copy(&entry.unwrap().file_name());
+    }
+    drop(generation);
+    // The other server had just started too. It got further, but was killed before its commit.
+    remove(&Generation::open(folder.path()).unwrap(), ids[0]);
+    copy(FILE_LIST.as_ref());
+    let names = std::fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().file_name());
+    let begun: Vec<_> = names.filter(|name| name.to_string_lossy().ends_with(".del")).collect();
+    assert_eq!(begun.len(), 1);
+    std::fs::write(crashed.path().join(&begun[0]), b"half").unwrap();
+
+    let restarted = Generation::open(crashed.path()).unwrap();
+    remove(&restarted, ids[0]);
+    assert_eq!(restarted.entries().unwrap().len(), 7);
+}
