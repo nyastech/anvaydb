@@ -1226,6 +1226,15 @@ class Moves(unittest.TestCase):
                 asks = [row[:2] for row in self.box.refused("acme", NEW) if row[0] == key]
                 self.assertEqual(asks, [(key, "erase")] if may_be_stored else [])
 
+    def test_07_an_erased_event_is_not_sent_again_once_its_id_is_known(self):
+        self.old.events["acme", "a"] = event("note h1")
+        self.put("h1", stored={OLD: None})
+        self.erase("h1")
+        self.put("h1", stored={OLD: "a"})
+        self.deliver()
+        self.assertEqual((self.old.calls, self.old.events, self.box.refused("acme", OLD)), (0, {}, []))
+        self.assertIsNone(self.content("h1"))
+
     def test_08_a_late_success_does_not_hide_a_late_failure(self):
         """Three workers send one event, and two of them return only after it was erased."""
         self.put("r1")

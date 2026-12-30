@@ -331,7 +331,8 @@ class Outbox:
                     (name, tenant, key),
                 )
                 if self._learn(tenant, key, name, stored_id):
-                    # It was erased without knowing this.
+                    # It was erased without knowing this. It is not sent again to learn its ID then.
+                    self._leave_out(tenant, key, name)
                     self._erase_again(tenant, key, name)
             return False
         new = self.enqueue(tenant, key, event)
@@ -383,13 +384,17 @@ class Outbox:
         # What was never sent, or refused, is nowhere. What was tried may be there although no
         # answer came, so it is sent again to learn its ID, and then erased. If the ID is known from
         # before a repair, the erasure uses it all the same.
+        self._leave_out(tenant, key)
+        return True
+
+    def _leave_out(self, tenant: str, key: str, name: str | None = None) -> None:
+        """Does not send an erased event, unless it may be there under an ID that is not known."""
         self._db.execute(
             "UPDATE memory_deliveries SET state = 'skipped', note = 'erased before it was stored' "
-            "WHERE (state = 'refused' OR (state = 'waiting' AND NOT unsure)) "
+            "WHERE (state = 'refused' OR (state = 'waiting' AND NOT unsure)) AND backend = COALESCE(?, backend) "
             "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
-            (tenant, key),
+            (name, tenant, key),
         )
-        return True
 
     def close_history(self, tenant: str, *, gaps: Iterable[str]) -> None:
         """Says that all history that can be had is in the outbox. ``gaps`` names what is not."""
