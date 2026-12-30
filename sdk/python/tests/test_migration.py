@@ -1341,6 +1341,13 @@ class Moves(unittest.TestCase):
         self.box.deliver(OLD, told)
         self.assertEqual(told.events, {})
 
+    def test_01_a_comma_in_a_time_is_as_good_as_a_point(self):
+        with self.assertRaises(ValueError), self.db:
+            self.box.enqueue("acme", "r1", event("x") | {"observed_at": "2026-12-23T06:00:00,1234569Z"})
+        with self.db:
+            self.box.enqueue("acme", "r1", event("x") | {"observed_at": "2026-12-23T06:00:00,5Z"})
+            self.assertFalse(self.box.enqueue("acme", "r1", event("x") | {"observed_at": "2026-12-23T06:00:00.5Z"}))
+
     def test_01_labels_are_a_list(self):
         with self.assertRaises(ValueError):
             self.box.enqueue("acme", "r1", event("x", labels="review"))

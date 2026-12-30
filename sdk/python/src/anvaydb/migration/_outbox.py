@@ -128,6 +128,7 @@ class Check:
 
 def _instant(value: str | datetime) -> datetime:
     if isinstance(value, str):
+        value = value.replace(",", ".")
         if re.search(r"\.\d{6}\d*[1-9]", value):
             raise ValueError("observed_at is more exact than a microsecond")
         # Python 3.10 reads fractions only with 3 or 6 digits.

@@ -26,7 +26,7 @@ fn v13b_01_02_03_04_05_06_07_08_09_10_11_12_13_14_the_outbox_keeps_two_services_
         .unwrap();
     let report = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{report}");
-    assert!(report.contains("Ran 90 tests") && !report.contains("skipped="), "{report}");
+    assert!(report.contains("Ran 91 tests") && !report.contains("skipped="), "{report}");
 }
 
 fn tenant(store: &Store, token: &str) -> String {
