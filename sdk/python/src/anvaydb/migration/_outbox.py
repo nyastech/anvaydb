@@ -33,7 +33,9 @@ CREATE TABLE IF NOT EXISTS memory_deliveries (
     -- Whether it may be there without a known ID: 1 since a request got no answer, 2 since the
     -- application said so, 4 since one failed after its lease and the erasure. They are added up, and
     -- each ends by itself. The last one ends only by hand.
-    unsure INTEGER NOT NULL DEFAULT 0, checked_at REAL, problem TEXT, accepted TEXT,
+    unsure INTEGER NOT NULL DEFAULT 0, problem TEXT, accepted TEXT,
+    -- What the last look at an event was of: 0 if it was not erased, or else which try of the erasure.
+    checked INTEGER,
     PRIMARY KEY (number, backend)
 );
 CREATE INDEX IF NOT EXISTS memory_due ON memory_deliveries (backend, state, number, next_at, tenant);
@@ -56,6 +58,9 @@ CREATE TABLE IF NOT EXISTS memory_history (
 CREATE TABLE IF NOT EXISTS memory_checks (
     id INTEGER PRIMARY KEY AUTOINCREMENT, tenant TEXT NOT NULL, backend TEXT NOT NULL,
     watermark INTEGER NOT NULL, started_at REAL NOT NULL,
+    -- The newest item and the newest entry of memory_reads when it began. Numbers, since a clock
+    -- can stand still or go back.
+    head INTEGER NOT NULL, route INTEGER,
     checked INTEGER -- NULL until it is complete.
 );
 CREATE TABLE IF NOT EXISTS memory_reads (
@@ -167,8 +172,8 @@ class Outbox:
     """What still has to reach each backend, in tables of the application's own database.
 
     **It works with SQLite.** Use one ``Outbox`` with its own connection in each thread.
-    :meth:`enqueue` and :meth:`erase` belong to the transaction that is open, and the caller
-    commits it. All others make a transaction of their own."""
+    :meth:`enqueue`, :meth:`add_history` and :meth:`erase` belong to the transaction that is
+    open, and the caller commits it. All others make a transaction of their own."""
 
     def __init__(
         self,
@@ -672,13 +677,14 @@ class Outbox:
 
         Only the newest check counts. One that still runs when another begins ends with a ``RuntimeError``."""
         since = self._require(tenant, name)
-        started, status = self._clock(), self.status(tenant, name)
-        watermark = status.watermark
         with self._own():
             self._require(tenant, name, since)
+            status = self.status(tenant, name)
+            watermark = status.watermark
             check = self._db.execute(
-                "INSERT INTO memory_checks (tenant, backend, watermark, started_at) VALUES (?, ?, ?, ?)",
-                (tenant, name, watermark, started),
+                "INSERT INTO memory_checks (tenant, backend, watermark, started_at, head, route) "
+                "VALUES (?, ?, ?, ?, ?, (SELECT MAX(id) FROM memory_reads WHERE tenant = ?))",
+                (tenant, name, watermark, self._clock(), status.head, tenant),
             ).lastrowid
         found: dict[str, list[str]] = {"missing": [], "different": [], "left_over": []}
         checked = last = 0
@@ -720,12 +726,12 @@ class Outbox:
         """Returns false if the event was erased, or its erasure was sent again, in between, so that
         the verdict means nothing."""
         noted = self._db.execute(
-            "UPDATE memory_deliveries SET checked_at = ?, problem = ? WHERE number = ? AND backend = ? AND (state = 'done' OR ?) "
+            "UPDATE memory_deliveries SET checked = ?, problem = ? WHERE number = ? AND backend = ? AND (state = 'done' OR ?) "
             f"AND ? = (SELECT {_ERASED} FROM memory_items i WHERE i.number = memory_deliveries.number) "
             "AND (NOT ? OR ? = (SELECT w.attempts FROM memory_items i "
             "JOIN memory_items e ON e.tenant = i.tenant AND e.key = i.key AND e.kind = 'erase' JOIN memory_deliveries w ON w.number = e.number AND w.backend = memory_deliveries.backend "
             "AND w.state IN ('done', 'skipped') WHERE i.number = memory_deliveries.number))",
-            (self._clock(), None if verdict == "same" else verdict, number, name, was_erased, was_erased, was_erased, version),
+            (version, None if verdict == "same" else verdict, number, name, was_erased, was_erased, was_erased, version),
         ).rowcount
         if noted and repair and verdict == "missing":
             self._db.execute(
@@ -867,7 +873,7 @@ class Outbox:
             self._read_from(tenant, to, reason)
 
     def _obstacles(self, tenant: str, to: str, comparisons: int, check_age: float) -> list[str]:
-        route, _, changed_at = self._route(tenant)
+        route = self._route(tenant)[0]
         holds_history = self.backends(tenant).get(to)
         if holds_history is None:
             return [f"{to} is not enabled for {tenant}"]
@@ -879,10 +885,12 @@ class Outbox:
         if history is None and not holds_history:
             reasons.append("the history is not closed")
         check = self._db.execute(
-            "SELECT watermark, started_at, checked FROM memory_checks WHERE tenant = ? AND backend = ? ORDER BY id DESC LIMIT 1",
+            "SELECT watermark, started_at, checked, head, route FROM memory_checks WHERE tenant = ? AND backend = ? ORDER BY id DESC LIMIT 1",
             (tenant, to),
         ).fetchone()
-        if check is None or check[0] < (history or 0) or check[1] < changed_at or self._clock() - check[1] > check_age:
+        # Less than 0 if the clock went back. Then nobody knows how old it is.
+        age = -1.0 if check is None else self._clock() - check[1]
+        if check is None or check[0] < (history or 0) or check[4] != route or not 0 <= age <= check_age:
             reasons.append(f"{to} was not reconciled lately")
         elif check[2] is None:
             reasons.append(f"the last check of {to} did not end")
@@ -890,8 +898,8 @@ class Outbox:
             unchecked = self._one(
                 "SELECT COUNT(*) FROM memory_deliveries d JOIN memory_items i ON i.number = d.number "
                 "WHERE d.tenant = ? AND d.backend = ? AND i.kind = 'event' AND d.state = 'done' "
-                f"AND d.checked_at IS NULL AND (i.enqueued_at < ? OR d.settled_at < ?) AND NOT {_ERASED}",
-                tenant, to, check[1], check[1],
+                f"AND d.checked IS NULL AND i.number <= ? AND NOT {_ERASED}",
+                tenant, to, check[3],
             )
             unchecked += self._one(
                 # An erasure from before the check, which was carried out only after its event was looked at.
@@ -899,9 +907,9 @@ class Outbox:
                 "JOIN memory_items i ON i.tenant = e.tenant AND i.key = e.key AND i.kind = 'event' "
                 "JOIN memory_deliveries d ON d.number = i.number AND d.backend = w.backend "
                 "AND (d.stored_id IS NOT NULL OR EXISTS (SELECT 1 FROM memory_copies c WHERE c.number = d.number AND c.backend = d.backend)) "
-                "WHERE e.tenant = ? AND e.kind = 'erase' AND w.backend = ? AND e.enqueued_at < ? "
-                "AND (d.checked_at IS NULL OR d.checked_at < w.settled_at)",
-                tenant, to, check[1],
+                "WHERE e.tenant = ? AND e.kind = 'erase' AND w.backend = ? AND e.number <= ? "
+                "AND d.checked IS NOT w.attempts",
+                tenant, to, check[3],
             )
             if unchecked:
                 reasons.append(f"the last check of {to} left out {unchecked} events")
@@ -943,7 +951,7 @@ class Outbox:
             )
             # What it had may be deleted now, so no earlier check or comparison counts.
             self._db.execute(
-                "UPDATE memory_deliveries SET checked_at = NULL, problem = NULL WHERE tenant = ? AND backend = ?",
+                "UPDATE memory_deliveries SET checked = NULL, problem = NULL WHERE tenant = ? AND backend = ?",
                 (tenant, backend),
             )
             for table in ("memory_checks", "memory_comparisons"):

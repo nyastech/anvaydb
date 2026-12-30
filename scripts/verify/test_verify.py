@@ -1112,6 +1112,13 @@ class GateTest(unittest.TestCase):
         self.add_evidence({"raw-other.json": '{"metrics": {"p95_ms": 50}}'})
         self.assertIn("more than once", " ".join(verify.check_evidence("HEAD")))
 
+    def test_a_fault_reported_twice_blocks_in_each_order(self):
+        for first, second in ((400, 4), (4, 400)):
+            reports = [json.dumps({"metrics": {}, "move_faults": {"failed": count}}) for count in (first, second)]
+            with unittest.mock.patch.object(verify, "show", lambda ref, path: reports[int(path[-1])]):
+                errors = verify.check_raw("HEAD", "x", ["0", "1"], {}, {}, None)
+            self.assertEqual(errors, ["faults reported more than once: failed"])
+
     def test_inputs_changed_and_reverted_after_testing_block(self):
         self.add_evidence()
         self.write("code.rs", "two")

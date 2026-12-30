@@ -102,8 +102,12 @@ docker compose run --rm anvaydb restore --data-dir /data/store &&
 ```
 
 **Do not start the server if the restore failed.** It could make a new and empty store in that folder. Look at the message.
-If a place could not be reached, run the same command again. If it names changes that it cannot be sure about, read them, and
-add `--accept-unmarked` with the code from the message only if they are right.
+If a place could not be reached, run the same command again.
+
+**If it names changes that it cannot be sure about, do not just accept them.** `--accept-unmarked` with the code from the message
+takes over the changes after the last mark, but **it leaves out the other ones that are named.** An erasure or a withdrawal among
+those would be undone. If marks are missing or old, put the newest ones back first, and run the same command again. Accept it
+only if you can do without what is left out, and then repeat each erasure and withdrawal that you know of.
 
 **Erasures and changes of access that were not stored outside yet are undone.** Look at `access list`, and repeat what is
 missing. A token that you withdrew just before the loss could work again. Only then set the old address and start again.

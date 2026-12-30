@@ -1156,6 +1156,8 @@ def check_raw(
         rotations += report.get("rotations", [])
         cycles += report.get("lifecycle", [])
         moves += report.get("moves", [])
+        if repeated := faults.keys() & report.get("move_faults", {}).keys():
+            return [f"faults reported more than once: {', '.join(sorted(repeated))}"]
         faults |= report.get("move_faults", {})
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
