@@ -3,16 +3,19 @@
 [Install it](https://github.com/nyastech/anvaydb/blob/v0.1.0-alpha.2/docs/install.md) with Docker, on Intel, AMD or ARM.
 
 ## What is new since alpha.1
-**If you use alpha.1, upgrade.** If its server was killed twice, each time just after a start and while deletions were
-waiting, search could stand still: new events were stored, but not found. No test lost an event by this. It is fixed.
+**If you use alpha.1, upgrade.** If its server was killed while it applied deletions, most easily just after a start,
+search could stand still after the next start. New events were stored but not found, and erasures did not finish. No test
+lost an event by this. It is fixed, and upgrading is enough: the next start repairs it.
 
-- **Access without the demo profile:** `anvaydb access` makes tenants, grants and tokens, and withdraws them while the server runs.
+- **Access without the demo profile:** `anvaydb access` makes tenants, and gives and withdraws grants and tokens,
+  while the server runs or is stopped.
 - **An example for one server with a disk of its own,** in `deploy/single-host`, with backups, upgrades, and the way back.
   A hosted installation of it was not tested.
 - **Tools to move from another memory service,** in the Python client, with a way back. The guide is
   `docs/moving-to-anvaydb.md`. They need SQLite, and an adapter for the other service that you write.
 
-The storage format is the same, so going back to alpha.1 works too. Make a backup first nevertheless.
+The storage format is the same, so going back to alpha.1 works too. It then has the fault of search again, and cannot
+withdraw access. Make a backup first in any case.
 
 ## What it does
 - Stores events durably, once each, and finds them by their words, and with an embedding provider by their meaning.
