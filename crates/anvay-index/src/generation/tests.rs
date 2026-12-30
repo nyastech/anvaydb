@@ -89,10 +89,19 @@ fn v10a_12_files_that_are_still_in_use_are_waited_for() {
 /// servers in a row are the first to apply a change after they started.
 #[test]
 fn v05a_03_a_crash_while_deletions_are_written_does_not_stop_the_index() {
-    let (folder, crashed) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-    let (generation, ids) = generation(folder.path(), 8, 1);
+    let crashed = tempfile::tempdir().unwrap();
+    let id = crash_while_deleting(crashed.path(), 8, 1);
+    let restarted = Generation::open(crashed.path()).unwrap();
+    remove(&restarted, id);
+    assert_eq!(restarted.entries().unwrap().len(), 7);
+}
+
+/// Leaves what a server leaves that was killed while it removed the returned event.
+fn crash_while_deleting(crashed: &Path, documents: usize, segments: usize) -> Uuid {
+    let folder = tempfile::tempdir().unwrap();
+    let (generation, ids) = generation(folder.path(), documents, segments);
     let copy = |name: &std::ffi::OsStr| {
-        std::fs::copy(folder.path().join(name), crashed.path().join(name)).unwrap();
+        std::fs::copy(folder.path().join(name), crashed.join(name)).unwrap();
     };
     for entry in std::fs::read_dir(folder.path()).unwrap() {
         copy(&entry.unwrap().file_name());
@@ -104,9 +113,40 @@ fn v05a_03_a_crash_while_deletions_are_written_does_not_stop_the_index() {
     let names = std::fs::read_dir(folder.path()).unwrap().map(|entry| entry.unwrap().file_name());
     let begun: Vec<_> = names.filter(|name| name.to_string_lossy().ends_with(".del")).collect();
     assert_eq!(begun.len(), 1);
-    std::fs::write(crashed.path().join(&begun[0]), b"half").unwrap();
+    std::fs::write(crashed.join(&begun[0]), b"half").unwrap();
+    ids[0]
+}
 
+const FULL_DISK: &str = "ANVAY_TEST_FULL_DISK";
+
+/// Does nothing unless the test below starts it, with a limit for the size of files.
+#[test]
+fn full_disk_child() {
+    let Some(folder) = std::env::var_os(FULL_DISK) else { return };
+    let folder = Path::new(&folder);
+    let generation = Generation::open(folder).unwrap();
+    assert!(generation.writer.lock().unwrap().is_none(), "deleting worked, so this shows nothing");
+    assert_eq!(generation.entries().unwrap().len(), 14);
+}
+
+#[test]
+fn v05a_03_an_index_with_leftovers_still_opens_on_a_full_disk() {
+    let crashed = tempfile::tempdir().unwrap();
+    // With one more segment, they would be merged.
+    let id = crash_while_deleting(crashed.path(), 14, 7);
+    // The list of files is larger than one block. It is written again after a deletion.
+    assert!(std::fs::metadata(crashed.path().join(FILE_LIST)).unwrap().len() > 1024);
+    let child = std::process::Command::new("sh")
+        .args([
+            "-c",
+            r#"trap '' XFSZ; ulimit -f 1; exec "$0" --exact generation::tests::full_disk_child"#,
+        ])
+        .arg(std::env::current_exe().unwrap())
+        .env(FULL_DISK, crashed.path())
+        .output()
+        .unwrap();
+    assert!(child.status.success(), "{}", String::from_utf8_lossy(&child.stdout));
     let restarted = Generation::open(crashed.path()).unwrap();
-    remove(&restarted, ids[0]);
-    assert_eq!(restarted.entries().unwrap().len(), 7);
+    remove(&restarted, id);
+    assert_eq!(restarted.entries().unwrap().len(), 13);
 }

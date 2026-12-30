@@ -171,12 +171,17 @@ fn directory(folder: &Path) -> Result<Sealed, IndexError> {
     Ok(Sealed(MmapDirectory::open(folder).map_err(TantivyError::from)?))
 }
 
-/// Files that an earlier writer began but never committed are deleted first. A new one can
-/// choose the same name for a list of deletions, and never replaces a file.
 fn new_writer(index: &Index) -> Result<IndexWriter, IndexError> {
     let writer = index.writer_with_num_threads(1, WRITER_MEMORY)?;
-    writer.garbage_collect_files().wait()?;
+    delete_leftovers(&writer)?;
     Ok(writer)
+}
+
+/// Deletes what an earlier writer began but never committed. A new one can choose the same
+/// name for a list of deletions, and never replaces a file.
+fn delete_leftovers(writer: &IndexWriter) -> Result<(), IndexError> {
+    writer.garbage_collect_files().wait()?;
+    Ok(())
 }
 
 /// One complete text index in its own folder.
@@ -242,9 +247,17 @@ impl Generation {
     }
 
     fn with(index: Index) -> Result<Self, IndexError> {
-        let writer = Mutex::new(Some(new_writer(&index)?));
+        let writer = index.writer_with_num_threads(1, WRITER_MEMORY)?;
+        // It can fail on a full disk. Searches work nevertheless, and the next change tries again.
+        let writer = match delete_leftovers(&writer) {
+            Ok(()) => Some(writer),
+            Err(error) => {
+                tracing::warn!(%error, "unfinished files of the text index were not deleted");
+                None
+            }
+        };
         let reader = index.reader_builder().reload_policy(ReloadPolicy::Manual).try_into()?;
-        Ok(Self { index, reader, writer, fields: schema().1 })
+        Ok(Self { index, reader, writer: Mutex::new(writer), fields: schema().1 })
     }
 
     /// Every live document, sorted.

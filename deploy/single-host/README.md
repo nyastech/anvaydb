@@ -105,12 +105,13 @@ docker compose run --rm anvaydb restore --data-dir /data/store &&
 If a place could not be reached, run the same command again.
 
 **If it names changes that it cannot be sure about, do not just accept them.** If marks are missing or old, put the newest ones
-back first, and run the same command again. Otherwise read the changes: each name in the message is a file in the place of the
-ledger, with one change per line. Those after the last mark are in the files with the highest numbers. `--accept-unmarked` with the code from the message does two things:
-- It **takes over** the changes after the last mark, which nothing confirms. Somebody who can write to the ledger could have added
-  access there. Accept them only if they are right.
-- It **leaves out** the others that are named. An erasure or a withdrawal among them would be undone. Accept that only if you can
-  do without them, and then repeat each erasure and withdrawal that you find there.
+back first, and run the same command again. Otherwise read the changes. They are in the place of the ledger, in files with one change per line.
+`--accept-unmarked` with the code from the message does two things:
+- It **takes over** the changes after the last mark, which nothing confirms. The message says only how many: they are the last ones
+  in the files that it does not name. Somebody who can write to the ledger could have added access there. Accept them only if they
+  are right. If not, move those files to another place, run the command again, and repeat the right changes by hand.
+- It **leaves out** the changes in the files that the message names. An erasure or a withdrawal among them would be undone. Accept
+  that only if you can do without them, and then repeat each erasure and withdrawal that you find there.
 
 **Erasures and changes of access that were not stored outside yet are undone.** Look at `access list`, and repeat what is
 missing. A token that you withdrew just before the loss could work again. Only then set the old address and start again.
