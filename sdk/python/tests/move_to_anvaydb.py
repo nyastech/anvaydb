@@ -248,14 +248,19 @@ class Move:
             writer.join()
 
     def switch(self, box, tenant):
-        """As somebody would, who tries until nothing is on the way."""
-        deadline = time.monotonic() + 60
+        """As somebody would, who tries until nothing is on the way. What was on the way when the
+        check began may be left out of it, and then only another check helps. Returns whether
+        those were clean."""
+        deadline, clean = time.monotonic() + 60, True
         while True:
             try:
-                return box.switch_reads(tenant, NEW, reason="move", comparisons=COMPARISONS)
+                box.switch_reads(tenant, NEW, reason="move", comparisons=COMPARISONS)
+                return clean
             except NotReady as refused:
-                if time.monotonic() > deadline or not all("lacks" in reason for reason in refused.reasons):
+                if time.monotonic() > deadline or not all("lacks" in reason or "left out" in reason for reason in refused.reasons):
                     raise
+                if not any("lacks" in reason for reason in refused.reasons):
+                    clean = box.reconcile(tenant, NEW, self.backends[NEW].backend).clean and clean
                 time.sleep(0.05)
 
     def move(self, tenant, early):
@@ -274,7 +279,7 @@ class Move:
         compared, hits, unauthorized, unknown = db.execute(
             "SELECT COALESCE(SUM(error IS NULL), 0), COALESCE(SUM(hits), 0), COALESCE(SUM(unauthorized), 0), COALESCE(SUM(unknown + serving_unknown), 0) "
             "FROM memory_comparisons WHERE tenant = ?", (tenant,)).fetchone()
-        self.meanwhile(tenant, 3, lambda: self.switch(box, tenant))
+        repeated = self.meanwhile(tenant, 3, lambda: self.switch(box, tenant))
         switched = box.route(tenant) == NEW
         # It goes on after the switch, and then the tenant goes back.
         # The old service is away meanwhile.
@@ -289,7 +294,7 @@ class Move:
         self.rows[tenant] = {
             "compared": compared, "hits": hits, "unauthorized": unauthorized, "unknown": unknown, "dropped": shadow.dropped + shadow.broken + shadow.unchecked,
             "switched": switched, "went_back": box.route(tenant) == OLD, "early_refused": all(early),
-            "checks_clean": check.clean and back.clean and again.clean,
+            "checks_clean": check.clean and repeated and back.clean and again.clean,
         }
         db.close()
 
