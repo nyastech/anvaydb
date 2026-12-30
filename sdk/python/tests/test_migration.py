@@ -1202,6 +1202,30 @@ class Moves(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Shadow(self.connect, {}, waiting=waiting)
 
+    def test_08_a_late_refusal_after_the_erasure_asks_for_help_if_it_may_be_stored(self):
+        for may_be_stored in (True, False):
+            with self.subTest(may_be_stored=may_be_stored):
+                key, test = f"r{may_be_stored}", self
+                self.put(key)
+
+                class Late(Service):
+                    def store(self, *words):
+                        db = test.connect()
+                        other = Outbox(db, clock=lambda: test.now)
+                        test.now += 1000
+                        other.deliver(NEW, test.new)
+                        with db:
+                            other.erase("acme", key)
+                        other.deliver(NEW, test.new)
+                        db.close()
+                        raise Refused("taken", may_be_stored=may_be_stored)
+
+                self.box.deliver(NEW, Late(), limit=1)
+                self.now += 1000
+                self.box.deliver(NEW, self.new)
+                asks = [row[:2] for row in self.box.refused("acme", NEW) if row[0] == key]
+                self.assertEqual(asks, [(key, "erase")] if may_be_stored else [])
+
     def test_08_a_late_success_does_not_hide_a_late_failure(self):
         """Three workers send one event, and two of them return only after it was erased."""
         self.put("r1")

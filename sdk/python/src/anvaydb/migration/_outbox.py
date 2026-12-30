@@ -416,6 +416,7 @@ class Outbox:
             if down or (work := self._claim(name, left_out)) is None:
                 break
             number, attempts, tenant, key, kind, unsure = work
+            may_be_stored = False
             # This may have stood still since, and the backend may be disabled and emptied by now.
             if not self._one(
                 "SELECT 1 FROM memory_deliveries WHERE number = ? AND backend = ? AND state = 'waiting' AND attempts = ? AND next_at > ?",
@@ -426,13 +427,13 @@ class Outbox:
                 state, stored_id, note = self._send(name, backend, tenant, key, kind)
             except Refused as error:
                 state, stored_id, note = "refused", None, str(error)[:200]
-                unsure = unsure or error.may_be_stored
+                may_be_stored = error.may_be_stored
             except Exception as error:
                 # Only the name, since a message could quote the event.
                 self._later(number, name, attempts, tenant, key, kind, type(error).__name__)
                 failures[tenant] += 1
                 continue
-            self._settle(number, name, attempts, tenant, key, kind, state, stored_id, note, unsure)
+            self._settle(number, name, attempts, tenant, key, kind, state, stored_id, note, unsure, may_be_stored)
             settled += 1
         return settled
 
@@ -509,15 +510,18 @@ class Outbox:
                 (self._clock() + wait, note, number, name, attempts),
             ).rowcount
             if not noted and kind == "event":
-                # This took longer than its lease. If the event was erased meanwhile, it may have been
-                # stored again after that, and nobody knows its ID.
-                self._db.execute(
-                    "UPDATE memory_deliveries SET unsure = unsure | 4 WHERE number = ? AND backend = ? AND state != 'waiting' "
-                    "AND EXISTS (SELECT 1 FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'erase')",
-                    (number, name, tenant, key),
-                )
-                if self._one("SELECT changes()"):
-                    self._erase_again(tenant, key, name)
+                self._may_be_back(number, name, tenant, key)
+
+    def _may_be_back(self, number: int, name: str, tenant: str, key: str) -> None:
+        """A request took longer than its lease, and may have stored the event. If that was erased
+        meanwhile, it may be there again, and nobody knows its ID."""
+        self._db.execute(
+            "UPDATE memory_deliveries SET unsure = unsure | 4 WHERE number = ? AND backend = ? AND state != 'waiting' "
+            "AND EXISTS (SELECT 1 FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'erase')",
+            (number, name, tenant, key),
+        )
+        if self._one("SELECT changes()"):
+            self._erase_again(tenant, key, name)
 
     def _erase_again(self, tenant: str, key: str, name: str) -> None:
         """An erasure that is under way does not count then. If the backend is disabled, this waits
@@ -530,7 +534,7 @@ class Outbox:
 
     def _settle(
         self, number: int, name: str, attempts: int, tenant: str, key: str, kind: str,
-        state: str, stored_id: str | None, note: str | None, unsure: bool,
+        state: str, stored_id: str | None, note: str | None, unsure: bool, may_be_stored: bool,
     ) -> None:
         with self._own():
             erase = self._db.execute(
@@ -553,7 +557,7 @@ class Outbox:
                 # If the lease has ended and another worker took it, that one notes the result.
                 "WHERE number = :number AND backend = :backend AND state = 'waiting' AND attempts = :attempts",
                 {
-                    "state": state, "stored": stored_id, "note": note, "unsure": unsure,
+                    "state": state, "stored": stored_id, "note": note, "unsure": unsure or may_be_stored,
                     "now": self._clock() if state == "done" else None,
                     "number": number, "backend": name, "attempts": attempts,
                 },
@@ -571,6 +575,8 @@ class Outbox:
                 else:
                     # Another worker is sending it. The erasure comes after that, and needs this ID too.
                     self._add_copy(tenant, key, name, stored_id)
+            elif not noted and kind == "event" and may_be_stored:
+                self._may_be_back(number, name, tenant, key)
             elif not noted and stored_id is not None:
                 # It was disabled meanwhile, or another worker was faster. A later erasure needs this ID.
                 self._add_copy(tenant, key, name, stored_id)
