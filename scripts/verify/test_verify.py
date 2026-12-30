@@ -1119,6 +1119,11 @@ class GateTest(unittest.TestCase):
                 errors = verify.check_raw("HEAD", "x", ["0", "1"], {}, {}, None)
             self.assertEqual(errors, ["faults reported more than once: failed"])
 
+    def test_faults_that_are_not_a_table_block(self):
+        for faults in ("null", '["failed"]', "4"):
+            self.add_evidence({"raw-other.json": f'{{"metrics": {{}}, "move_faults": {faults}}}'})
+            self.assertIn("unusable artifacts", " ".join(verify.check_evidence("HEAD")))
+
     def test_inputs_changed_and_reverted_after_testing_block(self):
         self.add_evidence()
         self.write("code.rs", "two")
