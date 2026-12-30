@@ -115,7 +115,7 @@ the ledger, in files with one change per line. `--accept-unmarked` with the code
 
 If the message says after such a move that the ledger has no intact entries, a moved file also had changes from before the mark.
 Put it back unchanged. What is wrong in it can then only be accepted together with the rest, and an erasure is final. Run only the
-first of the two commands above, so that the server does not start yet. Withdraw wrong access, and only then start it:
+first of the two commands above, with `--accept-unmarked` and the code from the message, so that the server does not start yet. Withdraw wrong access, and only then start it:
 
 ```bash
 docker compose run --rm anvaydb access --data-dir /data/store list
