@@ -1202,6 +1202,48 @@ class Moves(unittest.TestCase):
             with self.assertRaises(ValueError):
                 Shadow(self.connect, {}, waiting=waiting)
 
+    def test_08_a_late_success_does_not_hide_a_late_failure(self):
+        """Three workers send one event, and two of them return only after it was erased."""
+        self.put("r1")
+        there = {}
+
+        class Shared(Service):
+            def __init__(self, stored, before=lambda: None, fails=False):
+                super().__init__()
+                self.stored, self.before, self.fails = stored, before, fails
+
+            def store(self, tenant, key, item):
+                there[self.stored] = item
+                self.before()
+                if self.stored == "id2":
+                    there["id2"] = item
+                if self.fails:
+                    raise TimeoutError("the answer was lost")
+                return "id1"
+
+            def erase(self, tenant, stored, scope):
+                there.pop(stored, None)
+
+        def other(service, erases=False):
+            self.now += 1000
+            db = self.connect()
+            box = Outbox(db, clock=lambda: self.now)
+            box.deliver(NEW, service, limit=1)
+            if erases:
+                with db:
+                    box.erase("acme", "r1")
+                self.now += 1000
+                box.deliver(NEW, service)
+            db.close()
+
+        # The failure is noted while the first worker, whose answer comes last, still waits for it.
+        last = Shared("id2", lambda: other(Shared("id1"), erases=True), fails=True)
+        self.box.deliver(NEW, Shared("id1", lambda: other(last)), limit=1)
+        self.now += 1000
+        self.box.deliver(NEW, Shared("id1"))
+        self.assertIn("id2", there)
+        self.assertEqual([row[:2] for row in self.box.refused("acme", NEW)], [("r1", "erase")])
+
     def test_14_an_id_that_arrives_after_the_end_is_kept(self):
         self.put("r1")
         test = self

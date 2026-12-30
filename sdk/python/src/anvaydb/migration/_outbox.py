@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS memory_deliveries (
     attempts INTEGER NOT NULL DEFAULT 0, next_at REAL NOT NULL DEFAULT 0,
     stored_id TEXT, note TEXT, settled_at REAL, first_done_at REAL,
     -- Whether it may be there without a known ID: 1 since a request got no answer, 2 since the
-    -- application said so. Each ends by itself, so 3 is both.
+    -- application said so, 4 since one failed after its lease and the erasure. They are added up, and
+    -- each ends by itself. The last one ends only by hand.
     unsure INTEGER NOT NULL DEFAULT 0, checked_at REAL, problem TEXT, accepted TEXT,
     PRIMARY KEY (number, backend)
 );
@@ -351,7 +352,7 @@ class Outbox:
         if stored_id is not None:
             # This is the one that was unknown. What was also sent may be another.
             self._db.execute(
-                "UPDATE memory_deliveries SET unsure = unsure & 1 WHERE backend = ? "
+                "UPDATE memory_deliveries SET unsure = unsure & 5 WHERE backend = ? "
                 "AND number = (SELECT number FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'event')",
                 (backend, tenant, key),
             )
@@ -510,7 +511,7 @@ class Outbox:
                 # This took longer than its lease. If the event was erased meanwhile, it may have been
                 # stored again after that, and nobody knows its ID.
                 self._db.execute(
-                    "UPDATE memory_deliveries SET unsure = unsure | 1 WHERE number = ? AND backend = ? AND state != 'waiting' "
+                    "UPDATE memory_deliveries SET unsure = unsure | 4 WHERE number = ? AND backend = ? AND state != 'waiting' "
                     "AND EXISTS (SELECT 1 FROM memory_items WHERE tenant = ? AND key = ? AND kind = 'erase')",
                     (number, name, tenant, key),
                 )
@@ -544,7 +545,7 @@ class Outbox:
                     (number, name, stored_id),
                 )
             noted = self._db.execute(
-                "UPDATE memory_deliveries SET state = :state, stored_id = COALESCE(:stored, stored_id), note = :note, unsure = CASE WHEN :state = 'done' THEN 0 ELSE unsure & 2 | :unsure END, "
+                "UPDATE memory_deliveries SET state = :state, stored_id = COALESCE(:stored, stored_id), note = :note, unsure = CASE WHEN :state = 'done' THEN unsure & 4 ELSE unsure & 6 | :unsure END, "
                 "settled_at = COALESCE(:now, settled_at), "
                 # If an erasure is repeated, what was served since the first one was still wrong.
                 "first_done_at = COALESCE(first_done_at, :now) "
@@ -560,7 +561,7 @@ class Outbox:
                 # This took longer than its lease, and the event may be erased by now. So it may have
                 # been stored again, and is erased again.
                 late = self._db.execute(
-                    "UPDATE memory_deliveries SET state = 'done', stored_id = ?, unsure = 0 "
+                    "UPDATE memory_deliveries SET state = 'done', stored_id = ?, unsure = unsure & 4 "
                     "WHERE number = ? AND backend = ? AND state != 'waiting'",
                     (stored_id, number, name),
                 ).rowcount
@@ -573,7 +574,7 @@ class Outbox:
                 # It was disabled meanwhile, or another worker was faster. A later erasure needs this ID.
                 self._add_copy(tenant, key, name, stored_id)
                 self._db.execute(
-                    "UPDATE memory_deliveries SET unsure = 0 "
+                    "UPDATE memory_deliveries SET unsure = unsure & 4 "
                     "WHERE number = ? AND backend = ? AND state = 'disabled' AND attempts = ?",
                     (number, name, attempts),
                 )
