@@ -1,0 +1,13 @@
+{
+  "metrics": {
+    "lifecycle_cycles": 5,
+    "lifecycle_events": 2842,
+    "lifecycle_resent": 225,
+    "lifecycle_stored_twice": 0,
+    "lifecycle_lost": 0,
+    "lifecycle_different": 0,
+    "lifecycle_failed_checks": 0,
+    "lifecycle_max_downtime_ms": 4200.509665999562,
+    "lifecycle_peak_disk_bytes": 9543680
+  }
+}

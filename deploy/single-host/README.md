@@ -1,6 +1,7 @@
 # One server on a machine of its own
 
-This runs AnvayDB for real data: one server, one disk, backups elsewhere, and nobody has access until you give it.
+This runs AnvayDB as real data would need it: one server, one disk, backups elsewhere, and nobody has access until you give it.
+**AnvayDB is still an alpha. Use it with synthetic data only until a release says otherwise.**
 [Decision 0020](../../docs/decisions/0020-one-server-on-its-own-machine.md) says why it is built so.
 
 **There is one server.** While its machine is down or it is upgraded, nobody can use it. If the disk is lost, so is what was
@@ -55,8 +56,7 @@ access grant --actor agent:prospector --scope org:acme/dept:sales/agent:prospect
 access issue --actor agent:prospector   # Shows the token, only this once.
 ```
 
-`access` came after release 0.1.0-alpha.1, so it needs a later one. Whoever can use Docker on this machine can give
-access and read everything.
+`access` needs release 0.1.0-alpha.2 or later. Whoever can use Docker on this machine can give access and read everything.
 
 **To replace a token,** issue a new one, give it to the application, and then withdraw the old one with
 `access revoke --credential` and the name that `access list` shows. Nothing has to be restarted.
@@ -114,8 +114,10 @@ the ledger, in files with one change per line. `--accept-unmarked` with the code
   that only if you can do without them, and then repeat each erasure and withdrawal that you find there.
 
 If the message says after such a move that the ledger has no intact entries, a moved file also had changes from before the mark.
-Put it back unchanged. What is wrong in it can then only be accepted together with the rest, and an erasure is final. Run only the
-first of the two commands above, so that the server does not start yet. Withdraw wrong access, and only then start it:
+Put it back unchanged, and run the command again to see the code. What is wrong in the file can then only be accepted together with
+the rest, and an erasure is final. Run only the first of the two commands above, with `--accept-unmarked` and that code, so that
+the server does not start yet.
+Withdraw wrong access, and only then start it:
 
 ```bash
 docker compose run --rm anvaydb access --data-dir /data/store list
