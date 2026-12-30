@@ -1156,7 +1156,10 @@ def check_raw(
         rotations += report.get("rotations", [])
         cycles += report.get("lifecycle", [])
         moves += report.get("moves", [])
-        faults |= report.get("move_faults", {})
+        counts = dict(report.get("move_faults", {}))
+        if repeated := faults.keys() & counts.keys():
+            return [f"faults reported more than once: {', '.join(sorted(repeated))}"]
+        faults |= counts
     if not names or combined != metrics:
         return ["metrics.json does not match the raw reports"]
     if "clean_installs" in workload:

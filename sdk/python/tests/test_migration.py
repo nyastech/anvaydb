@@ -1235,6 +1235,68 @@ class Moves(unittest.TestCase):
         self.assertEqual((self.old.calls, self.old.events, self.box.refused("acme", OLD)), (0, {}, []))
         self.assertIsNone(self.content("h1"))
 
+    def still(self):
+        """For a clock that stands still from here on."""
+        self.box._clock = lambda: 5000.0
+        with self.db:
+            self.db.execute("UPDATE memory_deliveries SET next_at = 0")
+
+    def not_ready(self, to=NEW):
+        with self.assertRaises(NotReady) as refused:
+            self.box.switch_reads("acme", to, reason="move", comparisons=0)
+        return refused.exception.reasons
+
+    def test_12_an_event_that_the_check_left_out_counts_whatever_the_clock_says(self):
+        self.still()
+        self.box.close_history("acme", gaps=[])
+        self.put("r1")
+        self.assertEqual(self.box.reconcile("acme", NEW, self.new).checked, 0)
+        self.box.deliver(NEW, self.new)
+        self.assertEqual(self.not_ready(), ["the last check of new left out 1 events"])
+        self.assertEqual(self.box.reconcile("acme", NEW, self.new).checked, 1)
+        self.box.switch_reads("acme", NEW, reason="move", comparisons=0)
+
+    def test_12_an_erasure_that_the_check_left_out_counts_whatever_the_clock_says(self):
+        self.still()
+        self.box.close_history("acme", gaps=[])
+        self.put("r1")
+        self.box.deliver(NEW, self.new)
+        self.box.reconcile("acme", NEW, self.new)
+        self.erase("r1")
+        self.assertEqual(self.box.reconcile("acme", NEW, self.new).checked, 0)
+        self.box.deliver(NEW, self.new)
+        self.assertEqual(self.not_ready(), ["the last check of new left out 1 events"])
+        self.assertEqual(self.box.reconcile("acme", NEW, self.new).checked, 1)
+        self.box.switch_reads("acme", NEW, reason="move", comparisons=0)
+
+    def test_13_a_check_from_before_the_switch_does_not_count_whatever_the_clock_says(self):
+        self.still()
+        self.box.close_history("acme", gaps=[])
+        for name, service in ((OLD, self.old), (NEW, self.new)):
+            self.box.reconcile("acme", name, service)
+        self.box.switch_reads("acme", NEW, reason="move", comparisons=0)
+        self.assertEqual(self.not_ready(OLD), ["old was not reconciled lately"])
+        self.box.reconcile("acme", OLD, self.old)
+        self.box.switch_reads("acme", OLD, reason="back", comparisons=0)
+
+    def test_12_what_comes_after_the_check_does_not_have_to_be_in_it(self):
+        self.box.close_history("acme", gaps=[])
+        self.put("r1")
+        self.deliver()
+        self.box.reconcile("acme", NEW, self.new)
+        self.put("r2")
+        self.put("r3")
+        self.deliver()
+        self.erase("r3")
+        self.deliver()
+        self.box.switch_reads("acme", NEW, reason="move", comparisons=0)
+
+    def test_12_a_check_from_the_future_does_not_count(self):
+        self.box.close_history("acme", gaps=[])
+        self.box.reconcile("acme", NEW, self.new)
+        self.now -= 500
+        self.assertEqual(self.not_ready(), ["new was not reconciled lately"])
+
     def test_08_a_late_success_does_not_hide_a_late_failure(self):
         """Three workers send one event, and two of them return only after it was erased."""
         self.put("r1")

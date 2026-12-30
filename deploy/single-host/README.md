@@ -102,8 +102,27 @@ docker compose run --rm anvaydb restore --data-dir /data/store &&
 ```
 
 **Do not start the server if the restore failed.** It could make a new and empty store in that folder. Look at the message.
-If a place could not be reached, run the same command again. If it names changes that it cannot be sure about, read them, and
-add `--accept-unmarked` with the code from the message only if they are right.
+If a place could not be reached, run the same command again.
+
+**If it names changes that it cannot be sure about, do not just accept them.** If marks are missing or old, put the newest ones
+back first, and run the same command again. Otherwise read the changes. They are in the place of
+the ledger, in files with one change per line. `--accept-unmarked` with the code from the message does two things:
+- It **takes over** the changes after the last mark, which nothing confirms. The message says only how many: they are the last ones
+  in the files that it does not name. Somebody who can write to the ledger could have added access there. Accept them only if they
+  are right. If not, move those files to another place, run the command again, and repeat the right changes by hand.
+- It **leaves out** the changes in the files that the message names. An erasure or a withdrawal among them would be undone. Accept
+  that only if you can do without them, and then repeat each erasure and withdrawal that you find there.
+
+If the message says after such a move that the ledger has no intact entries, a moved file also had changes from before the mark.
+Put it back unchanged. What is wrong in it can then only be accepted together with the rest, and an erasure is final. Run only the
+first of the two commands above, so that the server does not start yet. Withdraw wrong access, and only then start it:
+
+```bash
+docker compose run --rm anvaydb access --data-dir /data/store list
+docker compose run --rm anvaydb access --data-dir /data/store revoke --credential NAME
+docker compose run --rm anvaydb access --data-dir /data/store \
+  withdraw --actor agent:prospector --scope org:acme/dept:sales/agent:prospector --action capture
+```
 
 **Erasures and changes of access that were not stored outside yet are undone.** Look at `access list`, and repeat what is
 missing. A token that you withdrew just before the loss could work again. Only then set the old address and start again.
