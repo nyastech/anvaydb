@@ -11,7 +11,7 @@ stored after the last checkpoint, which is up to a day by default.
 - A Linux machine with Docker Compose 2.24 or later, which nothing else depends on.
 - A disk of its own for the data, that outlives the machine. Encrypt it.
 - Three places for backups that do not fail together. See [the README](../../README.md#backups-that-do-not-bring-back-what-was-erased).
-- A proxy with TLS, or a private network. Requests are not encrypted.
+- A certificate, a proxy with TLS, or a private network. [Requests are not encrypted](#encrypt-requests) otherwise.
 
 ## Set it up
 Mount the disk, such as at `/mnt/anvaydb`, and make a folder **on** it. The server runs as user 65532:
@@ -60,6 +60,40 @@ access issue --actor agent:prospector   # Shows the token, only this once.
 
 **To replace a token,** issue a new one, give it to the application, and then withdraw the old one with
 `access revoke --credential` and the name that `access list` shows. Nothing has to be restarted.
+
+**To set up access in one step,** or to give a token that you made yourself, use `bootstrap` and `replace` with `--token-file`.
+Both can be repeated if an answer was lost. `access bootstrap --help` says more.
+They need a release after 0.1.0-alpha.2.
+
+## Encrypt requests
+The server can do it by itself, in releases after 0.1.0-alpha.2. Put these on the disk, beside the store: the
+certificate, followed by those between it and the authority, its key, and the certificate of the authority:
+
+```bash
+sudo install -d -o 65532 -g 65532 -m 700 /mnt/anvaydb/data/tls
+sudo install -o 65532 -g 65532 -m 600 certificate.pem key.pem ca.pem /mnt/anvaydb/data/tls/
+```
+
+Add this to `settings.env`. The last two are for the check that Docker makes:
+
+```bash
+ANVAY_TLS_CERT=/data/tls/certificate.pem
+ANVAY_TLS_KEY=/data/tls/key.pem
+ANVAY_HEALTH_CA_FILE=/data/tls/ca.pem       # The authority that signed it. See below without one.
+ANVAY_HEALTH_SERVER_NAME=memory.example     # A name in the certificate.
+```
+
+Then run `docker compose up -d --wait`. Requests without encryption are refused from then on. A new certificate counts after
+`docker compose restart`. Watch when it ends, since the server does not.
+
+Without an authority, make a certificate that signs itself. Give `certificate.pem` to each client, and also use it as
+`ca.pem`. `CA:FALSE` is needed: many clients refuse a server whose certificate says that it is an authority.
+
+```bash
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 -subj /CN=anvaydb \
+  -addext basicConstraints=critical,CA:FALSE -addext subjectAltName=DNS:memory.example \
+  -keyout key.pem -out certificate.pem
+```
 
 ## Change something
 Each of these stops the server. **Applications have to send a request again if they get no answer,** with the same

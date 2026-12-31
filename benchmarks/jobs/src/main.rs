@@ -220,6 +220,7 @@ async fn drain(
         jobs: options,
         limits: Limits::default(),
         models: Models::default(),
+        tls: None,
         backups: None,
         access: None,
     };

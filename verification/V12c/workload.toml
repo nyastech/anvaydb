@@ -1,0 +1,20 @@
+# Clients that connect and say nothing, while the others each send a request over a connection of their own.
+silent_clients = 100
+encrypted_requests = 500
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "encrypted_requests"
+min = 500
+
+[[gate]]
+metric = "silent_clients"
+min = 100
+
+[[gate]]
+metric = "encrypted_failed"
+max = 0
+
+[[gate]]
+metric = "encrypted_max_ms"
+max = 2000

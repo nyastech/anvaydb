@@ -45,6 +45,7 @@ async fn serve(dir: &std::path::Path, limits: Limits) -> (String, Running) {
         jobs,
         limits,
         models: Models::default(),
+        tls: None,
         backups: None,
         access: None,
     };

@@ -1,4 +1,5 @@
 mod manage;
+mod setup;
 
 use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -100,7 +101,7 @@ impl Store {
             return Err(StoreError::Inconsistent("credential already exists"));
         }
         let principal = principal.clone();
-        changes.put(&key, &Credential { tenant, principal, expires_at, revoked: false })
+        changes.put(&key, &Credential::new(tenant, principal, expires_at))
     }
 
     /// # Errors
@@ -157,7 +158,7 @@ impl Store {
         }
         if existing.is_none_or(|credential| credential.revoked) {
             let principal = principal.clone();
-            let record = Credential { tenant, principal, expires_at: None, revoked: false };
+            let record = Credential::new(tenant, principal, None);
             changes.put(&key, &record)?;
             let tenant = Key::tenant(Kind::Tenant, tenant).into_bytes();
             if self.get::<bool>(ACCESS, &tenant)?.is_none() {

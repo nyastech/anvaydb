@@ -78,6 +78,7 @@ async fn serve(store: Arc<Store>, provider: &Arc<Provider>) -> Local {
         jobs: options,
         limits: Limits::default(),
         models: Models::default(),
+        tls: None,
         backups: None,
         access: None,
     };

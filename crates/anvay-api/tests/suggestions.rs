@@ -76,6 +76,7 @@ async fn start_with(dir: tempfile::TempDir, limits: Limits) -> Setup {
         jobs: anvay_worker::Options::default(),
         limits,
         models: Models { embeddings: None, suggester: Some(Arc::new(model.suggester())) },
+        tls: None,
         backups: None,
         access: None,
     };

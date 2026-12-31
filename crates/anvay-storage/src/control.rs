@@ -25,6 +25,12 @@ const BROKEN: StoreError = StoreError::Inconsistent("the ledger does not continu
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ControlHash([u8; 32]);
 
+impl ControlHash {
+    pub(crate) fn of(text: &str) -> Self {
+        Self(Sha256::digest(text.as_bytes()).into())
+    }
+}
+
 impl fmt::Display for ControlHash {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.iter().try_for_each(|byte| write!(formatter, "{byte:02x}"))
@@ -119,8 +125,7 @@ impl ControlEntry {
     /// The place in the ledger after this entry.
     #[must_use]
     pub fn head(&self) -> ControlHead {
-        let hash = ControlHash(Sha256::digest(self.json.as_bytes()).into());
-        ControlHead { sequence: self.sequence, hash }
+        ControlHead { sequence: self.sequence, hash: ControlHash::of(&self.json) }
     }
 
     /// Reads one line. It says nothing about whether the entry is genuine.

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Makes the files of a release: what the server is made of (CycloneDX), how to start its
-image, and their checksums. Cargo may have to
-download the packages first. The same commit and image always gives the same files."""
+"""Makes the files of a release: the server as a program, what it is made of (CycloneDX), how to
+start its image, and their checksums. Cargo may have to download the packages first. The same
+commit, image and programs always give the same files."""
 
 import argparse
 import hashlib
@@ -126,16 +126,31 @@ def compose(text: str, image: str) -> str:
     return released.replace("docker compose up --build --wait", "docker compose up --wait")
 
 
-def write(output: Path, image: str) -> None:
+def programs(folder: Path) -> dict[str, bytes]:
+    """The server for each kind of processor. One that is missing or was exchanged is an error."""
+    # From the header of each: 64 bits, lowest byte first, and the number of the processor.
+    machines = {"amd64": 62, "arm64": 183}
+    found = {}
+    for name in TARGETS:
+        content = (folder / f"anvaydb-linux-{name}").read_bytes()
+        if content[:6] != b"\x7fELF\x02\x01" or int.from_bytes(content[18:20], "little") != machines[name]:
+            raise SystemExit(f"[ERROR] anvaydb-linux-{name} is not a program for {name}")
+        found[f"anvaydb-linux-{name}"] = content
+    return found
+
+
+def write(output: Path, image: str, built_programs: Path) -> None:
+    files = programs(built_programs)
     output.mkdir(parents=True)
     sums = checksums((ROOT / "Cargo.lock").read_text())
     base = base_image((ROOT / "Dockerfile").read_text())
-    files = {"compose.yaml": compose((ROOT / "compose.yaml").read_text(), image), "image.txt": image + "\n"}
+    files["compose.yaml"] = compose((ROOT / "compose.yaml").read_text(), image).encode()
+    files["image.txt"] = f"{image}\n".encode()
     for name, target in TARGETS.items():
-        files[f"sbom-{name}.cdx.json"] = json.dumps(sbom(target, sums, base), indent=1) + "\n"
-    for name, text in files.items():
-        (output / name).write_text(text)
-    lines = (f"{hashlib.sha256(files[name].encode()).hexdigest()}  {name}\n" for name in sorted(files))
+        files[f"sbom-{name}.cdx.json"] = (json.dumps(sbom(target, sums, base), indent=1) + "\n").encode()
+    for name, content in files.items():
+        (output / name).write_bytes(content)
+    lines = (f"{hashlib.sha256(files[name]).hexdigest()}  {name}\n" for name in sorted(files))
     (output / "SHA256SUMS").write_text("".join(lines))
 
 
@@ -143,6 +158,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tag", required=True)
     parser.add_argument("--digest", help="of the image, such as sha256:0123")
+    parser.add_argument("--programs", type=Path, help="the folder with anvaydb-linux-amd64 and -arm64")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if problem := problem_in_tag(args.tag, workspace_version()):
@@ -152,7 +168,9 @@ def main() -> int:
         return 0
     if not re.fullmatch(r"sha256:[0-9a-f]{64}", args.digest or ""):
         parser.error("--output needs the --digest of the image")
-    write(args.output, f"{IMAGE}@{args.digest}")
+    if args.programs is None:
+        parser.error("--output needs the --programs")
+    write(args.output, f"{IMAGE}@{args.digest}", args.programs)
     return 0
 
 

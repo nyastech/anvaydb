@@ -62,18 +62,30 @@ class Release(unittest.TestCase):
 
     def test_v01b_04_the_files_are_always_the_same_and_have_their_checksums(self):
         with tempfile.TemporaryDirectory() as folder:
-            made = []
+            made, programs = [], Path(folder) / "programs"
+            programs.mkdir()
+            for name, machine in (("amd64", 62), ("arm64", 183)):
+                (programs / f"anvaydb-linux-{name}").write_bytes(b"\x7fELF\x02\x01" + bytes(12) + bytes([machine, 0]))
             for name in ("one", "two"):
                 output = Path(folder) / name
-                files.write(output, f"{files.IMAGE}@{DIGEST}")
+                files.write(output, f"{files.IMAGE}@{DIGEST}", programs)
                 made.append({path.name: path.read_bytes() for path in output.iterdir()})
             self.assertEqual(*made)
             sums = dict(line.split("  ")[::-1] for line in made[0].pop("SHA256SUMS").decode().splitlines())
             self.assertEqual(sums, {name: hashlib.sha256(content).hexdigest() for name, content in made[0].items()})
-            self.assertEqual(sorted(sums), ["compose.yaml", "image.txt", "sbom-amd64.cdx.json", "sbom-arm64.cdx.json"])
+            self.assertEqual(sorted(sums), [
+                "anvaydb-linux-amd64", "anvaydb-linux-arm64", "compose.yaml", "image.txt",
+                "sbom-amd64.cdx.json", "sbom-arm64.cdx.json",
+            ])
             self.assertIn(f"image: {files.IMAGE}@{DIGEST}\n", made[0]["compose.yaml"].decode())
             self.assertNotIn(b"build", made[0]["compose.yaml"])
             json.loads(made[0]["sbom-arm64.cdx.json"])
+            # One for the other processor, and one that is missing.
+            (programs / "anvaydb-linux-amd64").write_bytes((programs / "anvaydb-linux-arm64").read_bytes())
+            self.assertRaises(SystemExit, files.write, Path(folder) / "three", files.IMAGE, programs)
+            (programs / "anvaydb-linux-amd64").unlink()
+            self.assertRaises(FileNotFoundError, files.write, Path(folder) / "three", files.IMAGE, programs)
+            self.assertFalse((Path(folder) / "three").exists())
 
     def test_v01b_05_the_guide_checks_the_signature_of_this_workflow(self):
         steps = guide.commands(guide.GUIDE.read_text())

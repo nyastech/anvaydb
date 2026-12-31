@@ -1,0 +1,10 @@
+{
+  "metrics": {
+    "access_mismatches": 0,
+    "access_steps": 10000,
+    "accepted_after_withdrawal": 0,
+    "refused_while_valid": 0,
+    "rotation_max_ms": 125.33957400000001,
+    "rotations": 200
+  }
+}

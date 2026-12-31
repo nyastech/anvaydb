@@ -47,6 +47,11 @@ jobs:
         run: |
           python3 scripts/verify/container.py --output target/container \
             --image "${IMAGE}:build-${GITHUB_SHA}-${{ matrix.arch }}"
+      - name: Take the program out of it, and try it without Docker
+        run: |
+          mkdir programs
+          scripts/release/program.sh "${IMAGE}:build-${GITHUB_SHA}-${{ matrix.arch }}" \
+            "programs/anvaydb-linux-${{ matrix.arch }}"
       - name: Push
         env:
           TOKEN: ${{ github.token }}
@@ -61,6 +66,11 @@ jobs:
         with:
           name: image-${{ matrix.arch }}
           path: ${{ matrix.arch }}.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: program-${{ matrix.arch }}
+          path: programs
           if-no-files-found: error
 
   publish:
@@ -85,6 +95,11 @@ jobs:
           pattern: image-*
           merge-multiple: true
           path: images
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: program-*
+          merge-multiple: true
+          path: programs
       - name: Join both images
         id: join
         env:
@@ -104,7 +119,7 @@ jobs:
       - name: Make the files of the release
         run: |
           python3 scripts/release/files.py --tag "${GITHUB_REF_NAME}" \
-            --digest "${{ steps.join.outputs.digest }}" --output release
+            --digest "${{ steps.join.outputs.digest }}" --programs programs --output release
       - name: Sign the image and the checksums
         run: |
           cosign sign --yes --recursive "${IMAGE}@${{ steps.join.outputs.digest }}"

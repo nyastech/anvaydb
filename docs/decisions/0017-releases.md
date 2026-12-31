@@ -3,8 +3,8 @@
 Status: accepted for phase 8.
 
 - **A release is a container image** for amd64 and arm64, with a list of its parts, a `compose.yaml` and checksums.
-  There are no separate programs to download: one built against the system libraries of the image would not start on older
-  systems, and each way to install needs tests of its own. Building from source stays possible.
+  It also has the server as a program for Linux, for services that run it without Docker (0022). That is the one from the tested
+  image, so it needs system libraries as new as the image has. Building from source stays possible.
 - **Only a maintainer starts one,** with a tag. The workflow refuses a tag that is not the version in the code, or not
   a commit of `main` with its evidence.
 - **Each image is tested on its own kind of processor** before it gets the name of the version. A version is never

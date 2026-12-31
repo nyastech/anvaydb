@@ -40,7 +40,7 @@ pub struct Removed {
 }
 
 /// Whether something works now, by its end and whether it was withdrawn.
-fn is_live(expires_at: Option<Timestamp>, revoked: bool, now: Timestamp) -> bool {
+pub(super) fn is_live(expires_at: Option<Timestamp>, revoked: bool, now: Timestamp) -> bool {
     !revoked && expires_at.is_none_or(|expiry| now < expiry)
 }
 
@@ -159,21 +159,28 @@ impl Store {
         })
     }
 
+    /// The credential with this name. Fails with [`StoreError::Denied`] if the tenant has none, or
+    /// several.
+    pub(super) fn named(&self, tenant: Uuid, id: &str) -> Result<Row<Credential>, StoreError> {
+        // The name is how the key begins, so the others need not be read.
+        let first = u64::from_str_radix(id, 16).map_err(|_| StoreError::Denied)?;
+        let prefix = Key::global(Kind::Credential).fixed(&first.to_be_bytes()).into_bytes();
+        let mut rows: Vec<Row<Credential>> = self.scan(ACCESS, &prefix)?;
+        rows.retain(|(key, record)| record.tenant == tenant && name(key) == id);
+        let only = rows.pop().ok_or(StoreError::Denied)?;
+        if rows.is_empty() { Ok(only) } else { Err(StoreError::Denied) }
+    }
+
     /// Withdraws the credential with this name. One that is withdrawn already stays so.
     ///
     /// # Errors
     /// Fails with [`StoreError::Denied`] if the tenant has none with this name, or several.
     pub fn withdraw_credential(&self, tenant: Uuid, id: &str) -> Result<(), StoreError> {
         self.change_access_if_any(|changes| {
-            // The name is how the key begins, so the others need not be read.
-            let first = u64::from_str_radix(id, 16).map_err(|_| StoreError::Denied)?;
-            let prefix = Key::global(Kind::Credential).fixed(&first.to_be_bytes()).into_bytes();
-            let mut rows: Vec<Row<Credential>> = self.scan(ACCESS, &prefix)?;
-            rows.retain(|(key, record)| record.tenant == tenant && name(key) == id);
-            let [(key, record)] = rows.as_mut_slice() else { return Err(StoreError::Denied) };
+            let (key, mut record) = self.named(tenant, id)?;
             if !record.revoked {
                 record.revoked = true;
-                changes.put(key, record)?;
+                changes.put(&key, &record)?;
             }
             Ok(())
         })

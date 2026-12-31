@@ -5,7 +5,8 @@ services:
     image: ${ANVAY_IMAGE:?set it to an image with its digest, such as ghcr.io/nyastech/anvaydb@sha256:...}
     command: [serve, --data-dir, /data/store]
     env_file: [{ path: "${ANVAY_SETTINGS:-./settings.env}", required: true }]
-    # Requests are not encrypted. Give this address only to a TLS proxy or a private network.
+    # Requests are not encrypted without a certificate (README.md). Then give this address only to a
+    # TLS proxy or a private network.
     ports: ["${ANVAY_ADDRESS:-127.0.0.1:3141}:3141"]
     volumes:
       - type: bind
