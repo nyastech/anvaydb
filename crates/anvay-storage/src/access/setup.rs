@@ -18,12 +18,15 @@ impl Store {
     /// `token` must be random and high-entropy.
     ///
     /// # Errors
-    /// Fails with [`StoreError::Denied`] if the store has a tenant already, unless it is the only
+    /// Fails if a grant is for another actor. Fails with [`StoreError::Denied`] if the store has a tenant already, unless it is the only
     /// one, the token still works, and the actor was given exactly these grants, also if some were
     /// withdrawn since. Fails too if the change is not durable.
     pub fn bootstrap(
         &self, principal: &Principal, token: &str, grants: &[Grant],
     ) -> Result<Uuid, StoreError> {
+        if grants.iter().any(|grant| grant.principal != *principal) {
+            return Err(StoreError::Inconsistent("a grant is for another actor"));
+        }
         let mut made = Uuid::now_v7();
         self.change_access_if_any(|changes| {
             let tenants = self.tenants()?;
@@ -57,8 +60,8 @@ impl Store {
     /// no grant, and gets none. Without `until`, the new one ends when the old one does.
     ///
     /// # Errors
-    /// Fails with [`StoreError::Denied`] if the old credential is unknown or no longer works, or if
-    /// the new token is known already, unless this very call registered it and it still works.
+    /// Fails with [`StoreError::Denied`] if the old credential is unknown or no longer works, if the
+    /// new one would have ended already, or if its token is known already, unless this very call registered it and it still works.
     pub fn replace_credential(
         &self, tenant: Uuid, old: &str, token: &str, until: Option<Timestamp>, now: Timestamp,
     ) -> Result<Principal, StoreError> {
@@ -75,10 +78,48 @@ impl Store {
                 Some(there) if there == new && is_live(there.expires_at, there.revoked, now) => {
                     Ok(())
                 }
-                None if is_live(old.expires_at, old.revoked, now) => changes.put(&key, &new),
+                None if is_live(old.expires_at, old.revoked, now)
+                    && is_live(expires_at, false, now) =>
+                {
+                    changes.put(&key, &new)
+                }
                 _ => Err(StoreError::Denied),
             }
         })?;
         actor.ok_or(StoreError::Denied)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use anvay_core::{Action, ScopePath};
+
+    use super::*;
+    use crate::Options;
+
+    #[test]
+    fn what_could_not_be_repeated_is_not_done() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Options::default()).unwrap();
+        let [actor, other] = ["agent:a", "agent:b"].map(|name| Principal::parse(name).unwrap());
+        let grant = |principal: &Principal| Grant {
+            principal: principal.clone(),
+            scope: ScopePath::parse("org:demo/dept:sales/agent:a").unwrap(),
+            action: Action::Capture,
+            expires_at: None,
+            revoked: false,
+        };
+        let mixed = [grant(&actor), grant(&other)];
+        assert!(store.bootstrap(&actor, "first", &mixed).is_err());
+        assert_eq!(store.tenants().unwrap(), [] as [Uuid; 0]);
+
+        let tenant = store.bootstrap(&actor, "first", &mixed[..1]).unwrap();
+        let (old, now) = (Store::credential_id("first"), Timestamp::from_micros(1_000));
+        let replace = |until| store.replace_credential(tenant, &old, "second", Some(until), now);
+        assert!(matches!(replace(now), Err(StoreError::Denied)));
+        // Nothing was stored, so the token can still be used.
+        let later = Timestamp::from_micros(2_000);
+        assert_eq!((replace(later).unwrap(), replace(later).unwrap()), (actor.clone(), actor));
     }
 }
