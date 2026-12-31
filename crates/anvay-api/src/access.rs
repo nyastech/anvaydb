@@ -2,6 +2,7 @@
 //! only who can use the data directory can run them. See `docs/decisions/0019-managing-access.md`.
 
 mod socket;
+mod token;
 
 use std::collections::BTreeSet;
 
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub use self::socket::{AccessSocket, ask_server};
+pub use self::token::Token;
 
 /// The demo profile sets the access of this one at each start.
 pub const DEMO_TENANT: Uuid = Uuid::from_u128(0xde30);
@@ -26,6 +28,18 @@ pub enum AccessCommand {
         tenant: Option<Uuid>,
     },
     NewTenant,
+    Bootstrap {
+        actor: Principal,
+        scopes: Vec<ScopePath>,
+        actions: Vec<Action>,
+        token: Token,
+    },
+    Replace {
+        tenant: Option<Uuid>,
+        credential: String,
+        until: Option<Timestamp>,
+        token: Token,
+    },
     Grant {
         tenant: Option<Uuid>,
         actor: Principal,
@@ -124,15 +138,49 @@ fn list_all(store: &Store, wanted: Option<Uuid>) -> Result<Value, Refusal> {
     Ok(json!({ "tenants": access.iter().map(list).collect::<Vec<_>>() }))
 }
 
-fn grant(
-    store: &Store, tenant: Uuid, actor: &Principal, places: BTreeSet<(ScopePath, Action)>,
-    until: Option<Timestamp>,
-) -> Result<Value, Refusal> {
+fn grants(
+    actor: &Principal, places: BTreeSet<(ScopePath, Action)>, until: Option<Timestamp>,
+) -> Vec<Grant> {
     let grant = |(scope, action)| {
         let principal = actor.clone();
         Grant { principal, scope, action, expires_at: until, revoked: false }
     };
-    let grants: Vec<_> = places.into_iter().map(grant).collect();
+    places.into_iter().map(grant).collect()
+}
+
+/// The first access of a new store, with a token that is not shown again.
+fn bootstrap(
+    store: &Store, actor: &Principal, places: BTreeSet<(ScopePath, Action)>, token: &Token,
+) -> Result<Value, Refusal> {
+    let grants = grants(actor, places, None);
+    let tenant = store.bootstrap(actor, token.reveal(), &grants).map_err(|error| match error {
+        StoreError::Denied => "the store has access already, which this did not make, or \
+                 the token was withdrawn"
+            .to_owned(),
+        other => failed(other),
+    })?;
+    Ok(json!({ "tenant": tenant, "actor": actor, "credential": token.id() }))
+}
+
+fn replace(
+    store: &Store, tenant: Uuid, old: &str, token: &Token, until: Option<Timestamp>, now: Timestamp,
+) -> Result<Value, Refusal> {
+    check_end(until, now)?;
+    let replaced = store.replace_credential(tenant, old, token.reveal(), until, now);
+    let actor = replaced.map_err(|error| match error {
+        StoreError::Denied => "there is no working token with this name, or the new one was used \
+             before"
+            .to_owned(),
+        other => failed(other),
+    })?;
+    Ok(json!({ "tenant": tenant, "actor": actor, "credential": token.id(), "replaces": old }))
+}
+
+fn grant(
+    store: &Store, tenant: Uuid, actor: &Principal, places: BTreeSet<(ScopePath, Action)>,
+    until: Option<Timestamp>,
+) -> Result<Value, Refusal> {
+    let grants = grants(actor, places, until);
     store.put_grants(tenant, &grants).map_err(failed)?;
     Ok(json!({ "tenant": tenant, "actor": actor, "granted": grants.len() }))
 }
@@ -208,6 +256,12 @@ fn run(store: &Store, command: AccessCommand, now: Timestamp) -> Result<Value, S
     match command {
         AccessCommand::List { tenant } => list_all(store, tenant),
         AccessCommand::NewTenant => Ok(json!({ "tenant": store.create_tenant().map_err(failed)? })),
+        AccessCommand::Bootstrap { actor, scopes, actions, token } => {
+            bootstrap(store, &actor, places(scopes, actions)?, &token)
+        }
+        AccessCommand::Replace { tenant, credential, until, token } => {
+            replace(store, chosen(tenant)?, &credential, &token, until, now)
+        }
         AccessCommand::Grant { tenant, actor, scopes, actions, until } => {
             check_end(until, now)?;
             grant(store, chosen(tenant)?, &actor, places(scopes, actions)?, until)

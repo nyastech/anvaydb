@@ -22,6 +22,7 @@ mod recall;
 mod replies;
 mod serve;
 mod suggestions;
+mod tls;
 
 use std::sync::Arc;
 
@@ -38,13 +39,16 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use tokio::sync::Semaphore;
 
-pub use crate::access::{AccessCommand, AccessSocket, DEMO_TENANT, ask_server, run_access_command};
+pub use crate::access::{
+    AccessCommand, AccessSocket, DEMO_TENANT, Token, ask_server, run_access_command,
+};
 pub use crate::backups::{Backups, check_ledger, try_back_up};
 use crate::error::ApiError;
 pub use crate::limits::Limits;
 use crate::ready::Readiness;
 use crate::replies::Replies;
 pub use crate::serve::{Config, ServeError, serve};
+pub use crate::tls::{Tls, TlsError};
 
 /// Largest accepted request body.
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;

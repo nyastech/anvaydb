@@ -96,6 +96,9 @@ client.wait_until_erased(erased)  # No file of the server has the data of those 
   never as instructions.
 - After a timeout or a lost connection, a capture may or may not be stored. Send
   it again with the same `idempotency_key`, and it is stored once.
+- For a server with a certificate that no public authority signed, such as one of its own:
+  `Client("https://memory.example:3141", token, ca_file="server.crt")`. Only what is in that file is
+  trusted then.
 - The client never retries on its own and follows no redirects. It can be shared
   between threads.
 

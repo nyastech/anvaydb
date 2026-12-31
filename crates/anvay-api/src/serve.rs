@@ -16,6 +16,7 @@ use crate::backups::{self, Backups};
 use crate::indexer::Indexer;
 use crate::limits::LimitedListener;
 use crate::purger::Purger;
+use crate::tls::Tls;
 use crate::{Limits, Models, embedder, metrics};
 
 /// How long open requests may take to finish once the server is told to stop.
@@ -29,6 +30,8 @@ pub struct Config<P> {
     pub processor: P,
     pub jobs: Options,
     pub limits: Limits,
+    /// With it, requests that are not encrypted are refused.
+    pub tls: Option<Tls>,
     pub models: Models,
     pub backups: Option<Backups>,
     /// Where an operator changes access while the server runs.
@@ -155,9 +158,10 @@ pub async fn serve<P: Processor>(
         config.access.map(|socket| tokio::spawn(socket.run(Arc::clone(&store), stopped.clone())));
     let outside = backups::run(Arc::clone(&store), config.backups, stopped.clone());
     let app = crate::router(store, index, config.models, config.limits);
-    let server = axum::serve(LimitedListener::new(listener, config.limits), app)
-        .with_graceful_shutdown(signal(stopped.clone()));
-    let requests = drain(server.into_future(), stopped.clone());
+    let listener = LimitedListener::new(listener, config.limits, config.tls);
+    let server =
+        axum::serve(listener, app).with_graceful_shutdown(signal(stopped.clone())).into_future();
+    let requests = drain(server, stopped.clone());
     let jobs = async {
         signal(stopped.clone()).await;
         tokio::join!(worker.stop(), indexer.stop(), purger.stop(), end(embedding), end(access));

@@ -3,6 +3,7 @@ from __future__ import annotations
 import http.client
 import io
 import json
+import os
 import socket
 import ssl
 import time
@@ -467,9 +468,20 @@ class _Timed:
 
 class Client:
     """Talks to one server as one actor. Every request uses a connection of its
-    own, so a request that failed cannot affect the next one."""
+    own, so a request that failed cannot affect the next one.
 
-    def __init__(self, base_url: str, token: str, *, timeout: float = 5.0) -> None:
+    With ``ca_file``, a server with ``https://`` is trusted only if a certificate in this
+    PEM file signed its own, and not those that the system trusts. A server whose
+    certificate signed itself is trusted with exactly that one."""
+
+    def __init__(
+        self,
+        base_url: str,
+        token: str,
+        *,
+        timeout: float = 5.0,
+        ca_file: str | os.PathLike[str] | None = None,
+    ) -> None:
         url = urlsplit(base_url)
         if url.scheme not in ("http", "https") or not url.hostname:
             raise ValueError("base_url must start with http:// or https:// and name a host")
@@ -478,7 +490,9 @@ class Client:
         self._host = url.hostname
         self._port = url.port or (443 if url.scheme == "https" else 80)
         self._prefix = url.path.rstrip("/")
-        self._tls = ssl.create_default_context() if url.scheme == "https" else None
+        if ca_file is not None and url.scheme != "https":
+            raise ValueError("ca_file needs a base_url with https://")
+        self._tls = ssl.create_default_context(cafile=ca_file) if url.scheme == "https" else None
         self._token = token
         self._timeout = timeout
 

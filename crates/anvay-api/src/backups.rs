@@ -284,6 +284,7 @@ mod tests {
             jobs: anvay_worker::Options::default(),
             limits: Limits::default(),
             models: Models::default(),
+            tls: None,
             backups: Some(backups),
             access: None,
         }

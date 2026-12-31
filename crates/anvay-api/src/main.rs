@@ -4,11 +4,12 @@ mod access_options;
 mod backup_options;
 mod embedding_options;
 mod suggestion_options;
+mod tls_options;
 mod transfer;
 
 use std::error::Error;
-use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream};
+use std::io::Write;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -34,6 +35,7 @@ use crate::access_options::AccessOptions;
 use crate::backup_options::PlaceOptions;
 use crate::embedding_options::EmbeddingOptions;
 use crate::suggestion_options::SuggestionOptions;
+use crate::tls_options::{HealthOptions, TlsOptions};
 use crate::transfer::{ExportOptions, ImportOptions};
 
 /// An error that can come from another thread.
@@ -45,7 +47,6 @@ fn local(error: Failure) -> Box<dyn Error> {
 
 const DEMO_ACTOR: &str = "agent:prospector";
 const DEMO_SCOPE: &str = "org:demo/dept:sales/agent:prospector";
-const HEALTH_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long storage calls may take to finish at the end.
 const LAST_CALLS: Duration = Duration::from_secs(5);
 const MIN_TOKEN_BYTES: usize = 32;
@@ -62,9 +63,11 @@ struct ServeOptions {
     #[arg(long)]
     data_dir: PathBuf,
     /// Clients on other machines can connect only if this is not a loopback
-    /// address. Requests are not encrypted, so put a TLS proxy in front.
+    /// address. Then use `--tls-cert`, or put a TLS proxy in front.
     #[arg(long, env = "ANVAY_LISTEN", default_value = "127.0.0.1:3141")]
     listen: SocketAddr,
+    #[command(flatten)]
+    tls: TlsOptions,
     /// Also serve metrics here, at `/metrics`. They need no login, so this
     /// address must be private.
     #[arg(long)]
@@ -147,11 +150,7 @@ enum Command {
     /// Make a new store from an export.
     Import(ImportOptions),
     /// Succeed if the server at this address can store events now.
-    Health {
-        /// The address given to `--listen`.
-        #[arg(long, env = "ANVAY_LISTEN", default_value = "127.0.0.1:3141")]
-        address: SocketAddr,
-    },
+    Health(HealthOptions),
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -208,24 +207,9 @@ fn stop_signal() -> std::io::Result<impl Future<Output = ()>> {
     })
 }
 
-fn check_health(mut address: SocketAddr) -> Result<(), Box<dyn Error>> {
-    // A server that listens on every address also listens on this machine's own.
-    match address.ip() {
-        IpAddr::V4(ip) if ip.is_unspecified() => address.set_ip(Ipv4Addr::LOCALHOST.into()),
-        IpAddr::V6(ip) if ip.is_unspecified() => address.set_ip(Ipv6Addr::LOCALHOST.into()),
-        _ => {}
-    }
-    let mut stream = TcpStream::connect_timeout(&address, HEALTH_TIMEOUT)?;
-    stream.set_read_timeout(Some(HEALTH_TIMEOUT))?;
-    write!(stream, "GET /v1/admin/ready HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n\r\n")?;
-    let mut status = [0; 12];
-    stream.read_exact(&mut status)?;
-    if status == *b"HTTP/1.1 200" { Ok(()) } else { Err("the server is not ready".into()) }
-}
-
 async fn run() -> Result<(), Box<dyn Error>> {
     match Cli::parse().command {
-        Command::Health { address } => check_health(address),
+        Command::Health(options) => options.check(),
         Command::Serve(options) => serve(*options).await,
         Command::Access(options) => spawn_blocking(|| options.run()).await?.map_err(local),
         Command::Backup(options) => back_up(options).await,
@@ -305,15 +289,28 @@ async fn backups(
     Ok(Some(Backups::new(publisher, places, interval, keep)))
 }
 
+fn announce(
+    listener: &TcpListener, metrics: Option<&TcpListener>, encrypted: bool,
+) -> std::io::Result<()> {
+    let scheme = if encrypted { "https" } else { "http" };
+    writeln!(std::io::stdout(), "listening on {scheme}://{}", listener.local_addr()?)?;
+    if let Some(metrics) = metrics {
+        // Not on stdout, which whoever reads the address above may have closed.
+        tracing::info!("metrics on http://{}/metrics", metrics.local_addr()?);
+    }
+    Ok(())
+}
+
 async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
     let ServeOptions { data_dir, listen, metrics_listen, profile, .. } = options;
-    let ServeOptions { embedding, suggestion, places, keep, .. } = options;
+    let ServeOptions { embedding, suggestion, places, keep, tls, .. } = options;
     let ServeOptions { backup_interval, forget_backups, .. } = options;
     let places = places.places(&data_dir).await?;
     // Checked before the store opens, so a refused start changes no files.
     let copies = embedding.copies();
     let (provider, suggester) = (embedding.provider()?, suggestion.suggester()?);
     let demo_token = demo_token(profile)?;
+    let tls = tls.read()?;
     // Bound first, so a busy address changes neither the store nor its access.
     let listener = TcpListener::bind(listen).await?;
     let metrics = match metrics_listen {
@@ -332,15 +329,12 @@ async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
     };
     // Before the address is announced, since a stop signal or a command may follow at once.
     let (stop, access) = (stop_signal()?, AccessSocket::open(&data_dir));
-    writeln!(std::io::stdout(), "listening on http://{}", listener.local_addr()?)?;
-    if let Some(metrics) = &metrics {
-        // Not on stdout, which whoever reads the address above may have closed.
-        tracing::info!("metrics on http://{}/metrics", metrics.local_addr()?);
-    }
+    announce(&listener, metrics.as_ref(), tls.is_some())?;
     let config = Config {
         processor: Fingerprinter,
         jobs: anvay_worker::Options::default(),
         limits: Limits::default(),
+        tls,
         models: Models { embeddings, suggester: suggester.map(Arc::new) },
         backups,
         access,

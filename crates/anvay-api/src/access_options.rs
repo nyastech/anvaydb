@@ -1,9 +1,10 @@
 //! The commands that give and withdraw access.
 
-use std::io::Write;
-use std::path::PathBuf;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 
-use anvay_api::{AccessCommand, ask_server, run_access_command};
+use anvay_api::{AccessCommand, Token, ask_server, run_access_command};
 use anvay_core::{Action, InvalidInput, Principal, ScopePath, Timestamp};
 use anvay_storage::StoreError;
 use anvay_worker::now;
@@ -54,6 +55,14 @@ struct Until {
     until: Option<Timestamp>,
 }
 
+#[derive(Args)]
+struct Given {
+    /// A file with a new token: `anvay_` and 64 random digits from 0 to 9 and a to f. The token is
+    /// never shown, and a command line would show it to others.
+    #[arg(long)]
+    token_file: PathBuf,
+}
+
 #[derive(Subcommand)]
 enum AccessArgs {
     /// Show who may do what, also what was withdrawn. Shows no token.
@@ -63,6 +72,30 @@ enum AccessArgs {
     },
     /// Make a tenant. Nothing is shared between two of them.
     NewTenant,
+    /// Set up a new store in one step: a tenant, what one actor may do, and its token. The same
+    /// again changes nothing, so it can be repeated if an answer was lost.
+    Bootstrap {
+        #[arg(long, value_parser = Principal::parse)]
+        actor: Principal,
+        #[command(flatten)]
+        what: What,
+        #[command(flatten)]
+        given: Given,
+    },
+    /// Add a token that can do the same as another one. Both work until you `revoke` the old one.
+    Replace {
+        /// The name of the old one, as `list` shows it.
+        #[arg(long)]
+        credential: String,
+        #[command(flatten)]
+        given: Given,
+        /// When it ends. Without it, when the old one does.
+        #[arg(long, value_parser = end)]
+        until: Option<Timestamp>,
+        /// Needed only if the store has several.
+        #[arg(long)]
+        tenant: Option<Uuid>,
+    },
     /// Let an actor do something in some scopes. Replaces a grant for the same.
     Grant {
         #[command(flatten)]
@@ -121,9 +154,28 @@ fn explain(error: Failure) -> Failure {
     }
 }
 
-impl From<AccessArgs> for AccessCommand {
-    fn from(args: AccessArgs) -> Self {
-        match args {
+/// Reads no more than a token can have, whatever the file is.
+fn token(file: &Path) -> Result<Token, Failure> {
+    let failed = |error| format!("cannot read the token in {}: {error}", file.display());
+    let mut text = String::new();
+    File::open(file)
+        .and_then(|file| file.take(Token::BYTES + 2).read_to_string(&mut text))
+        .map_err(failed)?;
+    let line = text.strip_suffix('\n').unwrap_or(&text).to_owned();
+    Ok(Token::try_from(line)?)
+}
+
+impl TryFrom<AccessArgs> for AccessCommand {
+    type Error = Failure;
+
+    fn try_from(args: AccessArgs) -> Result<Self, Failure> {
+        Ok(match args {
+            AccessArgs::Bootstrap { actor, what: What { scopes, actions }, given } => {
+                Self::Bootstrap { actor, scopes, actions, token: token(&given.token_file)? }
+            }
+            AccessArgs::Replace { credential, given, until, tenant } => {
+                Self::Replace { tenant, credential, until, token: token(&given.token_file)? }
+            }
             AccessArgs::List { tenant } => Self::List { tenant },
             AccessArgs::NewTenant => Self::NewTenant,
             AccessArgs::Grant {
@@ -140,13 +192,13 @@ impl From<AccessArgs> for AccessCommand {
             }
             AccessArgs::Revoke { credential, tenant } => Self::Revoke { tenant, credential },
             AccessArgs::Remove { whose: Whose { actor, tenant } } => Self::Remove { tenant, actor },
-        }
+        })
     }
 }
 
 impl AccessOptions {
     pub fn run(self) -> Result<(), Failure> {
-        let command = AccessCommand::from(self.command);
+        let command = AccessCommand::try_from(self.command)?;
         let done = if let Some(done) = ask_server(&self.data_dir, &command) {
             done?
         } else {

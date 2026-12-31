@@ -80,7 +80,7 @@ pub struct Receipt {
     pub fingerprint: Option<Fingerprint>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credential {
     pub tenant: Uuid,
     pub principal: Principal,
