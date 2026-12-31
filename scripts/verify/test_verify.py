@@ -541,6 +541,20 @@ class GateTest(unittest.TestCase):
         self.assertIn("refused_while_valid", check(rows=rotations[:1] + [[60, 1, 1, 1, 0]])[0])
         self.assertIn("accepted_after_withdrawal", check(rows=rotations[:1] + [[60, 1, 0, 1, 1]])[0])
 
+    def test_encrypted_reports_must_support_their_metrics(self):
+        workload = {"silent_clients": 3, "encrypted_requests": 2}
+        answers = [[12.5, True], [30, True]]
+        metrics = {"silent_clients": 3, "encrypted_requests": 2, "encrypted_failed": 0, "encrypted_max_ms": 30}
+        check = lambda silent=3, answers=answers, metrics=metrics: verify.check_encrypted(workload, silent, answers, metrics)
+        self.assertEqual(check(), [])
+        for name in metrics:
+            self.assertEqual(len(check(metrics=metrics | {name: metrics[name] + 1})), 1)
+        self.assertIn("silent client", check(silent=2)[0])
+        self.assertIn("encrypted request", check(answers=answers[:1])[0])
+        for bad in ([0, True], [5, 1], [5]):
+            self.assertIn("unusable answer", check(answers=answers[:1] + [bad])[0])
+        self.assertIn("encrypted_failed", check(answers=answers[:1] + [[30, False]])[0])
+
     def test_lifecycle_reports_must_support_their_metrics(self):
         workload = {"lifecycle_cycles": 2, "events_before": 5}
         row = {
