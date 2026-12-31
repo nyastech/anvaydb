@@ -63,10 +63,10 @@ access issue --actor agent:prospector   # Shows the token, only this once.
 
 **To set up access in one step,** or to give a token that you made yourself, use `bootstrap` and `replace` with `--token-file`.
 Both can be repeated if an answer was lost. `access bootstrap --help` says more.
-They need a release after 0.1.0-alpha.2.
+They need release 0.1.0-alpha.3 or later.
 
 ## Encrypt requests
-The server can do it by itself, in releases after 0.1.0-alpha.2. Put these on the disk, beside the store: the
+The server can do it by itself, from release 0.1.0-alpha.3 on. Put these on the disk, beside the store: the
 certificate, followed by those between it and the authority, its key, and the certificate of the authority:
 
 ```bash
