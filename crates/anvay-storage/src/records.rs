@@ -96,7 +96,7 @@ pub struct Credential {
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
-    /// The hash of all grants of a first setup.
+    /// The hash of all that a first setup allowed.
     Setup(ControlHash),
     /// The name of the credential that it was made in place of.
     Replaces(String),

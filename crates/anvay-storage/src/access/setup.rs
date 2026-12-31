@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 
-use anvay_core::{Grant, Principal, Timestamp};
+use anvay_core::{Action, Grant, Principal, ScopePath, Timestamp};
 use uuid::Uuid;
 
 use super::manage::is_live;
@@ -14,28 +14,18 @@ use crate::keys::{ACCESS, Key, Kind};
 use crate::records::{Credential, Origin};
 use crate::{Store, StoreError};
 
-/// The same for the same grants, in whatever order and however often they are named.
-fn fingerprint(grants: &[Grant]) -> Result<ControlHash, StoreError> {
-    let all = grants.iter().map(serde_json::to_string).collect::<Result<BTreeSet<_>, _>>();
-    let all = all.map_err(|_| StoreError::Corrupt)?;
-    Ok(ControlHash::of(&all.into_iter().collect::<Vec<_>>().join("\n")))
-}
-
 impl Store {
-    /// Makes the first tenant, with these grants for one actor and this token, all at once.
-    /// `token` must be random and high-entropy.
+    /// Makes the first tenant, lets one actor do these actions in these scopes, and gives it this
+    /// token, all at once. `token` must be random and high-entropy.
     ///
     /// # Errors
-    /// Fails if a grant is for another actor, or if the change is not durable. Fails with
-    /// [`StoreError::Denied`] if the store has a tenant already, unless this very call made it, it is
-    /// the only one, and the token still works.
+    /// Fails if the change is not durable. Fails with [`StoreError::Denied`] if the store has a
+    /// tenant already, unless this very call made it, it is the only one, and the token still works.
     pub fn bootstrap(
-        &self, principal: &Principal, token: &str, grants: &[Grant],
+        &self, principal: &Principal, token: &str, places: &BTreeSet<(ScopePath, Action)>,
     ) -> Result<Uuid, StoreError> {
-        if grants.iter().any(|grant| grant.principal != *principal) {
-            return Err(StoreError::Inconsistent("a grant is for another actor"));
-        }
-        let (key, setup) = (credential_key(&hash(token)), fingerprint(grants)?);
+        let named = serde_json::to_string(places).map_err(|_| StoreError::Corrupt)?;
+        let (key, setup) = (credential_key(&hash(token)), ControlHash::of(&named));
         let first = |tenant| Credential {
             origin: Some(Origin::Setup(setup)),
             ..Credential::new(tenant, principal.clone(), None)
@@ -45,9 +35,15 @@ impl Store {
             let tenants = self.tenants()?;
             if tenants.is_empty() {
                 changes.put(&Key::tenant(Kind::Tenant, made).into_bytes(), &true)?;
-                for grant in grants {
-                    let key = grant_key(made, &grant.principal, &grant.scope, grant.action);
-                    changes.put(&key, grant)?;
+                for (scope, action) in places {
+                    let grant = Grant {
+                        principal: principal.clone(),
+                        scope: scope.clone(),
+                        action: *action,
+                        expires_at: None,
+                        revoked: false,
+                    };
+                    changes.put(&grant_key(made, principal, scope, *action), &grant)?;
                 }
                 return changes.put(&key, &first(made));
             }
@@ -98,32 +94,21 @@ impl Store {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use anvay_core::{Action, ScopePath};
-
     use super::*;
     use crate::Options;
 
     #[test]
-    fn what_could_not_be_repeated_is_not_done() {
+    fn a_token_that_would_have_ended_is_not_stored() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path(), Options::default()).unwrap();
-        let [actor, other] = ["agent:a", "agent:b"].map(|name| Principal::parse(name).unwrap());
-        let grant = |principal: &Principal| Grant {
-            principal: principal.clone(),
-            scope: ScopePath::parse("org:demo/dept:sales/agent:a").unwrap(),
-            action: Action::Capture,
-            expires_at: None,
-            revoked: false,
-        };
-        let mixed = [grant(&actor), grant(&other)];
-        assert!(store.bootstrap(&actor, "first", &mixed).is_err());
-        assert_eq!(store.tenants().unwrap(), [] as [Uuid; 0]);
-
-        let tenant = store.bootstrap(&actor, "first", &mixed[..1]).unwrap();
+        let actor = Principal::parse("agent:a").unwrap();
+        let scope = ScopePath::parse("org:demo/dept:sales/agent:a").unwrap();
+        let places = BTreeSet::from([(scope, Action::Capture)]);
+        let tenant = store.bootstrap(&actor, "first", &places).unwrap();
         let (old, now) = (Store::credential_id("first"), Timestamp::from_micros(1_000));
         let replace = |until| store.replace_credential(tenant, &old, "second", Some(until), now);
         assert!(matches!(replace(now), Err(StoreError::Denied)));
-        // Nothing was stored, so the token can still be used.
+        // So the token can still be used.
         let later = Timestamp::from_micros(2_000);
         assert_eq!((replace(later).unwrap(), replace(later).unwrap()), (actor.clone(), actor));
     }

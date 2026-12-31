@@ -138,22 +138,11 @@ fn list_all(store: &Store, wanted: Option<Uuid>) -> Result<Value, Refusal> {
     Ok(json!({ "tenants": access.iter().map(list).collect::<Vec<_>>() }))
 }
 
-fn grants(
-    actor: &Principal, places: BTreeSet<(ScopePath, Action)>, until: Option<Timestamp>,
-) -> Vec<Grant> {
-    let grant = |(scope, action)| {
-        let principal = actor.clone();
-        Grant { principal, scope, action, expires_at: until, revoked: false }
-    };
-    places.into_iter().map(grant).collect()
-}
-
 /// The first access of a new store, with a token that is not shown again.
 fn bootstrap(
-    store: &Store, actor: &Principal, places: BTreeSet<(ScopePath, Action)>, token: &Token,
+    store: &Store, actor: &Principal, places: &BTreeSet<(ScopePath, Action)>, token: &Token,
 ) -> Result<Value, Refusal> {
-    let grants = grants(actor, places, None);
-    let tenant = store.bootstrap(actor, token.reveal(), &grants).map_err(|error| match error {
+    let tenant = store.bootstrap(actor, token.reveal(), places).map_err(|error| match error {
         StoreError::Denied => "the store has access already that is not exactly this, or \
                  the token was withdrawn"
             .to_owned(),
@@ -180,7 +169,11 @@ fn grant(
     store: &Store, tenant: Uuid, actor: &Principal, places: BTreeSet<(ScopePath, Action)>,
     until: Option<Timestamp>,
 ) -> Result<Value, Refusal> {
-    let grants = grants(actor, places, until);
+    let grant = |(scope, action)| {
+        let principal = actor.clone();
+        Grant { principal, scope, action, expires_at: until, revoked: false }
+    };
+    let grants: Vec<_> = places.into_iter().map(grant).collect();
     store.put_grants(tenant, &grants).map_err(failed)?;
     Ok(json!({ "tenant": tenant, "actor": actor, "granted": grants.len() }))
 }
@@ -257,7 +250,7 @@ fn run(store: &Store, command: AccessCommand, now: Timestamp) -> Result<Value, S
         AccessCommand::List { tenant } => list_all(store, tenant),
         AccessCommand::NewTenant => Ok(json!({ "tenant": store.create_tenant().map_err(failed)? })),
         AccessCommand::Bootstrap { actor, scopes, actions, token } => {
-            bootstrap(store, &actor, places(scopes, actions)?, &token)
+            bootstrap(store, &actor, &places(scopes, actions)?, &token)
         }
         AccessCommand::Replace { tenant, credential, until, token } => {
             replace(store, chosen(tenant)?, &credential, &token, until, now)
