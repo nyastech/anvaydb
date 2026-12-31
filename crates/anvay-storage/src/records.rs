@@ -7,6 +7,7 @@ use serde_json::value::RawValue;
 use uuid::Uuid;
 
 use crate::StoreError;
+use crate::control::ControlHash;
 
 const VALUE_VERSION: u8 = 1;
 
@@ -86,15 +87,24 @@ pub struct Credential {
     pub principal: Principal,
     pub expires_at: Option<Timestamp>,
     pub revoked: bool,
-    /// The name of the one that this was made for in its place, to know the same call again.
-    /// Earlier releases ignore it.
+    /// The call that made it, if that can be repeated. Earlier releases ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub replaces: Option<String>,
+    pub origin: Option<Origin>,
+}
+
+/// What tells whether a call is the same as the one that made a credential.
+#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Origin {
+    /// The hash of all grants of a first setup.
+    Setup(ControlHash),
+    /// The name of the credential that it was made in place of.
+    Replaces(String),
 }
 
 impl Credential {
     pub const fn new(tenant: Uuid, principal: Principal, expires_at: Option<Timestamp>) -> Self {
-        Self { tenant, principal, expires_at, revoked: false, replaces: None }
+        Self { tenant, principal, expires_at, revoked: false, origin: None }
     }
 }
 

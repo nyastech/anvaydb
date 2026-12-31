@@ -141,15 +141,17 @@ fn v12c_11_anything_else_is_refused_once_there_is_access() {
     let _server = start(dir.path());
     let done = access(dir.path(), &bootstrap(&first, ACTOR, SCOPE)).unwrap();
     let why = "has access already";
-    // Fewer or more than the first time. The actor would keep what is not named.
+    // The same is known again in another order, and after the actor was given more.
+    let more = ["grant", "--actor", ACTOR, "--scope", SCOPE, "--action", "recall"];
+    access(dir.path(), &more).unwrap();
     let mut other = bootstrap(&first, ACTOR, SCOPE);
+    other[6] = "lookup,capture,lookup";
+    assert_eq!(access(dir.path(), &other).unwrap(), done);
+    // Fewer or more than the first time, also if the actor has exactly those by now.
     for actions in ["capture", "lookup", "capture,lookup,recall"] {
         other[6] = actions;
         refused(dir.path(), &other, why);
     }
-    let more = ["grant", "--actor", ACTOR, "--scope", SCOPE, "--action", "recall"];
-    access(dir.path(), &more).unwrap();
-    refused(dir.path(), &bootstrap(&first, ACTOR, SCOPE), why);
     refused(dir.path(), &bootstrap(&first, "agent:other", SCOPE), why);
     refused(dir.path(), &bootstrap(&second, ACTOR, SCOPE), why);
     refused(dir.path(), &bootstrap(&first, ACTOR, OTHER_SCOPE), why);

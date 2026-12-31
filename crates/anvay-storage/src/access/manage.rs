@@ -92,7 +92,7 @@ impl Store {
         tenants.into_iter().map(access).collect()
     }
 
-    pub(super) fn grants_of(
+    fn grants_of(
         &self, tenant: Uuid, principal: &Principal,
     ) -> Result<Vec<Row<Grant>>, StoreError> {
         let prefix = Key::tenant(Kind::Grant, tenant).text(principal.as_str()).into_bytes();

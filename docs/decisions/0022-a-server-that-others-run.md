@@ -24,11 +24,10 @@ run it without Docker only after a build of its own.
   token is read from a file: others could see it on a command line, and no answer or message ever has it.
 - It has to look like the server's own: 64 digits after `anvay_`. The server cannot tell how random they are.
 - **The same again succeeds and changes nothing.** What was withdrawn since stays withdrawn. With a withdrawn token it is refused,
-  as is a store that has a tenant already, and anything that differs. That is also so if the actor was given more by then: a
-  service repeats a call until it has its answer, and gives nothing else before that.
+  as is a store that has a tenant already, and anything that differs from the first time. What was given since does not matter.
 - `access replace` adds a token for the actor of another one. Both work until the old one is withdrawn. It gives no grants, so an
   actor without any can have it too. The new token ends when the old one does, unless told otherwise.
-  The store keeps for which token it was made, so that only the same call again succeeds. Earlier releases ignore that.
+  The store keeps with a token which call made it, so that only the same call again succeeds. Earlier releases ignore that.
 
 ## The program
 - Releases also have the server as a file for Linux, for amd64 and arm64 (0017). **It is taken out of the tested image,** and is not

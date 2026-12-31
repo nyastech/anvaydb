@@ -9,24 +9,37 @@ use uuid::Uuid;
 
 use super::manage::is_live;
 use super::{credential_key, grant_key, hash};
+use crate::control::ControlHash;
 use crate::keys::{ACCESS, Key, Kind};
-use crate::records::Credential;
+use crate::records::{Credential, Origin};
 use crate::{Store, StoreError};
+
+/// The same for the same grants, in whatever order and however often they are named.
+fn fingerprint(grants: &[Grant]) -> Result<ControlHash, StoreError> {
+    let all = grants.iter().map(serde_json::to_string).collect::<Result<BTreeSet<_>, _>>();
+    let all = all.map_err(|_| StoreError::Corrupt)?;
+    Ok(ControlHash::of(&all.into_iter().collect::<Vec<_>>().join("\n")))
+}
 
 impl Store {
     /// Makes the first tenant, with these grants for one actor and this token, all at once.
     /// `token` must be random and high-entropy.
     ///
     /// # Errors
-    /// Fails if a grant is for another actor. Fails with [`StoreError::Denied`] if the store has a tenant already, unless it is the only
-    /// one, the token still works, and the actor was given exactly these grants, also if some were
-    /// withdrawn since. Fails too if the change is not durable.
+    /// Fails if a grant is for another actor, or if the change is not durable. Fails with
+    /// [`StoreError::Denied`] if the store has a tenant already, unless this very call made it, it is
+    /// the only one, and the token still works.
     pub fn bootstrap(
         &self, principal: &Principal, token: &str, grants: &[Grant],
     ) -> Result<Uuid, StoreError> {
         if grants.iter().any(|grant| grant.principal != *principal) {
             return Err(StoreError::Inconsistent("a grant is for another actor"));
         }
+        let (key, setup) = (credential_key(&hash(token)), fingerprint(grants)?);
+        let first = |tenant| Credential {
+            origin: Some(Origin::Setup(setup)),
+            ..Credential::new(tenant, principal.clone(), None)
+        };
         let mut made = Uuid::now_v7();
         self.change_access_if_any(|changes| {
             let tenants = self.tenants()?;
@@ -36,22 +49,13 @@ impl Store {
                     let key = grant_key(made, &grant.principal, &grant.scope, grant.action);
                     changes.put(&key, grant)?;
                 }
-                let first = Credential::new(made, principal.clone(), None);
-                return changes.put(&credential_key(&hash(token)), &first);
+                return changes.put(&key, &first(made));
             }
             let [only] = tenants.as_slice() else { return Err(StoreError::Denied) };
             made = *only;
-            let there: Option<Credential> = self.get(ACCESS, &credential_key(&hash(token)))?;
-            let is_same = there == Some(Credential::new(made, principal.clone(), None));
-            // Whatever became of a grant since, it is left as it is. One more or less than named
-            // here is another call: to say that it was done would hide that the actor may do more.
-            let named = grants
-                .iter()
-                .map(|grant| grant_key(made, &grant.principal, &grant.scope, grant.action));
-            let there = self.grants_of(made, principal)?;
-            let has_same = named.collect::<BTreeSet<_>>()
-                == there.into_iter().map(|(key, _)| key.into_vec()).collect();
-            if is_same && has_same { Ok(()) } else { Err(StoreError::Denied) }
+            // Whatever became of its grants since, they are left as they are.
+            let there = self.get(ACCESS, &key)?;
+            if there == Some(first(made)) { Ok(()) } else { Err(StoreError::Denied) }
         })?;
         Ok(made)
     }
@@ -61,18 +65,19 @@ impl Store {
     ///
     /// # Errors
     /// Fails with [`StoreError::Denied`] if the old credential is unknown or no longer works, if the
-    /// new one would have ended already, or if its token is known already, unless this very call registered it and it still works.
+    /// new one would have ended already, or if its token is known already, unless this very call
+    /// registered it and it still works.
     pub fn replace_credential(
         &self, tenant: Uuid, old: &str, token: &str, until: Option<Timestamp>, now: Timestamp,
     ) -> Result<Principal, StoreError> {
         let mut actor = None;
         self.change_access_if_any(|changes| {
-            let replaces = Some(old.to_owned());
+            let origin = Some(Origin::Replaces(old.to_owned()));
             let (_, old) = self.named(tenant, old)?;
             let key = credential_key(&hash(token));
             let principal = actor.insert(old.principal).clone();
             let expires_at = until.or(old.expires_at);
-            let new = Credential { replaces, ..Credential::new(tenant, principal, expires_at) };
+            let new = Credential { origin, ..Credential::new(tenant, principal, expires_at) };
             match self.get::<Credential>(ACCESS, &key)? {
                 // Also once the old one was withdrawn, since that is what follows.
                 Some(there) if there == new && is_live(there.expires_at, there.revoked, now) => {
