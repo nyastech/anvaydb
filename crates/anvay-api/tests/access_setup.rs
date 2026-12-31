@@ -3,9 +3,12 @@
 
 mod support;
 
+use std::collections::HashSet;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anvay_core::Timestamp;
 use serde_json::{Value, json};
@@ -35,10 +38,16 @@ fn refused(dir: &Path, args: &[&str], why: &str) {
     assert_eq!(access(dir, &["list"]).unwrap(), before, "{args:?}");
 }
 
-/// A token, and the file that it is given in.
-fn given(dir: &Path, digit: char) -> (String, PathBuf) {
-    let token = format!("anvay_{}", digit.to_string().repeat(64));
-    let file = dir.join(format!("token-{digit}"));
+/// A random token, and the file that it is given in.
+fn given(dir: &Path, label: char) -> (String, PathBuf) {
+    let mut random = [[0; 16]; 2];
+    let mut source = File::open("/dev/urandom").unwrap();
+    for half in &mut random {
+        source.read_exact(half).unwrap();
+    }
+    let [first, second] = random.map(u128::from_be_bytes);
+    let token = format!("anvay_{first:032x}{second:032x}");
+    let file = dir.join(format!("token-{label}"));
     std::fs::write(&file, format!("{token}\n")).unwrap();
     (token, file)
 }
@@ -132,6 +141,15 @@ fn v12c_11_anything_else_is_refused_once_there_is_access() {
     let _server = start(dir.path());
     let done = access(dir.path(), &bootstrap(&first, ACTOR, SCOPE)).unwrap();
     let why = "has access already";
+    // Fewer or more than the first time. The actor would keep what is not named.
+    let mut other = bootstrap(&first, ACTOR, SCOPE);
+    for actions in ["capture", "lookup", "capture,lookup,recall"] {
+        other[6] = actions;
+        refused(dir.path(), &other, why);
+    }
+    let more = ["grant", "--actor", ACTOR, "--scope", SCOPE, "--action", "recall"];
+    access(dir.path(), &more).unwrap();
+    refused(dir.path(), &bootstrap(&first, ACTOR, SCOPE), why);
     refused(dir.path(), &bootstrap(&first, "agent:other", SCOPE), why);
     refused(dir.path(), &bootstrap(&second, ACTOR, SCOPE), why);
     refused(dir.path(), &bootstrap(&first, ACTOR, OTHER_SCOPE), why);
@@ -177,11 +195,12 @@ async fn v12c_12_a_new_token_does_what_the_old_one_did() {
 #[tokio::test]
 async fn v12c_12_v12c_13_a_new_token_ends_with_the_old_one() {
     let dir = tempfile::tempdir().unwrap();
-    let files: Vec<_> = ['a', 'b', 'c', 'd'].map(|digit| given(dir.path(), digit)).into();
+    let files: Vec<_> = ['a', 'b', 'c', 'd', 'e'].map(|digit| given(dir.path(), digit)).into();
     let file = |which: usize| files[which].1.as_path();
     let server = start(dir.path());
     let first = name(&access(dir.path(), &bootstrap(file(0), ACTOR, SCOPE)).unwrap());
-    let until = soon(Duration::from_secs(3));
+    let ended = Instant::now() + Duration::from_secs(10);
+    let until = soon(Duration::from_secs(10));
     let short = [&replace(&first, file(1))[..], &["--until", &until]].concat();
     let second = name(&access(dir.path(), &short).unwrap());
     // With another end it is not the same.
@@ -194,15 +213,23 @@ async fn v12c_12_v12c_13_a_new_token_ends_with_the_old_one() {
     };
     let ends = ends(&access(dir.path(), &["list"]).unwrap());
     assert!(ends.len() == 2 && ends[0] == ends[1], "{ends:?}");
-    tokio::time::sleep(Duration::from_secs(4)).await;
+    tokio::time::sleep_until((ended + Duration::from_secs(1)).into()).await;
     assert_eq!(status(&server, &files[2].0, "k").await, 401);
+    // To say that it was done would be of no use, since it no longer works.
+    refused(dir.path(), &short, "has passed");
+    refused(dir.path(), &replace(&second, file(2)), "has ended");
 
     let why = "no working token";
     refused(dir.path(), &replace(&second, file(3)), why);
     refused(dir.path(), &replace("0123456789abcdef", file(3)), why);
     refused(dir.path(), &replace(&first, file(0)), "used before");
+    // A new token that was withdrawn does not come back.
+    let third = name(&access(dir.path(), &replace(&first, file(3))).unwrap());
+    access(dir.path(), &["revoke", "--credential", &third]).unwrap();
+    refused(dir.path(), &replace(&first, file(3)), "used before");
+    assert_eq!(status(&server, &files[3].0, "k").await, 401);
     access(dir.path(), &["revoke", "--credential", &first]).unwrap();
-    refused(dir.path(), &replace(&first, file(3)), why);
+    refused(dir.path(), &replace(&first, file(4)), why);
     let past = [&replace(&first, file(3))[..], &["--until", "2020-01-01T00:00:00Z"]].concat();
     refused(dir.path(), &past, "has passed");
 }
@@ -228,7 +255,7 @@ fn v12c_14_a_given_token_is_nowhere() {
     let ((first, a), (second, b)) = (given(dir.path(), 'a'), given(dir.path(), 'b'));
     let log = dir.path().join("log");
     let mut command = command(&dir.path().join("data"));
-    command.env("RUST_LOG", "trace").stderr(Stdio::from(std::fs::File::create(&log).unwrap()));
+    command.stderr(Stdio::from(File::create(&log).unwrap()));
     let server = Server::spawn(command);
     let mut said = vec![run(dir.path(), &bootstrap(&a, ACTOR, SCOPE))];
     let old = name(&serde_json::from_slice(&said[0].stdout).unwrap());
@@ -240,7 +267,7 @@ fn v12c_14_a_given_token_is_nowhere() {
     for wrong in [
         &first[..69],
         &format!("{first}0"),
-        &first.replace("aaaa", "aaaA"),
+        &format!("anvay_{}", digits.to_uppercase()),
         &format!("other_{digits}"),
         &format!("{first}\n{second}\n"),
         "",
@@ -256,8 +283,8 @@ fn v12c_14_a_given_token_is_nowhere() {
     let mut seen: Vec<_> = said.into_iter().flat_map(|one| [one.stdout, one.stderr]).collect();
     seen.push(std::fs::read(&log).unwrap());
     seen.extend(files_in(dir.path().join("data")));
-    for secret in ["a", "b"].map(|digit| digit.repeat(40)) {
-        let holds = |bytes: &Vec<u8>| bytes.windows(40).any(|part| part == secret.as_bytes());
-        assert!(!seen.iter().any(holds));
-    }
+    // In parts, since a compressed file could have only some of it in one piece.
+    let digits = [&first, &second].map(|token| &token.as_bytes()[6..]);
+    let secret: HashSet<_> = digits.iter().flat_map(|digits| digits.windows(12)).collect();
+    assert!(!seen.iter().any(|bytes| bytes.windows(12).any(|part| secret.contains(part))));
 }

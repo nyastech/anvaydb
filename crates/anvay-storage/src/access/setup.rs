@@ -2,6 +2,8 @@
 //! repeats a call if the answer was lost. So the same call again must change nothing, and never
 //! give back what was withdrawn meanwhile.
 
+use std::collections::BTreeSet;
+
 use anvay_core::{Grant, Principal, Timestamp};
 use uuid::Uuid;
 
@@ -16,8 +18,9 @@ impl Store {
     /// `token` must be random and high-entropy.
     ///
     /// # Errors
-    /// Fails with [`StoreError::Denied`] if the store has a tenant already, unless this very call
-    /// made it and the token still works. Fails too if the change is not durable.
+    /// Fails with [`StoreError::Denied`] if the store has a tenant already, unless it is the only
+    /// one, the token still works, and the actor was given exactly these grants, also if some were
+    /// withdrawn since. Fails too if the change is not durable.
     pub fn bootstrap(
         &self, principal: &Principal, token: &str, grants: &[Grant],
     ) -> Result<Uuid, StoreError> {
@@ -41,14 +44,15 @@ impl Store {
             let is_same = there.is_some_and(|there| {
                 there.tenant == made && there.principal == *principal && !there.revoked
             });
-            // Whatever became of a grant since, it is left as it is.
-            for grant in grants {
-                let key = grant_key(made, &grant.principal, &grant.scope, grant.action);
-                if self.get::<Grant>(ACCESS, &key)?.is_none() {
-                    return Err(StoreError::Denied);
-                }
-            }
-            if is_same { Ok(()) } else { Err(StoreError::Denied) }
+            // Whatever became of a grant since, it is left as it is. One more or less than named
+            // here is another call: to say that it was done would hide that the actor may do more.
+            let named = grants
+                .iter()
+                .map(|grant| grant_key(made, &grant.principal, &grant.scope, grant.action));
+            let there = self.grants_of(made, principal)?;
+            let has_same = named.collect::<BTreeSet<_>>()
+                == there.into_iter().map(|(key, _)| key.into_vec()).collect();
+            if is_same && has_same { Ok(()) } else { Err(StoreError::Denied) }
         })?;
         Ok(made)
     }
@@ -75,7 +79,13 @@ impl Store {
             };
             match self.get::<Credential>(ACCESS, &key)? {
                 // Also once the old one was withdrawn, since that is what follows.
-                Some(there) if there == new && *key != *old_key => Ok(()),
+                Some(there)
+                    if there == new
+                        && *key != *old_key
+                        && is_live(there.expires_at, there.revoked, now) =>
+                {
+                    Ok(())
+                }
                 None if is_live(old.expires_at, old.revoked, now) => changes.put(&key, &new),
                 _ => Err(StoreError::Denied),
             }

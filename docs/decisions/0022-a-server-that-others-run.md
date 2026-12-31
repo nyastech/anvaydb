@@ -24,7 +24,8 @@ run it without Docker only after a build of its own.
   token is read from a file: others could see it on a command line, and no answer or message ever has it.
 - It has to look like the server's own: 64 digits after `anvay_`. The server cannot tell how random they are.
 - **The same again succeeds and changes nothing.** What was withdrawn since stays withdrawn. With a withdrawn token it is refused,
-  as is anything that differs, and any store that has a tenant already.
+  as is a store that has a tenant already, and anything that differs. That is also so if the actor was given more by then: a
+  service repeats a call until it has its answer, and gives nothing else before that.
 - `access replace` adds a token for the actor of another one. Both work until the old one is withdrawn. It gives no grants, so an
   actor without any can have it too. The new token ends when the old one does, unless told otherwise.
 

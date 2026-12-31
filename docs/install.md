@@ -116,5 +116,8 @@ include real data or the token.
 
 - The [README](../README.md) shows corrections, reviews, erasing and backups. Its commands take the token from
   `ANVAY_DEMO_TOKEN`, which step 3 set.
+- Releases after 0.1.0-alpha.2 also have the server as a program for Linux, `anvaydb-linux-amd64` and `anvaydb-linux-arm64`, for
+  use without Docker. It needs glibc 2.38 and libstdc++, such as on Ubuntu 24.04 or Debian 13. Check it with the checksums, and
+  make it executable with `chmod +x`. The guide above was tested with the image only.
 - Each release has a list of all that is in the image (`sbom-*.cdx.json`), a `compose.yaml` that starts exactly this
   image, and the checksums of these files.

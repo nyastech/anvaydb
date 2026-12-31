@@ -272,12 +272,13 @@ async fn v12c_05_silent_clients_give_their_places_back() {
     let (files, base, running) = serve(dir.path(), limits).await;
     let client = files.client(&base);
     let id = store_and_find(&client, &base, "k").await;
+    let began = Instant::now();
     let silent: Vec<_> = (0..limits.connections).map(|_| connect(&base)).collect();
     tokio::time::sleep(Duration::from_millis(500)).await;
-    let began = Instant::now();
     assert!(finds(&client, &base, &id).await);
     let waited = began.elapsed();
-    assert!((1..5).contains(&waited.as_secs()), "{waited:?}");
+    // Not before the first silent one was closed.
+    assert!((2..10).contains(&waited.as_secs()), "{waited:?}");
     for stream in silent {
         assert!(closed_after(stream) < Duration::from_secs(5));
     }

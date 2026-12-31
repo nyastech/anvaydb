@@ -15,7 +15,7 @@ whose answer was lost. "Refused" means that nothing changes, and that the messag
 | V12c-08 | `health` with and without the right certificate and name | It succeeds only with both |
 | V12c-09 | Set up a new store in one step, while the server runs and while it is stopped | The actor can do exactly what was named, with the given token |
 | V12c-10 | Repeat it, at once from several sides and also after a grant was withdrawn | The same answer; there is one tenant, and nothing that was withdrawn comes back |
-| V12c-11 | Repeat it with another actor, token or scope, with a withdrawn token, and in a store with a tenant | Refused |
-| V12c-12 | Replace the token of an actor with grants and of one without, and repeat it, also after the old one was withdrawn | Both work until the old one is withdrawn; the new one gives nothing more and ends no later |
-| V12c-13 | Replace an unknown or withdrawn token, or one that has ended, or use a token that was used before | Refused |
+| V12c-11 | Repeat it with another actor, token or scope, fewer or more actions, with a withdrawn token, and in a store with a tenant | Refused |
+| V12c-12 | Replace the token of an actor with grants and of one without, and repeat it, also after the old one was withdrawn | Both work until the old one is withdrawn; the new one gives nothing more, and ends when the old one does unless told otherwise |
+| V12c-13 | Replace an unknown or withdrawn token, or one that has ended; use a token that was used before, or repeat it after the new one ended or was withdrawn | Refused |
 | V12c-14 | Look for a given token in the data directory, the log, the answers and the list, also after a malformed one | It is nowhere |

@@ -154,7 +154,7 @@ fn bootstrap(
 ) -> Result<Value, Refusal> {
     let grants = grants(actor, places, None);
     let tenant = store.bootstrap(actor, token.reveal(), &grants).map_err(|error| match error {
-        StoreError::Denied => "the store has access already, which this did not make, or \
+        StoreError::Denied => "the store has access already that is not exactly this, or \
                  the token was withdrawn"
             .to_owned(),
         other => failed(other),
@@ -169,7 +169,7 @@ fn replace(
     let replaced = store.replace_credential(tenant, old, token.reveal(), until, now);
     let actor = replaced.map_err(|error| match error {
         StoreError::Denied => "there is no working token with this name, or the new one was used \
-             before"
+             before or has ended"
             .to_owned(),
         other => failed(other),
     })?;
