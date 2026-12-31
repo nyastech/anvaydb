@@ -1,0 +1,15 @@
+{
+  "metrics": {
+    "move_comparisons": 100,
+    "move_erased": 103,
+    "move_events": 2037,
+    "move_extra": 0,
+    "move_failed_checks": 0,
+    "move_faults": 486,
+    "move_hits": 1000,
+    "move_lost": 0,
+    "move_tenants": 2,
+    "move_unauthorized": 0,
+    "move_unexplained": 0
+  }
+}
