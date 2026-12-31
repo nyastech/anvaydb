@@ -635,18 +635,21 @@ def check_lifecycle(workload: dict, rows: list, metrics: dict) -> list[str]:
     })
 
 
-def check_encrypted(workload: dict, silent: list, answers: list, metrics: dict) -> list[str]:
-    """Each answer holds the time from connecting to its end in ms, and whether it was the right one. `silent` has how
-    many clients of each run held a place until its last answer had come."""
-    # Two runs with half of them each would not show the same.
-    if silent != [workload["silent_clients"]] or type(silent[0]) is not int:
-        return ["raw report does not have every silent client in one run"]
+def check_encrypted(workload: dict, runs: list, metrics: dict) -> list[str]:
+    """A run has how many silent clients held a place until its last answer had come, and its answers. Each of those
+    holds the time from connecting to its end in ms, and whether it was the right one."""
+    # Two runs with half of them each, or one with the clients and one with the answers, would not show the same.
+    if len(runs) != 1:
+        return ["raw report does not have exactly one encrypted run"]
+    [(silent, answers)] = runs
+    if silent != workload["silent_clients"] or type(silent) is not int:
+        return ["raw report does not have every silent client"]
     if len(answers) != workload["encrypted_requests"]:
         return ["raw report does not have every encrypted request"]
     if any(len(answer) != 2 or not is_time(answer[0]) or type(answer[1]) is not bool for answer in answers):
         return ["raw report holds an unusable answer"]
     return unlike(metrics, {
-        "silent_clients": silent[0],
+        "silent_clients": silent,
         "encrypted_requests": len(answers),
         "encrypted_failed": sum(not right for _, right in answers),
         "encrypted_max_ms": max(time for time, _ in answers),
@@ -1136,7 +1139,7 @@ def check_raw(
     transfers, histories, builds, scales = [], [], [], []
     copies, graphs, evals = [], [], []
     steps, rotations, cycles, moves, faults = [], [], [], [], {}
-    silent, encrypted = [], []
+    encrypted = []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -1175,8 +1178,8 @@ def check_raw(
         rotations += report.get("rotations", [])
         cycles += report.get("lifecycle", [])
         moves += report.get("moves", [])
-        silent += [report["silent"]] if "silent" in report else []
-        encrypted += report.get("encrypted", [])
+        if report.keys() & {"silent", "encrypted"}:
+            encrypted.append((report.get("silent"), report.get("encrypted", [])))
         counts = dict(report.get("move_faults", {}))
         if repeated := faults.keys() & counts.keys():
             return [f"faults reported more than once: {', '.join(sorted(repeated))}"]
@@ -1195,7 +1198,7 @@ def check_raw(
     if "lifecycle_cycles" in workload:
         return check_lifecycle(workload, cycles, metrics)
     if "encrypted_requests" in workload:
-        return check_encrypted(workload, silent, encrypted, metrics)
+        return check_encrypted(workload, encrypted, metrics)
     if "move_tenants" in workload:
         return check_moves(workload, moves, faults, metrics)
     if "queries_per_group" in workload:

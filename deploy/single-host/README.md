@@ -63,10 +63,15 @@ access issue --actor agent:prospector   # Shows the token, only this once.
 
 **To set up access in one step,** or to give a token that you made yourself, use `bootstrap` and `replace` with `--token-file`.
 Both can be repeated if an answer was lost. They need release 0.1.0-alpha.3 or later. In a new store, instead of the three
-commands above:
+commands above, first make a token. This does not replace a file that is there already:
 
 ```bash
-(umask 077 && echo "anvay_$(openssl rand -hex 32)" > token)   # Keep it until the application has it.
+(umask 077; set -C; echo "anvay_$(openssl rand -hex 32)" > token)
+```
+
+Keep the file until the application has it. Then run this, and repeat **only this** if you get no answer:
+
+```bash
 access bootstrap --actor agent:prospector --scope org:acme/dept:sales/agent:prospector \
   --action capture,lookup,recall --token-file /dev/stdin < token
 ```
