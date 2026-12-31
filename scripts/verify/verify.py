@@ -635,9 +635,13 @@ def check_lifecycle(workload: dict, rows: list, metrics: dict) -> list[str]:
     })
 
 
-def check_encrypted(workload: dict, silent: int, answers: list, metrics: dict) -> list[str]:
-    """Each answer holds the time from connecting to its end in ms, and whether it was the right one. `silent` clients
-    held a place until the last answer had come."""
+def check_encrypted(workload: dict, runs: list, metrics: dict) -> list[str]:
+    """A run has how many silent clients held a place until its last answer had come, and its answers. Each of those
+    holds the time from connecting to its end in ms, and whether it was the right one."""
+    # Two runs with half of them each, or one with the clients and one with the answers, would not show the same.
+    if len(runs) != 1:
+        return ["raw report does not have exactly one encrypted run"]
+    [(silent, answers)] = runs
     if silent != workload["silent_clients"] or type(silent) is not int:
         return ["raw report does not have every silent client"]
     if len(answers) != workload["encrypted_requests"]:
@@ -1135,7 +1139,7 @@ def check_raw(
     transfers, histories, builds, scales = [], [], [], []
     copies, graphs, evals = [], [], []
     steps, rotations, cycles, moves, faults = [], [], [], [], {}
-    silent, encrypted = 0, []
+    encrypted = []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -1174,8 +1178,8 @@ def check_raw(
         rotations += report.get("rotations", [])
         cycles += report.get("lifecycle", [])
         moves += report.get("moves", [])
-        silent += report.get("silent", 0)
-        encrypted += report.get("encrypted", [])
+        if report.keys() & {"silent", "encrypted"}:
+            encrypted.append((report.get("silent"), report.get("encrypted", [])))
         counts = dict(report.get("move_faults", {}))
         if repeated := faults.keys() & counts.keys():
             return [f"faults reported more than once: {', '.join(sorted(repeated))}"]
@@ -1194,7 +1198,7 @@ def check_raw(
     if "lifecycle_cycles" in workload:
         return check_lifecycle(workload, cycles, metrics)
     if "encrypted_requests" in workload:
-        return check_encrypted(workload, silent, encrypted, metrics)
+        return check_encrypted(workload, encrypted, metrics)
     if "move_tenants" in workload:
         return check_moves(workload, moves, faults, metrics)
     if "queries_per_group" in workload:

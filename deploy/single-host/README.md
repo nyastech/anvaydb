@@ -62,11 +62,24 @@ access issue --actor agent:prospector   # Shows the token, only this once.
 `access revoke --credential` and the name that `access list` shows. Nothing has to be restarted.
 
 **To set up access in one step,** or to give a token that you made yourself, use `bootstrap` and `replace` with `--token-file`.
-Both can be repeated if an answer was lost. `access bootstrap --help` says more.
-They need a release after 0.1.0-alpha.2.
+Both can be repeated if an answer was lost. They need release 0.1.0-alpha.3 or later. In a new store, instead of the three
+commands above, first make a token. This does not replace a file that is there already:
+
+```bash
+(umask 077; set -C; echo "anvay_$(openssl rand -hex 32)" > token)
+```
+
+Keep the file until the application has it. Then run this, and repeat **only this** if you get no answer:
+
+```bash
+access bootstrap --actor agent:prospector --scope org:acme/dept:sales/agent:prospector \
+  --action capture,lookup,recall --token-file /dev/stdin < token
+```
+
+The command runs in the container, which does not see the files of this machine. So the token goes in through `/dev/stdin`.
 
 ## Encrypt requests
-The server can do it by itself, in releases after 0.1.0-alpha.2. Put these on the disk, beside the store: the
+The server can do it by itself, from release 0.1.0-alpha.3 on. Put these on the disk, beside the store: the
 certificate, followed by those between it and the authority, its key, and the certificate of the authority:
 
 ```bash
@@ -107,6 +120,10 @@ Each of these stops the server. **Applications have to send a request again if t
 | Move to a larger disk | Stop, make a checkpoint, make the folder on it as in the setup, copy with `sudo cp -a /mnt/anvaydb/data/. /mnt/larger/data/`, set `ANVAY_DATA`, start. Delete the old folder only once all works |
 | Upgrade | Stop, make a checkpoint **and write down its ID**, set `ANVAY_IMAGE`, start |
 | Go back | Stop, make a checkpoint, set the old `ANVAY_IMAGE`, start. If the old server refuses the store, see below |
+
+**Releases before 0.1.0-alpha.3 cannot encrypt.** They ignore the certificate and answer without encryption at the same address,
+and Docker calls them healthy. If you use a certificate, first put a proxy with TLS in front, or set `ANVAY_ADDRESS` to one
+that no network reaches.
 
 **If the old server refuses the store,** its format is newer. Then only the checkpoint from before the upgrade helps, and what
 was stored since is not in it. Set `ANVAY_DATA` to a new folder, and restore with the ID that you wrote down, since the newest

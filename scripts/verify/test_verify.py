@@ -545,11 +545,15 @@ class GateTest(unittest.TestCase):
         workload = {"silent_clients": 3, "encrypted_requests": 2}
         answers = [[12.5, True], [30, True]]
         metrics = {"silent_clients": 3, "encrypted_requests": 2, "encrypted_failed": 0, "encrypted_max_ms": 30}
-        check = lambda silent=3, answers=answers, metrics=metrics: verify.check_encrypted(workload, silent, answers, metrics)
+        check = lambda silent=3, answers=answers, metrics=metrics: verify.check_encrypted(workload, [(silent, answers)], metrics)
         self.assertEqual(check(), [])
         for name in metrics:
             self.assertEqual(len(check(metrics=metrics | {name: metrics[name] + 1})), 1)
-        self.assertIn("silent client", check(silent=2)[0])
+        for bad in (2, None, 3.0):
+            self.assertIn("silent client", check(silent=bad)[0])
+        half = [(3, answers[:1]), (3, answers[1:])]
+        for bad in ([], half, [(3, []), (None, answers)]):
+            self.assertIn("exactly one", verify.check_encrypted(workload, bad, metrics)[0])
         self.assertIn("encrypted request", check(answers=answers[:1])[0])
         for bad in ([0, True], [5, 1], [5]):
             self.assertIn("unusable answer", check(answers=answers[:1] + [bad])[0])

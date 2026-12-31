@@ -1,4 +1,4 @@
-# Install AnvayDB 0.1.0-alpha.2
+# Install AnvayDB 0.1.0-alpha.3
 
 **This is an alpha.** Use it with synthetic data only. The storage format may still change without a migration.
 
@@ -11,8 +11,8 @@ earlier ones set.
 ## 1. Get the image
 
 ```bash
-docker pull ghcr.io/nyastech/anvaydb:0.1.0-alpha.2
-image="$(docker image inspect -f '{{index .RepoDigests 0}}' ghcr.io/nyastech/anvaydb:0.1.0-alpha.2)"
+docker pull ghcr.io/nyastech/anvaydb:0.1.0-alpha.3
+image="$(docker image inspect -f '{{index .RepoDigests 0}}' ghcr.io/nyastech/anvaydb:0.1.0-alpha.3)"
 ```
 
 `$image` now names exactly what was downloaded, by its digest.
@@ -25,7 +25,7 @@ from the tag of this version:
 ```bash
 docker run --rm ghcr.io/sigstore/cosign/cosign:v3.1.7 verify \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
-  --certificate-identity https://github.com/nyastech/anvaydb/.github/workflows/release.yml@refs/tags/v0.1.0-alpha.2 \
+  --certificate-identity https://github.com/nyastech/anvaydb/.github/workflows/release.yml@refs/tags/v0.1.0-alpha.3 \
   "$image"
 ```
 
@@ -116,7 +116,7 @@ include real data or the token.
 
 - The [README](../README.md) shows corrections, reviews, erasing and backups. Its commands take the token from
   `ANVAY_DEMO_TOKEN`, which step 3 set.
-- Releases after 0.1.0-alpha.2 also have the server as a program for Linux, `anvaydb-linux-amd64` and `anvaydb-linux-arm64`, for
+- The release also has the server as a program for Linux, `anvaydb-linux-amd64` and `anvaydb-linux-arm64`, for
   use without Docker. It needs glibc 2.38 and libstdc++, such as on Ubuntu 24.04 or Debian 13. Check it with the checksums, and
   make it executable with `chmod +x`. The guide above was tested with the image only.
 - Each release has a list of all that is in the image (`sbom-*.cdx.json`), a `compose.yaml` that starts exactly this

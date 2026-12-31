@@ -6,8 +6,8 @@
 
    ```bash
    git fetch origin
-   git tag -a v0.1.0-alpha.2 origin/main -m "AnvayDB 0.1.0-alpha.2"
-   git push origin v0.1.0-alpha.2
+   git tag -a v0.1.0-alpha.3 origin/main -m "AnvayDB 0.1.0-alpha.3"
+   git push origin v0.1.0-alpha.3
    ```
 
 3. Watch the **Release** workflow. It tests, signs and publishes the images, and drafts the release.
