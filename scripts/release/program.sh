@@ -10,7 +10,7 @@ folder="$(mktemp -d)"
 container="" server=""
 clean_up() {
   [[ -z "${server}" ]] || kill -9 "${server}" 2>/dev/null || true
-  [[ -z "${container}" ]] || docker rm "${container}" >/dev/null
+  [[ -z "${container}" ]] || docker rm -v "${container}" >/dev/null
   rm -rf "${folder:?}"
 }
 trap clean_up EXIT

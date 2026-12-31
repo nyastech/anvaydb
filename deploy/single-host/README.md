@@ -66,11 +66,12 @@ Both can be repeated if an answer was lost. `access bootstrap --help` says more.
 They need a release after 0.1.0-alpha.2.
 
 ## Encrypt requests
-The server can do it by itself, in releases after 0.1.0-alpha.2. Put the certificate and its key on the disk, beside the store:
+The server can do it by itself, in releases after 0.1.0-alpha.2. Put these on the disk, beside the store: the
+certificate, followed by those between it and the authority, its key, and the certificate of the authority:
 
 ```bash
 sudo install -d -o 65532 -g 65532 -m 700 /mnt/anvaydb/data/tls
-sudo install -o 65532 -g 65532 -m 600 certificate.pem key.pem /mnt/anvaydb/data/tls/
+sudo install -o 65532 -g 65532 -m 600 certificate.pem key.pem ca.pem /mnt/anvaydb/data/tls/
 ```
 
 Add this to `settings.env`. The last two are for the check that Docker makes:
@@ -78,15 +79,15 @@ Add this to `settings.env`. The last two are for the check that Docker makes:
 ```bash
 ANVAY_TLS_CERT=/data/tls/certificate.pem
 ANVAY_TLS_KEY=/data/tls/key.pem
-ANVAY_HEALTH_CA_FILE=/data/tls/certificate.pem   # Or that of the authority that signed it.
-ANVAY_HEALTH_SERVER_NAME=memory.example          # A name in the certificate.
+ANVAY_HEALTH_CA_FILE=/data/tls/ca.pem       # The authority that signed it. See below without one.
+ANVAY_HEALTH_SERVER_NAME=memory.example     # A name in the certificate.
 ```
 
 Then run `docker compose up -d --wait`. Requests without encryption are refused from then on. A new certificate counts after
 `docker compose restart`. Watch when it ends, since the server does not.
 
-Without an authority, make a certificate that signs itself, and give `certificate.pem` to each client. `CA:FALSE` is needed:
-many clients refuse a server whose certificate says that it is an authority.
+Without an authority, make a certificate that signs itself. Give `certificate.pem` to each client, and also use it as
+`ca.pem`. `CA:FALSE` is needed: many clients refuse a server whose certificate says that it is an authority.
 
 ```bash
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 365 -subj /CN=anvaydb \
