@@ -492,6 +492,9 @@ class Client:
         self._prefix = url.path.rstrip("/")
         if ca_file is not None and url.scheme != "https":
             raise ValueError("ca_file needs a base_url with https://")
+        if ca_file is not None and not os.fspath(ca_file):
+            # Python would trust all that the system trusts.
+            raise ValueError("ca_file is empty")
         self._tls = ssl.create_default_context(cafile=ca_file) if url.scheme == "https" else None
         self._token = token
         self._timeout = timeout

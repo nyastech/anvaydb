@@ -195,7 +195,8 @@ async fn v12c_12_a_new_token_does_what_the_old_one_did() {
 #[tokio::test]
 async fn v12c_12_v12c_13_a_new_token_ends_with_the_old_one() {
     let dir = tempfile::tempdir().unwrap();
-    let files: Vec<_> = ['a', 'b', 'c', 'd', 'e'].map(|digit| given(dir.path(), digit)).into();
+    let files: Vec<_> =
+        ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map(|digit| given(dir.path(), digit)).into();
     let file = |which: usize| files[which].1.as_path();
     let server = start(dir.path());
     let first = name(&access(dir.path(), &bootstrap(file(0), ACTOR, SCOPE)).unwrap());
@@ -223,13 +224,19 @@ async fn v12c_12_v12c_13_a_new_token_ends_with_the_old_one() {
     refused(dir.path(), &replace(&second, file(3)), why);
     refused(dir.path(), &replace("0123456789abcdef", file(3)), why);
     refused(dir.path(), &replace(&first, file(0)), "used before");
+    // Both are for the same actor and have no end, but the second was not made for the first.
+    let fifth = name(&access(dir.path(), &replace(&first, file(4))).unwrap());
+    let sixth = access(dir.path(), &replace(&fifth, file(5))).unwrap();
+    assert_eq!(access(dir.path(), &replace(&fifth, file(5))).unwrap(), sixth);
+    refused(dir.path(), &replace(&first, file(5)), "used before");
+    refused(dir.path(), &bootstrap(file(5), ACTOR, SCOPE), "has access already");
     // A new token that was withdrawn does not come back.
     let third = name(&access(dir.path(), &replace(&first, file(3))).unwrap());
     access(dir.path(), &["revoke", "--credential", &third]).unwrap();
     refused(dir.path(), &replace(&first, file(3)), "used before");
     assert_eq!(status(&server, &files[3].0, "k").await, 401);
     access(dir.path(), &["revoke", "--credential", &first]).unwrap();
-    refused(dir.path(), &replace(&first, file(4)), why);
+    refused(dir.path(), &replace(&first, file(6)), why);
     let past = [&replace(&first, file(3))[..], &["--until", "2020-01-01T00:00:00Z"]].concat();
     refused(dir.path(), &past, "has passed");
 }

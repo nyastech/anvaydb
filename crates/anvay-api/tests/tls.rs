@@ -160,8 +160,9 @@ async fn v12c_01_everything_works_encrypted() {
             base, token, ca, event = sys.argv[1:]\n\
             assert Client(base, token, ca_file=ca).event(event)['id'] == event\n\
             assert not Client(base, token).ready()\n\
-            try: Client('http://127.0.0.1', token, ca_file=ca)\n\
-            except ValueError: print('refused')";
+            for url, file in (('http://127.0.0.1', ca), (base, '')):\n\
+            \x20   try: Client(url, token, ca_file=file)\n\
+            \x20   except ValueError: print('refused')";
         let output = Command::new("python3")
             .args(["-B", "-c", program, &server.base, TOKEN])
             .arg(&files.certificate)
@@ -169,7 +170,12 @@ async fn v12c_01_everything_works_encrypted() {
             .env("PYTHONPATH", sdk)
             .output()
             .unwrap();
-        assert_eq!(output.stdout, b"refused\n", "{}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(
+            output.stdout,
+            b"refused\nrefused\n",
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 }
 

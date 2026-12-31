@@ -28,6 +28,7 @@ run it without Docker only after a build of its own.
   service repeats a call until it has its answer, and gives nothing else before that.
 - `access replace` adds a token for the actor of another one. Both work until the old one is withdrawn. It gives no grants, so an
   actor without any can have it too. The new token ends when the old one does, unless told otherwise.
+  The store keeps for which token it was made, so that only the same call again succeeds. Earlier releases ignore that.
 
 ## The program
 - Releases also have the server as a file for Linux, for amd64 and arm64 (0017). **It is taken out of the tested image,** and is not

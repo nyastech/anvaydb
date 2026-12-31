@@ -86,6 +86,16 @@ pub struct Credential {
     pub principal: Principal,
     pub expires_at: Option<Timestamp>,
     pub revoked: bool,
+    /// The name of the one that this was made for in its place, to know the same call again.
+    /// Earlier releases ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+}
+
+impl Credential {
+    pub const fn new(tenant: Uuid, principal: Principal, expires_at: Option<Timestamp>) -> Self {
+        Self { tenant, principal, expires_at, revoked: false, replaces: None }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

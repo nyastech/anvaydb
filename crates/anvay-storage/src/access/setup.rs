@@ -33,17 +33,13 @@ impl Store {
                     let key = grant_key(made, &grant.principal, &grant.scope, grant.action);
                     changes.put(&key, grant)?;
                 }
-                let principal = principal.clone();
-                let first =
-                    Credential { tenant: made, principal, expires_at: None, revoked: false };
+                let first = Credential::new(made, principal.clone(), None);
                 return changes.put(&credential_key(&hash(token)), &first);
             }
             let [only] = tenants.as_slice() else { return Err(StoreError::Denied) };
             made = *only;
             let there: Option<Credential> = self.get(ACCESS, &credential_key(&hash(token)))?;
-            let is_same = there.is_some_and(|there| {
-                there.tenant == made && there.principal == *principal && !there.revoked
-            });
+            let is_same = there == Some(Credential::new(made, principal.clone(), None));
             // Whatever became of a grant since, it is left as it is. One more or less than named
             // here is another call: to say that it was done would hide that the actor may do more.
             let named = grants
@@ -68,22 +64,15 @@ impl Store {
     ) -> Result<Principal, StoreError> {
         let mut actor = None;
         self.change_access_if_any(|changes| {
-            let (old_key, old) = self.named(tenant, old)?;
+            let replaces = Some(old.to_owned());
+            let (_, old) = self.named(tenant, old)?;
             let key = credential_key(&hash(token));
             let principal = actor.insert(old.principal).clone();
-            let new = Credential {
-                tenant,
-                principal,
-                expires_at: until.or(old.expires_at),
-                revoked: false,
-            };
+            let expires_at = until.or(old.expires_at);
+            let new = Credential { replaces, ..Credential::new(tenant, principal, expires_at) };
             match self.get::<Credential>(ACCESS, &key)? {
                 // Also once the old one was withdrawn, since that is what follows.
-                Some(there)
-                    if there == new
-                        && *key != *old_key
-                        && is_live(there.expires_at, there.revoked, now) =>
-                {
+                Some(there) if there == new && is_live(there.expires_at, there.revoked, now) => {
                     Ok(())
                 }
                 None if is_live(old.expires_at, old.revoked, now) => changes.put(&key, &new),
