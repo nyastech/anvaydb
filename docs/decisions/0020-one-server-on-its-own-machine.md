@@ -20,6 +20,6 @@ Status: accepted. Tested by V12b in local Docker. **A hosted installation is not
 - One server is one point of failure. There is no replication, so this is not highly available.
 - The lock of the data folder keeps a second server away on one machine. It says nothing about copies of the disk, or a
   volume that two machines have at once.
-- Encryption of requests and disks is left to a proxy and the disk.
+- Encryption of the disk is left to the disk. The server can encrypt requests itself (0022), or a proxy does.
 - The measured times are for a few thousand events. Backups and copies take longer the more there is.
 - What the example needs on Nyas is described, but not tried. That needs its own approval.

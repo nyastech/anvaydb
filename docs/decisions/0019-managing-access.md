@@ -20,6 +20,8 @@ shows and withdraws it.
 - No token is made for an actor without a grant. Its name is most likely wrong.
 - Nothing is ever deleted: the list also has what was withdrawn or has ended.
 
+- A service can set up access in one step, with a token that it made itself: 0022.
+
 ## Why not in the HTTP API
 - An actor who may give access could give it to themselves. Who can read and write the data directory can do all
   that anyway, so nothing new has to be protected.

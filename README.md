@@ -34,8 +34,9 @@ export ANVAY_DEMO_TOKEN="$(openssl rand -hex 32)"
 ./target/release/anvaydb serve --data-dir ./demo-data --profile demo
 ```
 
-The demo profile is for synthetic data only. The server does not encrypt
-connections. Before opening it to a network, put a proxy with TLS in front.
+The demo profile is for synthetic data only. Connections are not encrypted unless
+you give the server a certificate with `--tls-cert` and `--tls-key`. Before opening
+it to a network, do that or put a proxy with TLS in front.
 
 In another shell with the same `ANVAY_DEMO_TOKEN`:
 
