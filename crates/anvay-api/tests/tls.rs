@@ -134,16 +134,22 @@ fn connect(base: &str) -> TcpStream {
 }
 
 /// How long the server takes to close it. A reset is an end too.
-fn closed_after(mut stream: impl Read) -> Duration {
-    let (began, mut buffer) = (Instant::now(), vec![0; 1 << 20]);
+fn closed_after(stream: impl Read) -> Duration {
+    let began = Instant::now();
+    read_until_closed(stream);
+    began.elapsed()
+}
+
+fn read_until_closed(mut stream: impl Read) -> usize {
+    let (mut read, mut buffer) = (0, vec![0; 1 << 20]);
     loop {
         match stream.read(&mut buffer) {
-            Ok(0) => return began.elapsed(),
-            Ok(_) => {}
+            Ok(0) => return read,
+            Ok(count) => read += count,
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
                 panic!("the server did not close the connection")
             }
-            Err(_) => return began.elapsed(),
+            Err(_) => return read,
         }
     }
 }
@@ -332,11 +338,7 @@ async fn v12c_07_a_client_that_reads_nothing_is_closed() {
     stream.write_all(ask.repeat(20).as_bytes()).unwrap();
     tokio::time::sleep(Duration::from_secs(4)).await;
     // What was sent is still to be read, and then the end.
-    let mut read = 0;
-    let mut buffer = vec![0; 1 << 20];
-    while let Ok(count @ 1..) = stream.sock.read(&mut buffer) {
-        read += count;
-    }
+    let read = read_until_closed(&stream.sock);
     assert!(read < 19_000_000, "{read} bytes");
     assert!(finds(&client, &base, id).await);
     running.stop().await;

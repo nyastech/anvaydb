@@ -635,17 +635,18 @@ def check_lifecycle(workload: dict, rows: list, metrics: dict) -> list[str]:
     })
 
 
-def check_encrypted(workload: dict, silent: int, answers: list, metrics: dict) -> list[str]:
-    """Each answer holds the time from connecting to its end in ms, and whether it was the right one. `silent` clients
-    held a place until the last answer had come."""
-    if silent != workload["silent_clients"] or type(silent) is not int:
-        return ["raw report does not have every silent client"]
+def check_encrypted(workload: dict, silent: list, answers: list, metrics: dict) -> list[str]:
+    """Each answer holds the time from connecting to its end in ms, and whether it was the right one. `silent` has how
+    many clients of each run held a place until its last answer had come."""
+    # Two runs with half of them each would not show the same.
+    if silent != [workload["silent_clients"]] or type(silent[0]) is not int:
+        return ["raw report does not have every silent client in one run"]
     if len(answers) != workload["encrypted_requests"]:
         return ["raw report does not have every encrypted request"]
     if any(len(answer) != 2 or not is_time(answer[0]) or type(answer[1]) is not bool for answer in answers):
         return ["raw report holds an unusable answer"]
     return unlike(metrics, {
-        "silent_clients": silent,
+        "silent_clients": silent[0],
         "encrypted_requests": len(answers),
         "encrypted_failed": sum(not right for _, right in answers),
         "encrypted_max_ms": max(time for time, _ in answers),
@@ -1135,7 +1136,7 @@ def check_raw(
     transfers, histories, builds, scales = [], [], [], []
     copies, graphs, evals = [], [], []
     steps, rotations, cycles, moves, faults = [], [], [], [], {}
-    silent, encrypted = 0, []
+    silent, encrypted = [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -1174,7 +1175,7 @@ def check_raw(
         rotations += report.get("rotations", [])
         cycles += report.get("lifecycle", [])
         moves += report.get("moves", [])
-        silent += report.get("silent", 0)
+        silent += [report["silent"]] if "silent" in report else []
         encrypted += report.get("encrypted", [])
         counts = dict(report.get("move_faults", {}))
         if repeated := faults.keys() & counts.keys():
