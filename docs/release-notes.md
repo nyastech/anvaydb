@@ -13,7 +13,8 @@
   on Ubuntu 24.04, and needs glibc 2.38 and libstdc++.
 
 Nothing changes for you if you use none of this. The storage format is the same, so going back to alpha.2 works too. Make a
-backup first in any case. **If you still use alpha.1, upgrade:** its search could stand still after a kill.
+backup first in any case. **But alpha.2 ignores a certificate and answers without encryption,** so close its address to the
+network before. **If you still use alpha.1, upgrade:** its search could stand still after a kill.
 
 ## What it does
 - Stores events durably, once each, and finds them by their words, and with an embedding provider by their meaning.

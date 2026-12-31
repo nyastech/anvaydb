@@ -35,5 +35,6 @@ run it without Docker only after a build of its own.
 - It needs glibc 2.38 and libstdc++, so Ubuntu 24.04, Debian 13 or later. Other systems use the image.
 
 ## Limits
+- Earlier releases ignore the certificate. Going back to one ends the encryption without an error.
 - There is no API for administration. A service has to be able to run a command where the server is.
 - There is one certificate. The server does not choose between several by the name that a client asks for.
