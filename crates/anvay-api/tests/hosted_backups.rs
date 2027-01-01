@@ -118,6 +118,11 @@ fn is_stored(state: &Value) -> bool {
     state["pending"]["changes"] == 0
 }
 
+/// A change is stored a moment before the last failure is taken back.
+fn works_again(state: &Value) -> bool {
+    is_stored(state) && state["failures"]["ledger"].is_null()
+}
+
 /// Whether each event is in the store that a restore of this checkpoint makes.
 async fn assert_restored(disks: &Disks, checkpoint: &str, there: &[&str], not: &[&str]) {
     let new = format!("restored-{checkpoint}");
@@ -206,8 +211,7 @@ async fn v12d_01_02_05_keys_in_files_can_change_at_any_time() {
     }
     assert_eq!(state["pending"]["changes"], 1);
     role.change("mark", KEY_CHANGES + 1);
-    let state = disks.until("data", is_stored).await;
-    assert_eq!(state["failures"]["ledger"], Value::Null);
+    disks.until("data", works_again).await;
 
     // A key as a number, which a parser would name, and as the name of something else.
     let wrong = r#"{"AccessKeyId": 7351946, "SecretAccessKey": "a", "q8Zr2Hf4": []}"#;
@@ -401,8 +405,7 @@ async fn v12d_08_09_a_failure_is_told_and_the_next_command_does_not_wait() {
     assert_eq!(state["pending"]["changes"], 1);
     assert!(state["pending"]["since"].is_string(), "{state}");
     disks.bring_back("ledger");
-    let state = disks.until("data", is_stored).await;
-    assert_eq!(state["failures"]["ledger"], Value::Null);
+    disks.until("data", works_again).await;
     drop(server);
     assert_restored(&disks, &id, &[], &[&event]).await;
 }

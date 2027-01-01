@@ -38,7 +38,8 @@ docker compose up -d --wait
 
 **A server whose backups fail is still healthy, so look.** Make a checkpoint now as below. It has to say
 `made checkpoint` and an ID. Once you have given access, `access list` has to show `"pending":0`. Later, let something tell
-you when `docker compose logs` has `a checkpoint could not be made` or `changes could not be stored outside this server`.
+you when `docker compose logs` has `a checkpoint could not be made`, `older checkpoints could not be deleted` or
+`changes could not be stored outside this server`.
 From 0.1.0-alpha.4 on, `docker compose exec anvaydb anvaydb backup-state --data-dir /data/store` shows how the backups are doing.
 
 Docker does not try again if the disk is mounted later than it starts. Let it wait for the disk with
@@ -116,7 +117,7 @@ Each of these stops the server, except where it says otherwise. **Applications h
 | To | Do this |
 |---|---|
 | Restart | `docker compose restart` |
-| Make a checkpoint now | While the server runs: `docker compose exec anvaydb anvaydb backup --data-dir /data/store`. It goes on meanwhile. **While it is stopped, as in the steps below:** `docker compose run --rm anvaydb backup --data-dir /data/store`. Before 0.1.0-alpha.4, only the second one works |
+| Make a checkpoint now | While the server runs: `docker compose exec anvaydb anvaydb backup --data-dir /data/store`. It goes on meanwhile. **While it is stopped, as in the steps below:** `docker compose run --rm anvaydb backup --data-dir /data/store`. Before 0.1.0-alpha.4, a running server has to be stopped for it: `docker compose stop`, the second command, `docker compose up -d --wait` |
 | Give it more memory | Set `ANVAY_MEMORY`, then `docker compose up -d --wait` |
 | Move to a larger disk | Stop, make a checkpoint, make the folder on it as in the setup, copy with `sudo cp -a /mnt/anvaydb/data/. /mnt/larger/data/`, set `ANVAY_DATA`, start. Delete the old folder only once all works |
 | Upgrade | Stop, make a checkpoint **and write down its ID**, set `ANVAY_IMAGE`, start |
@@ -125,6 +126,11 @@ Each of these stops the server, except where it says otherwise. **Applications h
 **Releases before 0.1.0-alpha.3 cannot encrypt.** They ignore the certificate and answer without encryption at the same address,
 and Docker calls them healthy. If you use a certificate, first put a proxy with TLS in front, or set `ANVAY_ADDRESS` to one
 that no network reaches.
+
+**Releases before 0.1.0-alpha.4 know no files with keys,** such as `ANVAY_BACKUP_S3_KEYS_FILE`, and do not start if a bucket has its keys
+only there. To go back, first make the checkpoint. Then put **keys that do not end** into `settings.env`, in place of the
+file, since newer releases refuse both together. With keys that end, which also need `ANVAY_BACKUP_S3_SESSION_TOKEN` and the same for the
+other places, backups stop after a while, although the server still looks healthy. The old releases also ignore `ANVAY_WAIT_FOR_MARK`.
 
 **If the old server refuses the store,** its format is newer. Then only the checkpoint from before the upgrade helps, and what
 was stored since is not in it. Set `ANVAY_DATA` to a new folder, and restore with the ID that you wrote down, since the newest

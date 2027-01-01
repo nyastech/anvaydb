@@ -1,0 +1,1 @@
+<testsuites><testsuite name="lifecycle" tests="2" failures="0"><testcase classname="lifecycle" name="v12b_01_02_03_nothing_starts_without_its_disk_settings_or_image" time="4.016" /><testcase classname="lifecycle" name="v12b_04_05_06_07_08_09_10_11_12_13_14_15_nothing_is_lost_in_the_life_of_a_server" time="198.426" /></testsuite></testsuites>

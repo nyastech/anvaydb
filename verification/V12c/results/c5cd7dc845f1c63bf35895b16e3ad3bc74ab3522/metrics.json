@@ -1,0 +1,8 @@
+{
+  "metrics": {
+    "encrypted_failed": 0,
+    "encrypted_max_ms": 41.749720999999994,
+    "encrypted_requests": 500,
+    "silent_clients": 100
+  }
+}
