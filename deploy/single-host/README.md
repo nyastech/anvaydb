@@ -38,7 +38,8 @@ docker compose up -d --wait
 
 **A server whose backups fail is still healthy, so look.** Make a checkpoint now as below. It has to say
 `made checkpoint` and an ID. Once you have given access, `access list` has to show `"pending":0`. Later, let something tell
-you when `docker compose logs` has `a checkpoint could not be made` or `changes could not be stored outside this server`.
+you when `docker compose logs` has `a checkpoint could not be made`, `older checkpoints could not be deleted` or
+`changes could not be stored outside this server`.
 From 0.1.0-alpha.4 on, `docker compose exec anvaydb anvaydb backup-state --data-dir /data/store` shows how the backups are doing.
 
 Docker does not try again if the disk is mounted later than it starts. Let it wait for the disk with
@@ -127,7 +128,8 @@ and Docker calls them healthy. If you use a certificate, first put a proxy with 
 that no network reaches.
 
 **Releases before 0.1.0-alpha.4 know no files with keys,** such as `ANVAY_BACKUP_S3_KEYS_FILE`, and do not start if a bucket has its keys
-only there. They ignore `ANVAY_WAIT_FOR_MARK`.
+only there. To go back, first make the checkpoint. Then put the keys themselves into `settings.env`, in place of the file, since newer
+releases refuse both together. The old ones also ignore `ANVAY_WAIT_FOR_MARK`.
 
 **If the old server refuses the store,** its format is newer. Then only the checkpoint from before the upgrade helps, and what
 was stored since is not in it. Set `ANVAY_DATA` to a new folder, and restore with the ID that you wrote down, since the newest

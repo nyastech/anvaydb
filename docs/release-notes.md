@@ -10,16 +10,17 @@ has the details. **Backups to real S3 were not tried,** only to an imitation tha
 - **`anvaydb backup-state` shows how the backups are doing:** the age of the newest checkpoint, what is not stored outside yet,
   and the last failures.
 - **Keys for a bucket can come from a file,** such as `ANVAY_BACKUP_S3_KEYS_FILE`. New keys in it count without a restart.
-- **With `--wait-for-mark`, a server serves nobody until it is certain** that no other copy of its store has taken over.
+- **With `--wait-for-mark`, or `ANVAY_WAIT_FOR_MARK=true`, a server serves nobody until it is certain** that no other copy of its store has taken over.
 
-Two things change for everyone who upgrades:
+Two things change even if you use none of this:
 - While a server opens its store, clients cannot connect. Before, they could, and waited.
-- If the mark of a store is missing outside, that counts as a failure now, and the log says so. The server goes on. Before, it counted as
-  confirmed.
+- **If something watches your log, add `older checkpoints could not be deleted`.** If only that fails, the new checkpoint counts now and
+  `anvaydb backup` succeeds. Before, the command failed and the log had `a checkpoint could not be made`. Checkpoints that stay still have
+  what was erased since.
 
 The storage format is the same, so going back to alpha.3 works too. Make a backup first in any case. **But alpha.3 knows neither the
-files with keys nor the waiting:** it does not start if a bucket has its keys only in a file, and ignores `ANVAY_WAIT_FOR_MARK`. **If you
-still use alpha.1, upgrade:** its search could stand still after a kill.
+files with keys nor the waiting:** it does not start if a bucket has its keys only in a file, or with
+`--wait-for-mark`, and it ignores `ANVAY_WAIT_FOR_MARK`. **If you still use alpha.1, upgrade:** its search could stand still after a kill.
 
 ## What it does
 - Stores events durably, once each, and finds them by their words, and with an embedding provider by their meaning.
