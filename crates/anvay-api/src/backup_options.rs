@@ -15,7 +15,9 @@ pub struct PlaceOptions {
     /// Where checkpoints are kept: `file:///folder` or `s3://bucket/prefix`. They have all
     /// that the store has. The keys of a bucket come only from the environment, as in
     /// `ANVAY_BACKUP_S3_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` and `_REGION`, with
-    /// `_SESSION_TOKEN` and `_ENDPOINT` if needed.
+    /// `_SESSION_TOKEN` and `_ENDPOINT` if needed. In place of the keys and the token,
+    /// `_KEYS_FILE` can name a file that has them as AWS writes them in JSON. It is read again
+    /// for each request, so replace it before they end.
     #[arg(long = "backup-url", env = "ANVAY_BACKUP_URL")]
     backup: Option<String>,
     /// Where every erasure and change of access is stored, so that no restore undoes it.
@@ -34,6 +36,7 @@ fn keys(prefix: &str) -> Result<Keys, String> {
         id: key("ACCESS_KEY_ID")?,
         secret: key("SECRET_ACCESS_KEY")?,
         token: key("SESSION_TOKEN")?,
+        file: key("KEYS_FILE")?.map(Into::into),
         region: key("REGION")?,
         endpoint: key("ENDPOINT")?,
     })

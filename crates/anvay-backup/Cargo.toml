@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 anvay-core.workspace = true
 anvay-storage.workspace = true
+async-trait.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 object_store.workspace = true

@@ -17,8 +17,10 @@ const ANSWER: Duration = Duration::from_secs(5);
 pub enum SettingsError {
     #[error("the {0} must be a folder, as in file:///path, or a bucket, as in s3://bucket/prefix")]
     Address(&'static str),
-    #[error("the {0} needs an access key, a secret key and a region of its own")]
+    #[error("the {0} needs keys and a region of its own")]
     Keys(&'static str),
+    #[error("the {0} has keys both in a file and in the environment")]
+    KeysTwice(&'static str),
     #[error("the {0} must use https unless it is on this machine")]
     Plain(&'static str),
     #[error("the {0} cannot be set up")]
@@ -35,6 +37,9 @@ pub struct Keys {
     pub id: Option<String>,
     pub secret: Option<String>,
     pub token: Option<String>,
+    /// Has the three above instead, as AWS writes them in JSON. It is read again for each request,
+    /// so it can be replaced while the server runs.
+    pub file: Option<PathBuf>,
     pub region: Option<String>,
     /// For a service other than the one of Amazon.
     pub endpoint: Option<String>,

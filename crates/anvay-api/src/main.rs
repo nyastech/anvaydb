@@ -1,6 +1,7 @@
 //! The `anvaydb` server executable.
 
 mod access_options;
+mod backup_command;
 mod backup_options;
 mod embedding_options;
 mod suggestion_options;
@@ -15,9 +16,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anvay_api::{
-    AccessSocket, Backups, Config, DEMO_TENANT, Limits, Models, check_ledger, try_back_up,
-};
+use anvay_api::{AccessSocket, Backups, Config, DEMO_TENANT, Limits, Models};
 use anvay_backup::{Code, Places, Publisher, Wanted};
 use anvay_core::{Action, Grant, Principal, ScopePath};
 use anvay_embedding::Embeddings;
@@ -25,13 +24,14 @@ use anvay_index::TextIndex;
 use anvay_storage::{Options, Store};
 use anvay_worker::Fingerprinter;
 use clap::{Args, Parser, Subcommand, ValueEnum};
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::runtime::Runtime;
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
 use crate::access_options::AccessOptions;
+use crate::backup_command::{BackupOptions, StateOptions};
 use crate::backup_options::PlaceOptions;
 use crate::embedding_options::EmbeddingOptions;
 use crate::suggestion_options::SuggestionOptions;
@@ -49,6 +49,8 @@ const DEMO_ACTOR: &str = "agent:prospector";
 const DEMO_SCOPE: &str = "org:demo/dept:sales/agent:prospector";
 /// How long storage calls may take to finish at the end.
 const LAST_CALLS: Duration = Duration::from_secs(5);
+/// Clients that may wait to be let in, as with a listener of the library.
+const WAITING: u32 = 1024;
 const MIN_TOKEN_BYTES: usize = 32;
 
 #[derive(Parser)]
@@ -90,6 +92,11 @@ struct ServeOptions {
     #[arg(long, env = "ANVAY_BACKUP_INTERVAL", default_value_t = 82_800,
         value_parser = clap::value_parser!(u64).range(60..=31_536_000))]
     backup_interval: u64,
+    /// Serves only once the place for the mark has told that no other copy of this store has taken
+    /// over, and tries until then. Without this, a server that cannot reach it starts all the
+    /// same. Use it where a machine can come back with an old disk.
+    #[arg(long, env = "ANVAY_WAIT_FOR_MARK", requires = "mark")]
+    wait_for_mark: bool,
     /// Gives up the backups that this store had. Without the three URLs, an erasure stays at
     /// `recording` otherwise, since a checkpoint could bring it back. Delete all of them first.
     #[arg(long, conflicts_with_all = ["backup", "ledger", "mark"])]
@@ -103,16 +110,6 @@ struct KeepOptions {
     #[arg(long, env = "ANVAY_BACKUP_KEEP", default_value_t = 7,
         value_parser = clap::value_parser!(u16).range(1..))]
     backup_keep: u16,
-}
-
-#[derive(Args)]
-struct BackupOptions {
-    #[arg(long)]
-    data_dir: PathBuf,
-    #[command(flatten)]
-    places: PlaceOptions,
-    #[command(flatten)]
-    keep: KeepOptions,
 }
 
 #[derive(Args)]
@@ -141,8 +138,10 @@ enum Command {
     Serve(Box<ServeOptions>),
     /// Give, show and withdraw access, while the server runs or is stopped.
     Access(AccessOptions),
-    /// Make a checkpoint while the server is stopped.
+    /// Make a checkpoint now, while the server runs or is stopped.
     Backup(BackupOptions),
+    /// Show whether the backups of a running server work, as one line of JSON.
+    BackupState(StateOptions),
     /// Make a store from a checkpoint, with every erasure and change of access since.
     Restore(RestoreOptions),
     /// Write all of a tenant to files that need no server, while the server is stopped.
@@ -212,7 +211,8 @@ async fn run() -> Result<(), Box<dyn Error>> {
         Command::Health(options) => options.check(),
         Command::Serve(options) => serve(*options).await,
         Command::Access(options) => spawn_blocking(|| options.run()).await?.map_err(local),
-        Command::Backup(options) => back_up(options).await,
+        Command::Backup(options) => options.run().await,
+        Command::BackupState(options) => spawn_blocking(|| options.run()).await?.map_err(local),
         Command::Restore(options) => restore(options).await,
         Command::Export(options) => spawn_blocking(|| options.run()).await?.map_err(local),
         Command::Import(options) => spawn_blocking(|| options.run()).await?.map_err(local),
@@ -225,16 +225,6 @@ fn open_existing(data_dir: &Path) -> Result<Store, Failure> {
         return Err("there is no store in this folder".into());
     }
     Ok(Store::open(data_dir, Options::default())?)
-}
-
-async fn back_up(options: BackupOptions) -> Result<(), Box<dyn Error>> {
-    let BackupOptions { data_dir, places, keep } = options;
-    let places = places.all(&data_dir).await?;
-    let store = spawn_blocking(move || open_existing(&data_dir)).await?.map_err(local)?;
-    let store = Arc::new(store);
-    let kept = try_back_up(&store, &places, keep.backup_keep.into()).await?;
-    writeln!(std::io::stdout(), "made checkpoint {} with {} bytes", kept.id, kept.bytes)?;
-    Ok(())
 }
 
 async fn restore(options: RestoreOptions) -> Result<(), Box<dyn Error>> {
@@ -266,6 +256,7 @@ fn demo_token(profile: Option<Profile>) -> Result<Option<String>, &'static str> 
         .map(Some)
 }
 
+/// Nothing is asked of the places yet.
 async fn backups(
     store: &Arc<Store>, places: Option<Arc<Places>>, interval: u64, keep: &KeepOptions,
     forget: bool,
@@ -283,53 +274,68 @@ async fn backups(
         }
         return Ok(None);
     };
-    let mut publisher = Publisher::new(Arc::clone(store), Arc::clone(&places));
-    check_ledger(&mut publisher).await?;
+    let publisher = Publisher::new(Arc::clone(store), Arc::clone(&places));
     let (interval, keep) = (Duration::from_secs(interval), keep.backup_keep.into());
     Ok(Some(Backups::new(publisher, places, interval, keep)))
 }
 
-fn announce(
-    listener: &TcpListener, metrics: Option<&TcpListener>, encrypted: bool,
-) -> std::io::Result<()> {
+/// Takes an address, so that a busy one changes nothing. Clients cannot connect before it listens.
+fn take(address: SocketAddr) -> std::io::Result<TcpSocket> {
+    let socket = if address.is_ipv4() { TcpSocket::new_v4() } else { TcpSocket::new_v6() }?;
+    // As for any server, or a new one could not follow an old one for a minute.
+    socket.set_reuseaddr(true)?;
+    socket.bind(address)?;
+    Ok(socket)
+}
+
+/// Lets clients connect, and tells where.
+fn listen_on(
+    socket: TcpSocket, metrics: Option<TcpSocket>, encrypted: bool,
+) -> std::io::Result<(TcpListener, Option<TcpListener>)> {
+    let listener = socket.listen(WAITING)?;
+    let metrics = metrics.map(|socket| socket.listen(WAITING)).transpose()?;
     let scheme = if encrypted { "https" } else { "http" };
     writeln!(std::io::stdout(), "listening on {scheme}://{}", listener.local_addr()?)?;
-    if let Some(metrics) = metrics {
+    if let Some(metrics) = &metrics {
         // Not on stdout, which whoever reads the address above may have closed.
         tracing::info!("metrics on http://{}/metrics", metrics.local_addr()?);
     }
-    Ok(())
+    Ok((listener, metrics))
 }
 
 async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
-    let ServeOptions { data_dir, listen, metrics_listen, profile, .. } = options;
-    let ServeOptions { embedding, suggestion, places, keep, tls, .. } = options;
-    let ServeOptions { backup_interval, forget_backups, .. } = options;
+    let ServeOptions { data_dir, listen, metrics_listen, profile, embedding, suggestion, .. } =
+        options;
+    let ServeOptions { places, keep, tls, backup_interval, forget_backups, wait_for_mark, .. } =
+        options;
     let places = places.places(&data_dir).await?;
     // Checked before the store opens, so a refused start changes no files.
     let copies = embedding.copies();
     let (provider, suggester) = (embedding.provider()?, suggestion.suggester()?);
     let demo_token = demo_token(profile)?;
     let tls = tls.read()?;
-    // Bound first, so a busy address changes neither the store nor its access.
-    let listener = TcpListener::bind(listen).await?;
-    let metrics = match metrics_listen {
-        Some(address) => Some(TcpListener::bind(address).await?),
-        None => None,
-    };
+    // First, so a busy address changes neither the store nor its access.
+    let (socket, metrics) = (take(listen)?, metrics_listen.map(take).transpose()?);
+    // Before anything that can take long.
+    let mut stop = Box::pin(stop_signal()?);
     let options = Options { vectors: provider.is_some(), copies, ..Options::default() };
     let store = Arc::new(Store::open(&data_dir, options)?);
     // Before anything is changed here, since another copy of the store may be the one to use.
-    let backups = backups(&store, places, backup_interval, &keep, forget_backups).await?;
+    let mut backups = backups(&store, places, backup_interval, &keep, forget_backups).await?;
+    if let Some(backups) = &mut backups
+        && !backups.may_serve(wait_for_mark, &store, &data_dir, &mut stop).await?
+    {
+        return Ok(());
+    }
     set_demo_access(&store, demo_token.as_deref())?;
     let index = Arc::new(TextIndex::open(Arc::clone(&store), &data_dir));
     let embeddings = match provider {
         Some(provider) => Some(Arc::new(Embeddings::new(Arc::clone(&store), provider)?)),
         None => None,
     };
-    // Before the address is announced, since a stop signal or a command may follow at once.
-    let (stop, access) = (stop_signal()?, AccessSocket::open(&data_dir));
-    announce(&listener, metrics.as_ref(), tls.is_some())?;
+    // Before the address is announced, since a command may follow at once.
+    let access = AccessSocket::open(&data_dir);
+    let (listener, metrics) = listen_on(socket, metrics, tls.is_some())?;
     let config = Config {
         processor: Fingerprinter,
         jobs: anvay_worker::Options::default(),

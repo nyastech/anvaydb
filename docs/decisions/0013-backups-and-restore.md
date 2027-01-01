@@ -14,7 +14,8 @@ restored store serves nothing until it has all of them.
 | Mark | How far the ledger goes, and its hash | `--mark-url` |
 
 - Each is a folder (`file:///...`, such as one mounted from another machine) or an S3 bucket
-  (`s3://bucket/prefix`). Each S3 place has credentials of its own, from the environment.
+  (`s3://bucket/prefix`). Each S3 place has credentials of its own, from the environment
+  or from a file (0023).
 - They must differ, and none may be inside another or inside the data directory. The server cannot
   tell whether two of them are on one disk or in one account. **Only the operator can keep them apart,**
   and that is what the protection rests on.
@@ -68,8 +69,8 @@ restored store serves nothing until it has all of them.
   confirmed. Restoring says so.
 
 ## Checkpoints
-- Made at an interval, 23 hours by default so that the newest is normally less than a day old, or with `anvaydb backup` while the server is
-  stopped. RocksDB links its files into `checkpoint-staging`, so this takes little space and time.
+- Made at an interval, 23 hours by default so that the newest is normally less than a day old, or with `anvaydb backup`, also
+  while the server runs (0023). RocksDB links its files into `checkpoint-staging`, so this takes little space and time.
   What is left of one is removed at the next start. The data directory is the server's own, so nothing else
   belongs in it. If this folder has a file with another name, the store does not open.
 - Every file is copied, read back and compared by hash. The manifest is written last, and only
@@ -143,7 +144,7 @@ finds a mark of another writer, or one that its own ledger does not lead to, it 
 happens to a server that was started on an old copy of its disk, since the mark is
 ahead of it. A running server looks for this every 30 seconds and with each change, or later if
 the place of the mark is slow. It logs that then. This goes on while the ledger is slow or cannot be reached. While the mark cannot be reached, it cannot know, and logs that. **If the mark cannot be reached at a start, the server starts all the same,** since
-otherwise an outage there would stop it. It checks as soon as it can.
+otherwise an outage there would stop it. It checks as soon as it can. With `--wait-for-mark` it waits (0023).
 
 If the place of the mark was set back, as from a backup, a mark that is missing is an outage too. But if
 the newest one left is of another server, it stops. That can also be the one from before its own

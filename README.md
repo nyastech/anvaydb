@@ -210,7 +210,8 @@ store opens only once it has every change up to the mark.
   it is missing whenever the disk is.
 - Each bucket has keys of its own: `ANVAY_BACKUP_S3_ACCESS_KEY_ID`,
   `ANVAY_BACKUP_S3_SECRET_ACCESS_KEY` and `ANVAY_BACKUP_S3_REGION`, with `_ENDPOINT` for other
-  services than Amazon's, and the same with `ANVAY_LEDGER_S3_` and `ANVAY_MARK_S3_`. The service has to
+  services than Amazon's, and the same with `ANVAY_LEDGER_S3_` and `ANVAY_MARK_S3_`. For keys that end soon,
+  `ANVAY_BACKUP_S3_KEYS_FILE` names a file with them instead, which can be replaced while the server runs. The service has to
   support conditional writes (`If-None-Match`). Set a rule in the bucket for checkpoints that deletes
   incomplete uploads, since an interrupted backup can leave some.
 - Nothing is encrypted before it is sent. Use encrypted buckets and disks.
@@ -235,8 +236,9 @@ After the loss of a server, make sure that it is stopped, and restore to an empt
   Run the same command again once the reason is gone.
 - An old server that still runs stops within about a minute, if it can reach the mark. What it stored meanwhile is not in
   the restored one.
-- `anvaydb backup` makes a checkpoint while the server is stopped. See
-  [decision 0013](docs/decisions/0013-backups-and-restore.md).
+- `anvaydb backup` makes a checkpoint now, and `anvaydb backup-state` shows whether the backups of a running server work.
+  With `--wait-for-mark`, a server serves nobody until it is certain that no other copy of it has taken over. See
+  decisions [0013](docs/decisions/0013-backups-and-restore.md) and [0023](docs/decisions/0023-backups-of-a-hosted-server.md).
 - Before an upgrade, make a checkpoint. What happens then, and when a disk is full, is in
   [decision 0014](docs/decisions/0014-upgrades-and-full-disks.md).
 

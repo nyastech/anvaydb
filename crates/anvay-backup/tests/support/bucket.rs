@@ -28,6 +28,9 @@ struct Objects {
     uploads: usize,
     /// Which key asked for which bucket.
     asked: Vec<(String, String)>,
+    /// The only keys and tokens that a bucket takes, and how often others were refused.
+    only: HashMap<String, Vec<(String, String)>>,
+    refused: usize,
     down: bool,
     refuse_parts: bool,
     /// Fail the next writes under this name although they work.
@@ -79,6 +82,16 @@ impl Bucket {
         self.0.lock().unwrap().down = down;
     }
 
+    /// Takes only these keys with their tokens from now on, like a service once others have ended.
+    pub fn take_only(&self, bucket: &str, keys: &[(String, String)]) {
+        self.0.lock().unwrap().only.insert(bucket.to_owned(), keys.to_vec());
+    }
+
+    /// How many requests had other keys.
+    pub fn refused(&self) -> usize {
+        self.0.lock().unwrap().refused
+    }
+
     /// Refuses every part of an upload from now on, or none.
     pub fn refuse_parts(&self, refuse: bool) {
         self.0.lock().unwrap().refuse_parts = refuse;
@@ -118,6 +131,7 @@ pub fn keys(id: &str, endpoint: &str) -> Keys {
         region: Some("eu-test-1".to_owned()),
         endpoint: Some(endpoint.to_owned()),
         token: None,
+        file: None,
     }
 }
 
@@ -128,6 +142,13 @@ async fn answer(
     let mut objects = objects.lock().unwrap();
     let signed = headers["authorization"].to_str().unwrap();
     let id = signed.split("Credential=").nth(1).unwrap().split('/').next().unwrap().to_owned();
+    let token = headers.get("x-amz-security-token").map_or("", |token| token.to_str().unwrap());
+    let only = objects.only.get(&path[0]);
+    if only.is_some_and(|only| !only.contains(&(id.clone(), token.to_owned()))) {
+        objects.refused += 1;
+        // With both in it, as some services do.
+        return (StatusCode::FORBIDDEN, format!("ExpiredToken {id} {token}")).into_response();
+    }
     objects.asked.push((id, path[0].clone()));
     if objects.down {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();

@@ -42,7 +42,7 @@ use tokio::sync::Semaphore;
 pub use crate::access::{
     AccessCommand, AccessSocket, DEMO_TENANT, Token, ask_server, run_access_command,
 };
-pub use crate::backups::{Backups, check_ledger, try_back_up};
+pub use crate::backups::{Asked, BackupCommand, Backups, Request, try_back_up};
 use crate::error::ApiError;
 pub use crate::limits::Limits;
 use crate::ready::Readiness;

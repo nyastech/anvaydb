@@ -145,7 +145,7 @@ fn end(raw: &str) -> Result<Timestamp, InvalidInput> {
 }
 
 /// No server answered, but one has the store.
-fn explain(error: Failure) -> Failure {
+pub fn explain(error: Failure) -> Failure {
     match error.downcast_ref() {
         Some(StoreError::Locked) => "a server is just starting or stopping, or has no socket for \
              this, as its log says. Nothing was changed. Try again, or stop it first"

@@ -656,6 +656,23 @@ def check_encrypted(workload: dict, runs: list, metrics: dict) -> list[str]:
     })
 
 
+def check_key_changes(workload: dict, rows: list, metrics: dict) -> list[str]:
+    """Each change of keys holds how long its change of access was pending in ms, whether it was stored outside, and how
+    many requests were refused meanwhile."""
+    if len(rows) != workload["key_changes"]:
+        return ["raw report does not have every change of keys"]
+    for row in rows:
+        whole = isinstance(row, list) and len(row) == 3 and is_time(row[0]) and type(row[1]) is bool
+        if not whole or type(row[2]) is not int or row[2] < 0:
+            return ["raw report holds an unusable change of keys"]
+    return unlike(metrics, {
+        "key_changes": len(rows),
+        "key_requests_refused": sum(refused for _, _, refused in rows),
+        "key_changes_not_stored": sum(not stored for _, stored, _ in rows),
+        "key_max_pending_ms": max(time for time, _, _ in rows),
+    })
+
+
 def check_moves(workload: dict, rows: list, faults: dict, metrics: dict) -> list[str]:
     """Each tenant holds what both services have in the end, compared with what the application has."""
     counts = ("tenant", "kept", "erased", "lost", "extra", "twice", "compared", "hits", "unauthorized", "unknown", "dropped")
@@ -1139,7 +1156,7 @@ def check_raw(
     transfers, histories, builds, scales = [], [], [], []
     copies, graphs, evals = [], [], []
     steps, rotations, cycles, moves, faults = [], [], [], [], {}
-    encrypted = []
+    encrypted, key_changes = [], []
     reports = [json.loads(show(ref, f"{folder}/{name}")) for name in names]
     for report in reports:
         if report.get("error") is not None:
@@ -1178,6 +1195,7 @@ def check_raw(
         rotations += report.get("rotations", [])
         cycles += report.get("lifecycle", [])
         moves += report.get("moves", [])
+        key_changes += report.get("key_changes", [])
         if report.keys() & {"silent", "encrypted"}:
             encrypted.append((report.get("silent"), report.get("encrypted", [])))
         counts = dict(report.get("move_faults", {}))
@@ -1199,6 +1217,8 @@ def check_raw(
         return check_lifecycle(workload, cycles, metrics)
     if "encrypted_requests" in workload:
         return check_encrypted(workload, encrypted, metrics)
+    if "key_changes" in workload:
+        return check_key_changes(workload, key_changes, metrics)
     if "move_tenants" in workload:
         return check_moves(workload, moves, faults, metrics)
     if "queries_per_group" in workload:

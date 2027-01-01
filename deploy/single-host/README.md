@@ -39,6 +39,7 @@ docker compose up -d --wait
 **A server whose backups fail is still healthy, so look.** Make a checkpoint now as below. It has to say
 `made checkpoint` and an ID. Once you have given access, `access list` has to show `"pending":0`. Later, let something tell
 you when `docker compose logs` has `a checkpoint could not be made` or `changes could not be stored outside this server`.
+From 0.1.0-alpha.4 on, `docker compose exec anvaydb anvaydb backup-state --data-dir /data/store` shows how the backups are doing.
 
 Docker does not try again if the disk is mounted later than it starts. Let it wait for the disk with
 `sudo systemctl edit docker`, and then restart the machine once to see that all comes back:
@@ -66,7 +67,7 @@ Both can be repeated if an answer was lost. They need release 0.1.0-alpha.3 or l
 commands above, first make a token. This does not replace a file that is there already:
 
 ```bash
-(umask 077; set -C; echo "anvay_$(openssl rand -hex 32)" > token)
+(umask 077; set -C; random="$(openssl rand -hex 32)" && echo "anvay_$random" > token)
 ```
 
 Keep the file until the application has it. Then run this, and repeat **only this** if you get no answer:
@@ -109,13 +110,13 @@ openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -days 
 ```
 
 ## Change something
-Each of these stops the server. **Applications have to send a request again if they get no answer,** with the same
+Each of these stops the server, except where it says otherwise. **Applications have to send a request again if they get no answer,** with the same
 `idempotency_key`, so that nothing is lost or stored twice.
 
 | To | Do this |
 |---|---|
 | Restart | `docker compose restart` |
-| Make a checkpoint now | `docker compose stop`, `docker compose run --rm anvaydb backup --data-dir /data/store`, `docker compose up -d --wait` |
+| Make a checkpoint now | `docker compose exec anvaydb anvaydb backup --data-dir /data/store`. It does not stop the server. Before 0.1.0-alpha.4: `docker compose stop`, `docker compose run --rm anvaydb backup --data-dir /data/store`, `docker compose up -d --wait` |
 | Give it more memory | Set `ANVAY_MEMORY`, then `docker compose up -d --wait` |
 | Move to a larger disk | Stop, make a checkpoint, make the folder on it as in the setup, copy with `sudo cp -a /mnt/anvaydb/data/. /mnt/larger/data/`, set `ANVAY_DATA`, start. Delete the old folder only once all works |
 | Upgrade | Stop, make a checkpoint **and write down its ID**, set `ANVAY_IMAGE`, start |

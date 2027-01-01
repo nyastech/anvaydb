@@ -34,7 +34,7 @@ pub struct Config<P> {
     pub tls: Option<Tls>,
     pub models: Models,
     pub backups: Option<Backups>,
-    /// Where an operator changes access while the server runs.
+    /// Where an operator changes access and looks after the backups while the server runs.
     pub access: Option<AccessSocket>,
 }
 
@@ -146,16 +146,18 @@ pub async fn serve<P: Processor>(
     let purger =
         Purger::start(Arc::clone(&store), Arc::clone(&index)).map_err(ServeError::Network)?;
     let (stop_all, stopped) = stop_with(stop);
+    let progress = config.backups.as_ref().map(Backups::progress);
     let metrics_server = metrics_listener.map(|listener| {
         let (store, index) = (Arc::clone(&store), Arc::clone(&index));
-        let made = config.backups.as_ref().map(Backups::made);
-        let app = metrics::router(store, index, config.models.clone(), worker.counters(), made);
+        let (models, made) = (config.models.clone(), progress.clone());
+        let app = metrics::router(store, index, models, worker.counters(), made);
         tokio::spawn(until_stopped(listener, app, stopped.clone()))
     });
     let embeddings = config.models.embeddings.clone();
     let embedding = embeddings.map(|found| tokio::spawn(embedder::run(found, stopped.clone())));
-    let access =
-        config.access.map(|socket| tokio::spawn(socket.run(Arc::clone(&store), stopped.clone())));
+    let access = config
+        .access
+        .map(|socket| tokio::spawn(socket.run(Arc::clone(&store), progress, stopped.clone())));
     let outside = backups::run(Arc::clone(&store), config.backups, stopped.clone());
     let app = crate::router(store, index, config.models, config.limits);
     let listener = LimitedListener::new(listener, config.limits, config.tls);
