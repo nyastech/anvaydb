@@ -168,6 +168,14 @@ async fn v10b_11_a_new_server_is_noticed_also_if_the_marks_were_set_back() {
             shop.publisher.publish().await.unwrap();
         }
         let mut watch = Watch::new(Arc::clone(&shop.store), disks.places());
+        // A place without marks, such as a wrong one, confirms nothing.
+        let (marks, away) = (disks.at("mark"), disks.at("marks-away"));
+        fs::rename(&marks, &away).unwrap();
+        fs::create_dir(&marks).unwrap();
+        let none = watch.check().await.unwrap_err();
+        assert!(none.to_string().contains("no mark of this store"), "{none}");
+        fs::remove_dir_all(&marks).unwrap();
+        fs::rename(&away, &marks).unwrap();
         watch.check().await.unwrap();
         let marks = disks.marks();
         for mark in &marks[marks.len() - lost..] {

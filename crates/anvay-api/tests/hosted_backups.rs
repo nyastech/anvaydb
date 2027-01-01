@@ -59,9 +59,16 @@ impl<'a> Role<'a> {
         fs::rename(new, self.file(place)).unwrap();
     }
 
+    /// New keys are valid before anybody has them, and only the last ones still are too.
+    fn renew(&self, place: &str, number: usize) {
+        let last = number.saturating_sub(1);
+        self.bucket.take_only(place, &[of(place, last), of(place, number)]);
+        self.write(place, number);
+    }
+
     /// The old keys end at once.
     fn change(&self, place: &str, number: usize) {
-        self.write(place, number);
+        self.renew(place, number);
         self.bucket.take_only(place, &[of(place, number)]);
     }
 
@@ -161,9 +168,7 @@ async fn v12d_01_02_05_keys_in_files_can_change_at_any_time() {
         // Keys are replaced before they end, and by now no request with those before is left.
         if sent() > last + 3 {
             number += 1;
-            role.write("checkpoints", number);
-            role.bucket
-                .take_only("checkpoints", &[number - 1, number].map(|n| of("checkpoints", n)));
+            role.renew("checkpoints", number);
             last = sent();
         }
         sleep(Duration::from_millis(1)).await;
@@ -299,10 +304,13 @@ async fn v12d_06_07_a_checkpoint_has_all_from_before_the_command() {
     assert!(under_way(&disks.state("data")));
     assert!(waiting.iter_mut().all(|command| command.try_wait().unwrap().is_none()));
     disks.bring_back("ledger");
-    let alone = made(&alone.wait_with_output().unwrap());
+    // It can name the next one, if that is there too when it looks: it has all of this one.
+    made(&alone.wait_with_output().unwrap());
     let ids: BTreeSet<_> =
         waiting.into_iter().map(|command| made(&command.wait_with_output().unwrap())).collect();
-    assert!(ids.len() == 1 && !ids.contains(&alone), "{alone} {ids:?}");
+    assert_eq!(ids.len(), 1, "those that wait together share one: {ids:?}");
+    // The first of all, the one that was under way, and another one for those that came later.
+    assert_eq!(disks.checkpoints().len(), 3);
     let after = store(&server, "after").await;
 
     drop(server);

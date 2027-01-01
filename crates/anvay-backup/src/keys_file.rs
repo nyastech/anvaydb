@@ -13,9 +13,9 @@ use serde::Deserialize;
 use tokio::task::spawn_blocking;
 
 const MOST_BYTES: u64 = 64 * 1024;
-/// How many secrets to hide in messages: those of the last keys, since an answer to a request can
-/// come after the keys have changed.
-const HIDDEN: usize = 12;
+/// How many secrets to hide in messages: those of the last 100 keys or more, since an answer to a
+/// request can come after the keys have changed. No request lasts nearly as long.
+const HIDDEN: usize = 300;
 
 /// As AWS writes them, such as `aws configure export-credentials`. All else in it is ignored.
 #[derive(Deserialize)]
@@ -160,13 +160,15 @@ mod tests {
         let keys = KeysFile::new("ledger", path.clone());
         let said = keys.get_credential().await.unwrap_err().to_string();
         assert!(said.contains("as AWS writes them") && !said.contains("73519"), "{said}");
-        for at in 0..10 {
+        for at in 0..150 {
             std::fs::write(&path, written(&format!("id-{at}"))).unwrap();
             keys.get_credential().await.unwrap();
         }
         let hidden = keys.secrets();
         assert!(hidden.len() <= HIDDEN);
-        assert!(["id-9", "id-8", "s"].iter().all(|key| hidden.iter().any(|secret| secret == key)));
-        assert!(!format!("{keys:?}").contains("id-9"));
+        assert!(
+            ["id-149", "id-50", "s"].iter().all(|key| hidden.iter().any(|secret| secret == key))
+        );
+        assert!(!format!("{keys:?}").contains("id-149"));
     }
 }
