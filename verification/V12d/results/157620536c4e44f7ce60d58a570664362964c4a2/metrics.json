@@ -1,0 +1,8 @@
+{
+  "metrics": {
+    "key_changes": 100,
+    "key_changes_not_stored": 0,
+    "key_max_pending_ms": 269.662939,
+    "key_requests_refused": 0
+  }
+}

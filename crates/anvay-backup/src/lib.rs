@@ -4,6 +4,7 @@
 mod checkpoints;
 mod code;
 mod error;
+mod keys_file;
 mod ledger;
 mod place;
 mod publisher;

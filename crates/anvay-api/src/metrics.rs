@@ -15,7 +15,7 @@ use axum::routing::get;
 use tokio::sync::Mutex;
 
 use crate::Models;
-use crate::backups::Made;
+use crate::backups::Progress;
 
 /// Counting reads the whole queue, so only one request at a time does it.
 struct Source {
@@ -25,14 +25,14 @@ struct Source {
     models: Models,
     turn: Arc<Mutex<()>>,
     /// When the newest checkpoint was made, if there are to be any.
-    made: Option<Made>,
+    made: Option<Progress>,
 }
 
 /// Totals for the whole server, without a login. Serve it only on an address
 /// that the operator alone can reach.
 pub fn router(
     store: Arc<Store>, index: Arc<TextIndex>, models: Models, counters: Arc<Counters>,
-    made: Option<Made>,
+    made: Option<Progress>,
 ) -> Router {
     let source = Arc::new(Source { store, counters, index, models, turn: Arc::default(), made });
     Router::new().route("/metrics", get(metrics)).with_state(source)
@@ -90,7 +90,7 @@ fn render_erasures(waiting: usize, oldest: Option<Timestamp>) -> String {
 }
 
 /// Nothing without a ledger outside the store.
-fn render_backups(store: &Store, made: Option<&Made>) -> Result<String, StoreError> {
+fn render_backups(store: &Store, made: Option<&Progress>) -> Result<String, StoreError> {
     if !store.expects_stored() {
         return Ok(String::new());
     }
@@ -100,7 +100,7 @@ fn render_backups(store: &Store, made: Option<&Made>) -> Result<String, StoreErr
         ("anvay_ledger_oldest_pending_age_seconds", "Age of the oldest of them.", age(since)),
     ];
     // Left out while there is none, since any age would mislead.
-    if let Some(newest) = made.and_then(Made::newest) {
+    if let Some(newest) = made.and_then(Progress::newest) {
         rows.push(("anvay_checkpoint_age_seconds", "Age of the newest one.", age(Some(newest))));
     }
     let mut text = String::new();

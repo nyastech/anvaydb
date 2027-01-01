@@ -559,6 +559,19 @@ class GateTest(unittest.TestCase):
             self.assertIn("unusable answer", check(answers=answers[:1] + [bad])[0])
         self.assertIn("encrypted_failed", check(answers=answers[:1] + [[30, False]])[0])
 
+    def test_key_changes_must_support_their_metrics(self):
+        rows = [[250.5, True, 0], [300, True, 0]]
+        metrics = {"key_changes": 2, "key_requests_refused": 0, "key_changes_not_stored": 0, "key_max_pending_ms": 300}
+        check = lambda rows=rows, metrics=metrics: verify.check_key_changes({"key_changes": 2}, rows, metrics)
+        self.assertEqual(check(), [])
+        for name in metrics:
+            self.assertEqual(len(check(metrics=metrics | {name: metrics[name] + 1})), 1)
+        self.assertIn("every change", check(rows=rows[:1])[0])
+        for bad in ([0, True, 0], [5, 1, 0], [5, True], [5, True, -1], [5, True, True], None):
+            self.assertIn("unusable change", check(rows=rows[:1] + [bad])[0])
+        self.assertIn("key_requests_refused", check(rows=rows[:1] + [[300, True, 1]])[0])
+        self.assertIn("key_changes_not_stored", check(rows=rows[:1] + [[300, False, 0]])[0])
+
     def test_lifecycle_reports_must_support_their_metrics(self):
         workload = {"lifecycle_cycles": 2, "events_before": 5}
         row = {

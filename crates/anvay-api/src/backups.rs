@@ -1,20 +1,23 @@
 //! Stores the ledger outside the store all the time, and makes a checkpoint now and then.
 
+mod progress;
+mod start;
+
 use std::pin::pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 use anvay_backup::{
     BackupError, Cover, Kept, Places, Publisher, Watch, back_up, covers, newest_made_at,
 };
-use anvay_core::Timestamp;
 use anvay_storage::{Store, StoreError};
 use anvay_worker::now;
 use tokio::sync::watch;
 use tokio::task::spawn_blocking;
 use tokio::time::{Instant, sleep, timeout};
 
+use self::progress::Part;
+pub use self::progress::{Asked, BackupCommand, Progress, Request, WAITS};
 use crate::ServeError;
 use crate::serve::signal;
 
@@ -26,26 +29,9 @@ const LONGEST: Duration = Duration::from_secs(30);
 const CHECK: Duration = Duration::from_secs(30);
 /// How long that may take before the log says so.
 const ANSWER: Duration = Duration::from_secs(30);
-/// How long a start waits for the place of the mark.
-const START: Duration = Duration::from_secs(10);
 /// How long a checkpoint waits for the ledger, before it is given up.
 const COVER: Duration = Duration::from_secs(600);
 const CHECKPOINT_AFTER_FAILURE: Duration = Duration::from_secs(300);
-
-/// When the newest checkpoint was made, or 0.
-#[derive(Clone, Default)]
-pub struct Made(Arc<AtomicI64>);
-
-impl Made {
-    fn set(&self, at: Option<Timestamp>) {
-        self.0.store(at.map_or(0, Timestamp::as_micros), Ordering::Relaxed);
-    }
-
-    pub fn newest(&self) -> Option<Timestamp> {
-        let at = self.0.load(Ordering::Relaxed);
-        (at != 0).then(|| Timestamp::from_micros(at))
-    }
-}
 
 /// What a server stores outside, and how often it makes checkpoints.
 pub struct Backups {
@@ -53,35 +39,20 @@ pub struct Backups {
     pub places: Arc<Places>,
     pub interval: Duration,
     pub keep: usize,
-    made: Made,
+    progress: Progress,
 }
 
 impl Backups {
+    /// Nothing is asked of the places yet.
     #[must_use]
     pub fn new(publisher: Publisher, places: Arc<Places>, interval: Duration, keep: usize) -> Self {
-        Self { publisher, places, interval, keep, made: Made::default() }
+        let progress = Progress::new(places.has_backup());
+        Self { publisher, places, interval, keep, progress }
     }
 
-    pub(crate) fn made(&self) -> Made {
-        self.made.clone()
+    pub(crate) fn progress(&self) -> Progress {
+        self.progress.clone()
     }
-}
-
-/// Checks at a start that no other copy of the store has taken over. If the place of the
-/// mark cannot be reached, the server may start all the same.
-///
-/// # Errors
-/// Fails if another has.
-pub async fn check_ledger(publisher: &mut Publisher) -> Result<(), BackupError> {
-    match timeout(START, publisher.check()).await {
-        Ok(Ok(())) => {}
-        Ok(Err(BackupError::Replaced)) => return Err(BackupError::Replaced),
-        Ok(Err(error)) => {
-            tracing::error!(%error, "it is not known whether another copy of this store runs");
-        }
-        Err(_) => tracing::error!("the place for the mark did not answer in time"),
-    }
-    Ok(())
 }
 
 /// Makes one checkpoint for a store that no server uses.
@@ -100,14 +71,14 @@ pub async fn try_back_up(
 pub async fn run(
     store: Arc<Store>, backups: Option<Backups>, stopped: watch::Receiver<bool>,
 ) -> Result<(), ServeError> {
-    let Some(Backups { publisher, places, interval, keep, made }) = backups else {
+    let Some(Backups { publisher, places, interval, keep, progress }) = backups else {
         return Ok(());
     };
     let watched = Watch::new(Arc::clone(&store), Arc::clone(&places));
     let checkpoints = async {
         if places.has_backup() {
             let mut ledger = Ledger { store: Arc::clone(&store), places: Arc::clone(&places) };
-            make_checkpoints(&mut ledger, &places, interval, keep, &made).await;
+            make_checkpoints(&mut ledger, &places, interval, keep, &progress).await;
         } else {
             std::future::pending::<()>().await;
         }
@@ -115,51 +86,58 @@ pub async fn run(
     tokio::select! {
         // Both can be cut off at any moment, like by a crash.
         () = signal(stopped) => Ok(()),
-        () = publish(publisher) => Err(ServeError::Replaced),
-        () = watch(watched) => Err(ServeError::Replaced),
+        () = publish(publisher, &progress) => Err(ServeError::Replaced),
+        () = watch(watched, &progress) => Err(ServeError::Replaced),
         () = checkpoints => Err(ServeError::Replaced),
     }
 }
 
 /// Ends only once another copy of the store has taken over. Only the mark tells it, so this
 /// goes on while the ledger cannot be reached or takes long.
-async fn watch(mut watch: Watch) {
+async fn watch(mut watch: Watch, progress: &Progress) {
     loop {
         sleep(CHECK).await;
-        match patiently(watch.check(), ANSWER).await {
-            Ok(()) => {}
+        match patiently(watch.check(), ANSWER, progress).await {
+            Ok(()) => progress.works(Part::Mark),
             Err(BackupError::Replaced) => return,
             // With nothing to store, nothing else would tell it.
-            Err(error) => tracing::error!(%error, "it is not known if this server is replaced"),
+            Err(error) => {
+                tracing::error!(%error, "it is not known if this server is replaced");
+                progress.fails(Part::Mark, error.to_string());
+            }
         }
     }
 }
 
 /// Waits for a look at the marks, and says so now and then. It is not begun anew, since it could
 /// then never end if each of its many steps is slow. Each step has a limit of its own.
-async fn patiently<T>(look: impl Future<Output = T>, each: Duration) -> T {
+async fn patiently<T>(look: impl Future<Output = T>, each: Duration, progress: &Progress) -> T {
     let mut look = pin!(look);
     loop {
         if let Ok(found) = timeout(each, &mut look).await {
             return found;
         }
-        tracing::error!(
-            "the place for the mark is slow; it is not known if this server is replaced"
-        );
+        let slow = "the place for the mark is slow; it is not known if this server is replaced";
+        tracing::error!("{slow}");
+        progress.fails(Part::Mark, slow.to_owned());
     }
 }
 
 /// Ends only once another copy of the store has taken over. It may take as long as it needs
 /// to store a whole ledger again. Each step of that has a limit of its own.
-async fn publish(mut publisher: Publisher) {
+async fn publish(mut publisher: Publisher, progress: &Progress) {
     let (mut wait, mut after_failure) = (IDLE, AFTER_FAILURE);
     loop {
         sleep(wait).await;
         match publisher.publish().await {
-            Ok(()) => (wait, after_failure) = (IDLE, AFTER_FAILURE),
+            Ok(()) => {
+                (wait, after_failure) = (IDLE, AFTER_FAILURE);
+                progress.works(Part::Ledger);
+            }
             Err(BackupError::Replaced) => return,
             Err(error) => {
                 tracing::error!(%error, "changes could not be stored outside this server");
+                progress.fails(Part::Ledger, error.to_string());
                 wait = after_failure;
                 after_failure = (2 * after_failure).min(LONGEST);
             }
@@ -175,37 +153,47 @@ struct Ledger {
 
 /// Ends only once another copy of the store has taken over.
 async fn make_checkpoints(
-    ledger: &mut Ledger, places: &Places, interval: Duration, keep: usize, made: &Made,
+    ledger: &mut Ledger, places: &Places, interval: Duration, keep: usize, progress: &Progress,
 ) {
     loop {
-        match make_next(ledger, places, interval, keep, made).await {
-            Ok(Kept { id, bytes }) => tracing::info!(%id, bytes, "made a checkpoint"),
+        match make_next(ledger, places, interval, keep, progress).await {
+            Ok(Kept { id, bytes, not_deleted }) => {
+                tracing::info!(%id, bytes, "made a checkpoint");
+                if let Some(error) = not_deleted {
+                    tracing::error!(error, "older checkpoints could not be deleted");
+                }
+            }
             // The others may not find out, if the mark cannot be reached from now on.
             Err(BackupError::Replaced) => return,
             Err(error) => {
                 tracing::error!(%error, "a checkpoint could not be made");
-                sleep(CHECKPOINT_AFTER_FAILURE.min(interval)).await;
+                progress.failed(error.to_string());
+                // Not if somebody asks, who has most likely mended what was wrong.
+                let _ = timeout(CHECKPOINT_AFTER_FAILURE.min(interval), progress.asked()).await;
             }
         }
     }
 }
 
-/// Waits until the next checkpoint is due, and makes it.
+/// Waits until the next checkpoint is due or somebody asks for one, and makes it.
 async fn make_next(
-    ledger: &mut Ledger, places: &Places, interval: Duration, keep: usize, made: &Made,
+    ledger: &mut Ledger, places: &Places, interval: Duration, keep: usize, progress: &Progress,
 ) -> Result<Kept, BackupError> {
+    // Before all that can fail, so that whoever has asked is told of it.
+    progress.take();
     let newest = newest_made_at(&ledger.store, places).await?;
     // Also if there is none any more, or its age would be told although it is gone.
-    made.set(newest);
+    progress.set_newest(newest);
     if let Some(newest) = newest {
         let age = now().as_micros().saturating_sub(newest.as_micros());
         let age = Duration::from_micros(u64::try_from(age).unwrap_or(0));
-        sleep(interval.saturating_sub(age)).await;
+        let _ = timeout(interval.saturating_sub(age), progress.asked()).await;
     }
     let at = now();
+    progress.begins(at);
     let store = Arc::clone(&ledger.store);
     let kept = back_up(&store, places, keep, at, ledger).await?;
-    made.set(Some(at));
+    progress.made(at, kept.clone());
     Ok(kept)
 }
 
@@ -254,6 +242,7 @@ impl Cover for Ledger {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use anvay_backup::{Keys, Urls, Wanted, restore};
     use anvay_index::TextIndex;
@@ -267,15 +256,21 @@ mod tests {
 
     #[tokio::test]
     async fn v10b_11_a_slow_look_at_the_marks_is_not_begun_again() {
-        let begun = AtomicI64::new(0);
+        let begun = AtomicUsize::new(0);
         let look = async {
             begun.fetch_add(1, Ordering::Relaxed);
             for _ in 0..5 {
                 sleep(Duration::from_millis(20)).await;
             }
         };
-        timeout(CHECK, patiently(look, Duration::from_millis(30))).await.unwrap();
+        let progress = Progress::new(true);
+        timeout(CHECK, patiently(look, Duration::from_millis(30), &progress)).await.unwrap();
         assert_eq!(begun.into_inner(), 1);
+        // Whoever asks meanwhile is told why it takes so long.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Options::default()).unwrap();
+        let state = progress.run(&store, BackupCommand::State).unwrap();
+        assert!(state["failures"]["mark"]["why"].as_str().unwrap().contains("slow"), "{state}");
     }
 
     fn config(backups: Backups) -> Config<Fingerprinter> {
@@ -332,8 +327,8 @@ mod tests {
         restore(&places, &at("new"), Wanted::default()).await.unwrap();
         let backups = Backups::new(publisher, places, Duration::ZERO, 7);
         // Its only checkpoint is gone by now.
-        let made = backups.made();
-        made.set(Some(now()));
+        let progress = backups.progress();
+        progress.set_newest(Some(now()));
         std::fs::remove_dir_all(at("checkpoints").join(store.store_id().to_string())).unwrap();
         let index = Arc::new(TextIndex::open(Arc::clone(&store), &at("data")));
         let config = config(backups);
@@ -353,7 +348,7 @@ mod tests {
         // Before it looks for this alone.
         let ended = timeout(CHECK / 2, served).await.unwrap();
         assert!(matches!(ended, Err(ServeError::Replaced)));
-        assert_eq!(made.newest(), None);
+        assert_eq!(progress.newest(), None);
         // Nothing goes on after that, although this runtime does.
         let mut said = Vec::new();
         let closed = timeout(Duration::from_secs(5), client.read_to_end(&mut said)).await;

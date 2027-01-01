@@ -240,10 +240,10 @@ impl Watch {
             Some(known) => Some(newest_since(&self.store, marks, known).await?),
             None => Mark::newest(marks, self.store.store_id()).await?,
         };
-        if let Some(mark) = newest {
-            expect_own(&self.store, &mark).await?;
-            self.known = Some(mark);
-        }
+        // None tells nothing: the place can be a wrong or an empty one.
+        let mark = newest.ok_or_else(|| marks.unexpected("it has no mark of this store"))?;
+        expect_own(&self.store, &mark).await?;
+        self.known = Some(mark);
         Ok(())
     }
 }

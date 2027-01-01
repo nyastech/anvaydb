@@ -1,0 +1,19 @@
+# The keys of two places change, and a change of access follows each time.
+key_changes = 100
+
+# Checked against metrics.json by the merge gate. See acceptance.md.
+[[gate]]
+metric = "key_changes"
+min = 100
+
+[[gate]]
+metric = "key_requests_refused"
+max = 0
+
+[[gate]]
+metric = "key_changes_not_stored"
+max = 0
+
+[[gate]]
+metric = "key_max_pending_ms"
+max = 5000

@@ -50,7 +50,7 @@ async fn v10b_18_checkpoints_go_on_if_old_ones_cannot_be_deleted() {
     let count = || fs::read_dir(old.parent().unwrap()).unwrap().count();
     fs::set_permissions(&old, fs::Permissions::from_mode(0o500)).unwrap();
     for _ in 0..2 {
-        assert!(shop.back_up(1).await.is_err());
+        assert!(shop.back_up(1).await.unwrap().not_deleted.is_some());
         // The others are deleted all the same.
         assert_eq!(count(), 2);
         let newest = fs::read_dir(old.parent().unwrap()).unwrap();

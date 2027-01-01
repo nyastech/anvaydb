@@ -33,7 +33,7 @@ shows and withdraws it.
   user only, and asks the system who is on the other side. Besides that user, only root gets through.
 - If no server runs, the command opens the store itself. It makes no new store.
 - The path of a socket can have only about 100 bytes. With a longer one the server warns and runs without it, and access can be
-  changed only while it is stopped.
+  changed only while it is stopped. So can a checkpoint be asked for (0023).
 - While a server starts or stops, it can have the store but no socket. The command then changes nothing and says so.
 - One command grants or withdraws at most 10,000 actions in scopes, and is at most 1 MiB long.
 - A server that was killed leaves `access.sock` behind, and the next one replaces it. Any other file with this name

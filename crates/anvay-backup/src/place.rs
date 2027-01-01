@@ -26,6 +26,7 @@ use tokio::time::timeout;
 use url::{Host, Url};
 
 use crate::BackupError;
+use crate::keys_file::KeysFile;
 use crate::settings::{Keys, SettingsError, nested, real};
 
 const CONNECT: Duration = Duration::from_secs(5);
@@ -56,8 +57,13 @@ enum Location {
 pub struct Place {
     name: &'static str,
     location: Location,
-    /// What no message may have in it.
-    secrets: Vec<String>,
+    keys: Used,
+}
+
+/// The keys of a place, for what no message may have in it.
+enum Used {
+    Fixed(Vec<String>),
+    File(Arc<KeysFile>),
 }
 
 /// The size and hash of a file.
@@ -119,11 +125,30 @@ fn is_private(endpoint: &Url) -> bool {
     endpoint.scheme() == "https" || endpoint.scheme() == "http" && local
 }
 
-fn client(name: &'static str, bucket: &str, keys: Keys) -> Result<AmazonS3, SettingsError> {
-    // Never those of the machine, which all three places would share.
-    let (Some(id), Some(secret), Some(region)) = (keys.id, keys.secret, keys.region) else {
-        return Err(SettingsError::Keys(name));
-    };
+/// Never takes the keys of the machine, which all three places would share.
+fn with_keys(name: &'static str, keys: &Keys) -> Result<(AmazonS3Builder, Used), SettingsError> {
+    let builder = AmazonS3Builder::new();
+    let given: Vec<_> = [&keys.id, &keys.secret, &keys.token].into_iter().flatten().collect();
+    match (&keys.file, &keys.id, &keys.secret) {
+        (Some(_), ..) if !given.is_empty() => Err(SettingsError::KeysTwice(name)),
+        (Some(file), ..) => {
+            let file = Arc::new(KeysFile::new(name, file.clone()));
+            Ok((builder.with_credentials(Arc::<KeysFile>::clone(&file)), Used::File(file)))
+        }
+        (None, Some(id), Some(secret)) => {
+            let mut builder = builder.with_access_key_id(id).with_secret_access_key(secret);
+            if let Some(token) = &keys.token {
+                builder = builder.with_token(token);
+            }
+            Ok((builder, Used::Fixed(given.into_iter().cloned().collect())))
+        }
+        _ => Err(SettingsError::Keys(name)),
+    }
+}
+
+fn client(name: &'static str, bucket: &str, keys: Keys) -> Result<(AmazonS3, Used), SettingsError> {
+    let (builder, used) = with_keys(name, &keys)?;
+    let region = keys.region.ok_or(SettingsError::Keys(name))?;
     let options = ClientOptions::new()
         .with_connect_timeout(CONNECT)
         .with_timeout_disabled()
@@ -133,16 +158,11 @@ fn client(name: &'static str, bucket: &str, keys: Keys) -> Result<AmazonS3, Sett
         max_retries: RETRIES,
         retry_timeout: RETRYING,
     };
-    let mut builder = AmazonS3Builder::new()
+    let mut builder = builder
         .with_bucket_name(bucket)
-        .with_access_key_id(id)
-        .with_secret_access_key(secret)
         .with_region(region)
         .with_retry(retry)
         .with_disable_bulk_delete(true);
-    if let Some(token) = keys.token {
-        builder = builder.with_token(token);
-    }
     let mut plain = false;
     if let Some(endpoint) = keys.endpoint {
         let url = Url::parse(&endpoint).map_err(|_| SettingsError::Client(name))?;
@@ -156,7 +176,7 @@ fn client(name: &'static str, bucket: &str, keys: Keys) -> Result<AmazonS3, Sett
         builder = builder.with_endpoint(endpoint);
     }
     let builder = builder.with_client_options(options.with_allow_http(plain));
-    builder.build().map_err(|_| SettingsError::Client(name))
+    Ok((builder.build().map_err(|_| SettingsError::Client(name))?, used))
 }
 
 impl Place {
@@ -169,7 +189,7 @@ impl Place {
             }
             let opening = Arc::new(Semaphore::new(OPENING));
             let location = Location::Folder { folder: path, opening };
-            return Ok(Self { name, location, secrets: Vec::new() });
+            return Ok(Self { name, location, keys: Used::Fixed(Vec::new()) });
         }
         let Some(path) = url.strip_prefix("s3://") else { return Err(wrong) };
         let (bucket, prefix) = path.split_once('/').unwrap_or((path, ""));
@@ -178,11 +198,9 @@ impl Place {
             return Err(wrong);
         }
         let prefix = Path::parse(prefix.trim_end_matches('/')).map_err(|_| wrong)?;
-        let secrets =
-            [&keys.id, &keys.secret, &keys.token].into_iter().flatten().cloned().collect();
-        let client = Arc::new(client(name, bucket, keys)?);
-        let bucket = bucket.to_owned();
-        Ok(Self { name, location: Location::Bucket { bucket, prefix, client }, secrets })
+        let (client, keys) = client(name, bucket, keys)?;
+        let (bucket, client) = (bucket.to_owned(), Arc::new(client));
+        Ok(Self { name, location: Location::Bucket { bucket, prefix, client }, keys })
     }
 
     pub const fn name(&self) -> &'static str {
@@ -219,7 +237,11 @@ impl Place {
 
     /// Services repeat keys in some of their answers.
     pub fn failed(&self, error: &Error) -> BackupError {
-        let secrets = self.secrets.iter().filter(|secret| !secret.is_empty());
+        let secrets = match &self.keys {
+            Used::Fixed(secrets) => secrets.clone(),
+            Used::File(file) => file.secrets(),
+        };
+        let secrets = secrets.iter().filter(|secret| !secret.is_empty());
         let why = secrets.fold(error.to_string(), |why, secret| why.replace(secret, "[hidden]"));
         BackupError::Place { place: self.name, why }
     }

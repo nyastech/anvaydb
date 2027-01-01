@@ -107,6 +107,7 @@ dependencies = [
  "anvay-core",
  "anvay-export",
  "anvay-storage",
+ "async-trait",
  "axum",
  "bytes",
  "futures-util",

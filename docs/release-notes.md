@@ -39,3 +39,6 @@ cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   --certificate-identity https://github.com/nyastech/anvaydb/.github/workflows/release.yml@refs/tags/v0.1.0-alpha.3 \
   && sha256sum --ignore-missing -c SHA256SUMS
 ```
+
+**Each file that you check has to be in the output with `OK`.** `SHA256SUMS` and its signature are not in it. A file with another name is
+left out without an error.
