@@ -20,6 +20,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use anvay_api::{BackupCommand, ask_server};
 use bucket::{Bucket, Running};
 use disks::*;
 use serde_json::{Value, json};
@@ -280,6 +281,23 @@ fn v12d_04_keys_in_two_places_are_refused() {
     assert!(!disks.at("data").exists());
 }
 
+fn ask_running(disks: &Disks, command: &BackupCommand) -> Value {
+    ask_server(&disks.at("data"), command).unwrap().unwrap()
+}
+
+/// The ID of the checkpoint for a request.
+async fn made_for(disks: &Disks, look: &BackupCommand) -> String {
+    let end = Instant::now() + SOON;
+    loop {
+        let asked = ask_running(disks, look);
+        if let Some(id) = asked["made"]["id"].as_str() {
+            return id.to_owned();
+        }
+        assert!(asked == "waiting" && Instant::now() < end, "{asked}");
+        sleep(PAUSE).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn v12d_06_07_a_checkpoint_has_all_from_before_the_command() {
     let disks = Disks::new();
@@ -287,27 +305,29 @@ async fn v12d_06_07_a_checkpoint_has_all_from_before_the_command() {
     let tenant = new_tenant(&disks);
     disks.until("data", is_stored).await;
     let under_way = |state: &Value| state["checkpoint_under_way_since"].is_string();
-    let ask = || disks.tool("backup", "data").spawn().unwrap();
     // A checkpoint waits for the ledger before it copies anything, so this one stays under way.
     disks.take_away("ledger");
     grant(&disks, &tenant, 1);
-    let alone = ask();
+    let alone = disks.tool("backup", "data").spawn().unwrap();
     disks.until("data", under_way).await;
     // The server goes on, and others ask, each with an event of its own from before.
     let mut events = vec![first];
     let mut waiting = Vec::new();
     for number in 0..4 {
         events.push(store(&server, &format!("meanwhile-{number}")).await);
-        waiting.push(ask());
+        // Not as commands, since nothing would show when the server has taken those.
+        let request = ask_running(&disks, &BackupCommand::BackUp);
+        waiting.push(BackupCommand::Look(serde_json::from_value(request).unwrap()));
     }
-    sleep(Duration::from_secs(2)).await;
+    assert!(waiting.iter().all(|look| ask_running(&disks, look) == "waiting"));
     assert!(under_way(&disks.state("data")));
-    assert!(waiting.iter_mut().all(|command| command.try_wait().unwrap().is_none()));
     disks.bring_back("ledger");
     // It can name the next one, if that is there too when it looks: it has all of this one.
     made(&alone.wait_with_output().unwrap());
-    let ids: BTreeSet<_> =
-        waiting.into_iter().map(|command| made(&command.wait_with_output().unwrap())).collect();
+    let mut ids = BTreeSet::new();
+    for look in &waiting {
+        ids.insert(made_for(&disks, look).await);
+    }
     assert_eq!(ids.len(), 1, "those that wait together share one: {ids:?}");
     // The first of all, the one that was under way, and another one for those that came later.
     assert_eq!(disks.checkpoints().len(), 3);

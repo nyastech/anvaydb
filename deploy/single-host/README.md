@@ -116,7 +116,7 @@ Each of these stops the server, except where it says otherwise. **Applications h
 | To | Do this |
 |---|---|
 | Restart | `docker compose restart` |
-| Make a checkpoint now | `docker compose exec anvaydb anvaydb backup --data-dir /data/store`. It does not stop the server. Before 0.1.0-alpha.4: `docker compose stop`, `docker compose run --rm anvaydb backup --data-dir /data/store`, `docker compose up -d --wait` |
+| Make a checkpoint now | While the server runs: `docker compose exec anvaydb anvaydb backup --data-dir /data/store`. It goes on meanwhile. **While it is stopped, as in the steps below:** `docker compose run --rm anvaydb backup --data-dir /data/store`. Before 0.1.0-alpha.4, only the second one works |
 | Give it more memory | Set `ANVAY_MEMORY`, then `docker compose up -d --wait` |
 | Move to a larger disk | Stop, make a checkpoint, make the folder on it as in the setup, copy with `sudo cp -a /mnt/anvaydb/data/. /mnt/larger/data/`, set `ANVAY_DATA`, start. Delete the old folder only once all works |
 | Upgrade | Stop, make a checkpoint **and write down its ID**, set `ANVAY_IMAGE`, start |

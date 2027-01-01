@@ -42,14 +42,18 @@ changes something, has to see whether backups work, and may start a machine with
 
 `ledger` is about storing changes, so it also has failures of the mark that keep them from being stored.
 
+Without any place outside, or without a server, the command fails and says so instead of showing JSON.
+
 ## A start that waits
 - By default a server starts although the mark cannot be reached (0013). Otherwise an outage there would stop it. **With
   `--wait-for-mark` it serves nobody until it is certain** that no other copy of its store has taken over, and tries until then.
 - It does not end, since keys and the network can come later. It ends if another copy has taken over, or if it is told to stop.
 - Meanwhile no client can connect, and no access can be changed. `backup-state` answers and has the reason.
+  If the server could not make its socket, for example since the path of the folder is too long, only its log has the reason.
 - It is only about the start. A server that runs goes on through an outage, as before.
 - The address is taken all the time, also from another server that waits.
-- **No server lets clients connect any more before it can answer.** They waited before, without knowing for what.
+- **No server lets clients connect any more while it opens its store or waits for the mark.** They waited before, without knowing for
+  what. A moment can still pass between the first connection and the first answer, so look at `/v1/admin/ready` and not at the connection.
 
 ## Not changed
 - Files of a checkpoint are still sent without "create only". A service that protects a bucket from overwrites can do that for the

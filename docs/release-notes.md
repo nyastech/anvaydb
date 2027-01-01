@@ -40,4 +40,5 @@ cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
   && sha256sum --ignore-missing -c SHA256SUMS
 ```
 
-**Every file that you downloaded has to be in the output with `OK`.** A file with another name is left out without an error.
+**Each file that you check has to be in the output with `OK`.** `SHA256SUMS` and its signature are not in it. A file with another name is
+left out without an error.

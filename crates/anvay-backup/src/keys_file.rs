@@ -155,6 +155,35 @@ mod tests {
         }
     }
 
+    /// The file is a pipe at first, so the test decides when the first read ends.
+    #[tokio::test]
+    async fn a_slow_read_does_not_bring_old_keys_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, newer) = (dir.path().join("keys.json"), dir.path().join("newer"));
+        assert!(std::process::Command::new("mkfifo").arg(&path).status().unwrap().success());
+        let keys = Arc::new(KeysFile::new("ledger", path.clone()));
+        let start = || {
+            let keys = Arc::clone(&keys);
+            tokio::spawn(async move { keys.get_credential().await.unwrap().key_id.clone() })
+        };
+        let slow = start();
+        let pipe = path.clone();
+        // Opens only once the slow read has it open too.
+        let open = move || File::options().write(true).open(pipe).unwrap();
+        let mut pipe = spawn_blocking(open).await.unwrap();
+        std::fs::write(&newer, written("new")).unwrap();
+        std::fs::rename(&newer, &path).unwrap();
+        let next = start();
+        // Time for the next one to overtake, which it must not.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        std::io::Write::write_all(&mut pipe, written("old").as_bytes()).unwrap();
+        drop(pipe);
+        assert_eq!((slow.await.unwrap(), next.await.unwrap()), ("old".into(), "new".into()));
+        // With nothing to read, the last ones count.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(start().await.unwrap(), "new");
+    }
+
     #[tokio::test]
     async fn no_message_shows_what_is_in_the_file() {
         let dir = tempfile::tempdir().unwrap();
