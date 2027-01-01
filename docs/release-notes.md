@@ -20,7 +20,8 @@ Two things change even if you use none of this:
 
 The storage format is the same, so going back to alpha.3 works too. Make a backup first in any case. **But alpha.3 knows neither the
 files with keys nor the waiting:** it does not start if a bucket has its keys only in a file, or with
-`--wait-for-mark`, and it ignores `ANVAY_WAIT_FOR_MARK`. **If you still use alpha.1, upgrade:** its search could stand still after a kill.
+`--wait-for-mark`, and it ignores `ANVAY_WAIT_FOR_MARK`. The guide for one
+server says what to do with the keys. **If you still use alpha.1, upgrade:** its search could stand still after a kill.
 
 ## What it does
 - Stores events durably, once each, and finds them by their words, and with an embedding provider by their meaning.

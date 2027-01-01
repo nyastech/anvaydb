@@ -128,8 +128,9 @@ and Docker calls them healthy. If you use a certificate, first put a proxy with 
 that no network reaches.
 
 **Releases before 0.1.0-alpha.4 know no files with keys,** such as `ANVAY_BACKUP_S3_KEYS_FILE`, and do not start if a bucket has its keys
-only there. To go back, first make the checkpoint. Then put the keys themselves into `settings.env`, in place of the file, since newer
-releases refuse both together. The old ones also ignore `ANVAY_WAIT_FOR_MARK`.
+only there. To go back, first make the checkpoint. Then put **keys that do not end** into `settings.env`, in place of the
+file, since newer releases refuse both together. With keys that end, which also need `ANVAY_BACKUP_S3_SESSION_TOKEN` and the same for the
+other places, backups stop after a while, although the server still looks healthy. The old releases also ignore `ANVAY_WAIT_FOR_MARK`.
 
 **If the old server refuses the store,** its format is newer. Then only the checkpoint from before the upgrade helps, and what
 was stored since is not in it. Set `ANVAY_DATA` to a new folder, and restore with the ID that you wrote down, since the newest
