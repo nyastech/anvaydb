@@ -148,6 +148,12 @@ phase = 9
 title = "Reaching and setting up a hosted server"
 
 [[step]]
+id = "V12d"
+parent = "V12"
+phase = 9
+title = "Backups of a hosted server"
+
+[[step]]
 id = "V13b"
 parent = "V13"
 phase = 9
