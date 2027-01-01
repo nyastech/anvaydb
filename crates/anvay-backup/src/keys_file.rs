@@ -38,6 +38,8 @@ pub struct KeysFile {
     place: &'static str,
     path: PathBuf,
     known: Mutex<Known>,
+    /// Held from the read until its keys are known.
+    turn: tokio::sync::Mutex<()>,
 }
 
 impl std::fmt::Debug for KeysFile {
@@ -49,7 +51,7 @@ impl std::fmt::Debug for KeysFile {
 impl KeysFile {
     /// Does not read it yet: whoever writes it can be later than the server.
     pub fn new(place: &'static str, path: PathBuf) -> Self {
-        Self { place, path, known: Mutex::default() }
+        Self { place, path, known: Mutex::default(), turn: tokio::sync::Mutex::default() }
     }
 
     /// What no message may have in it.
@@ -113,6 +115,8 @@ impl CredentialProvider for KeysFile {
     type Credential = AwsCredential;
 
     async fn get_credential(&self) -> object_store::Result<Arc<AwsCredential>> {
+        // Or a slow read of an old file could take the place of newer keys.
+        let _turn = self.turn.lock().await;
         let path = self.path.clone();
         let read = spawn_blocking(move || read(&path)).await;
         let read = read.unwrap_or_else(|_| Err("its keys were not read to the end".to_owned()));
