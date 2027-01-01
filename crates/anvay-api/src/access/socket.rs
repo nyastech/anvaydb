@@ -48,7 +48,7 @@ impl AccessSocket {
     pub fn open(data_dir: &Path) -> Option<Self> {
         Self::bind(data_dir)
             .inspect_err(|error| {
-                tracing::warn!(%error, "access can be changed only while this server is stopped");
+                tracing::warn!(%error, "access can be changed and checkpoints asked for only while this server is stopped");
             })
             .ok()
     }

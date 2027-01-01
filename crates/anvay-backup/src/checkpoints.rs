@@ -55,10 +55,12 @@ pub struct Manifest {
 }
 
 /// A checkpoint that is complete.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Kept {
     pub id: Uuid,
     pub bytes: u64,
+    /// Why older ones are still there that should be gone. This one counts all the same.
+    pub not_deleted: Option<String>,
 }
 
 pub fn folder(store_id: Uuid, id: Uuid) -> String {
@@ -227,7 +229,7 @@ pub trait Cover: Send {
 ///
 /// # Errors
 /// Fails if a file does not arrive as it is here, or a place cannot be used. There is no
-/// new checkpoint then, unless only removing older ones has failed.
+/// new checkpoint then. If only removing older ones fails, the result says so.
 pub async fn back_up(
     store: &Arc<Store>, places: &Places, keep: usize, made_at: Timestamp, ledger: &mut impl Cover,
 ) -> Result<Kept, BackupError> {
@@ -270,8 +272,8 @@ pub async fn back_up(
         }
         return Err(error);
     }
-    prune(store, places, keep, id).await?;
-    Ok(kept)
+    let not_deleted = prune(store, places, keep, id).await.err().map(|error| error.to_string());
+    Ok(Kept { not_deleted, ..kept })
 }
 
 /// Makes a checkpoint here, with the end of its ledger and its files.
@@ -321,7 +323,7 @@ async fn complete_with(
     if there.is_some_and(|there| there != manifest) {
         return Err(place.unexpected(format!("{key} exists already")));
     }
-    Ok(Kept { id, bytes })
+    Ok(Kept { id, bytes, not_deleted: None })
 }
 
 /// Copies every file, and reads each back.

@@ -43,6 +43,7 @@ pub struct Backups {
 }
 
 impl Backups {
+    /// Nothing is asked of the places yet.
     #[must_use]
     pub fn new(publisher: Publisher, places: Arc<Places>, interval: Duration, keep: usize) -> Self {
         let progress = Progress::new(places.has_backup());
@@ -96,7 +97,7 @@ pub async fn run(
 async fn watch(mut watch: Watch, progress: &Progress) {
     loop {
         sleep(CHECK).await;
-        match patiently(watch.check(), ANSWER).await {
+        match patiently(watch.check(), ANSWER, progress).await {
             Ok(()) => progress.works(Part::Mark),
             Err(BackupError::Replaced) => return,
             // With nothing to store, nothing else would tell it.
@@ -110,15 +111,15 @@ async fn watch(mut watch: Watch, progress: &Progress) {
 
 /// Waits for a look at the marks, and says so now and then. It is not begun anew, since it could
 /// then never end if each of its many steps is slow. Each step has a limit of its own.
-async fn patiently<T>(look: impl Future<Output = T>, each: Duration) -> T {
+async fn patiently<T>(look: impl Future<Output = T>, each: Duration, progress: &Progress) -> T {
     let mut look = pin!(look);
     loop {
         if let Ok(found) = timeout(each, &mut look).await {
             return found;
         }
-        tracing::error!(
-            "the place for the mark is slow; it is not known if this server is replaced"
-        );
+        let slow = "the place for the mark is slow; it is not known if this server is replaced";
+        tracing::error!("{slow}");
+        progress.fails(Part::Mark, slow.to_owned());
     }
 }
 
@@ -156,7 +157,12 @@ async fn make_checkpoints(
 ) {
     loop {
         match make_next(ledger, places, interval, keep, progress).await {
-            Ok(Kept { id, bytes }) => tracing::info!(%id, bytes, "made a checkpoint"),
+            Ok(Kept { id, bytes, not_deleted }) => {
+                tracing::info!(%id, bytes, "made a checkpoint");
+                if let Some(error) = not_deleted {
+                    tracing::error!(error, "older checkpoints could not be deleted");
+                }
+            }
             // The others may not find out, if the mark cannot be reached from now on.
             Err(BackupError::Replaced) => return,
             Err(error) => {
@@ -187,7 +193,7 @@ async fn make_next(
     progress.begins(at);
     let store = Arc::clone(&ledger.store);
     let kept = back_up(&store, places, keep, at, ledger).await?;
-    progress.made(at, kept);
+    progress.made(at, kept.clone());
     Ok(kept)
 }
 
@@ -257,8 +263,14 @@ mod tests {
                 sleep(Duration::from_millis(20)).await;
             }
         };
-        timeout(CHECK, patiently(look, Duration::from_millis(30))).await.unwrap();
+        let progress = Progress::new(true);
+        timeout(CHECK, patiently(look, Duration::from_millis(30), &progress)).await.unwrap();
         assert_eq!(begun.into_inner(), 1);
+        // Whoever asks meanwhile is told why it takes so long.
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), Options::default()).unwrap();
+        let state = progress.run(&store, BackupCommand::State).unwrap();
+        assert!(state["failures"]["mark"]["why"].as_str().unwrap().contains("slow"), "{state}");
     }
 
     fn config(backups: Backups) -> Config<Fingerprinter> {

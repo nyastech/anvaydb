@@ -95,7 +95,7 @@ struct ServeOptions {
     /// Serves only once the place for the mark has told that no other copy of this store has taken
     /// over, and tries until then. Without this, a server that cannot reach it starts all the
     /// same. Use it where a machine can come back with an old disk.
-    #[arg(long, env = "ANVAY_WAIT_FOR_MARK", requires = "mark")]
+    #[arg(long, env = "ANVAY_WAIT_FOR_MARK")]
     wait_for_mark: bool,
     /// Gives up the backups that this store had. Without the three URLs, an erasure stays at
     /// `recording` otherwise, since a checkpoint could bring it back. Delete all of them first.
@@ -285,6 +285,8 @@ fn take(address: SocketAddr) -> std::io::Result<TcpSocket> {
     // As for any server, or a new one could not follow an old one for a minute.
     socket.set_reuseaddr(true)?;
     socket.bind(address)?;
+    // Or another server could take it too, as long as neither listens.
+    socket.set_reuseaddr(false)?;
     Ok(socket)
 }
 
@@ -292,8 +294,12 @@ fn take(address: SocketAddr) -> std::io::Result<TcpSocket> {
 fn listen_on(
     socket: TcpSocket, metrics: Option<TcpSocket>, encrypted: bool,
 ) -> std::io::Result<(TcpListener, Option<TcpListener>)> {
-    let listener = socket.listen(WAITING)?;
-    let metrics = metrics.map(|socket| socket.listen(WAITING)).transpose()?;
+    let listen = |socket: TcpSocket| {
+        // Its connections get this from it, and those that linger must not keep the next server out.
+        socket.set_reuseaddr(true)?;
+        socket.listen(WAITING)
+    };
+    let (listener, metrics) = (listen(socket)?, metrics.map(listen).transpose()?);
     let scheme = if encrypted { "https" } else { "http" };
     writeln!(std::io::stdout(), "listening on {scheme}://{}", listener.local_addr()?)?;
     if let Some(metrics) = &metrics {
@@ -309,11 +315,14 @@ async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
     let ServeOptions { places, keep, tls, backup_interval, forget_backups, wait_for_mark, .. } =
         options;
     let places = places.places(&data_dir).await?;
+    // Not left to the parser, for which `false` in the environment would need the mark too.
+    if wait_for_mark && places.is_none() {
+        return Err("--wait-for-mark needs --ledger-url and --mark-url".into());
+    }
     // Checked before the store opens, so a refused start changes no files.
     let copies = embedding.copies();
     let (provider, suggester) = (embedding.provider()?, suggestion.suggester()?);
-    let demo_token = demo_token(profile)?;
-    let tls = tls.read()?;
+    let (demo_token, tls) = (demo_token(profile)?, tls.read()?);
     // First, so a busy address changes neither the store nor its access.
     let (socket, metrics) = (take(listen)?, metrics_listen.map(take).transpose()?);
     // Before anything that can take long.
@@ -329,10 +338,8 @@ async fn serve(options: ServeOptions) -> Result<(), Box<dyn Error>> {
     }
     set_demo_access(&store, demo_token.as_deref())?;
     let index = Arc::new(TextIndex::open(Arc::clone(&store), &data_dir));
-    let embeddings = match provider {
-        Some(provider) => Some(Arc::new(Embeddings::new(Arc::clone(&store), provider)?)),
-        None => None,
-    };
+    let embeddings = provider.map(|provider| Embeddings::new(Arc::clone(&store), provider));
+    let embeddings = embeddings.transpose()?.map(Arc::new);
     // Before the address is announced, since a command may follow at once.
     let access = AccessSocket::open(&data_dir);
     let (listener, metrics) = listen_on(socket, metrics, tls.is_some())?;

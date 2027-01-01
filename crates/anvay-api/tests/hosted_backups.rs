@@ -15,8 +15,9 @@ mod bucket;
 
 use std::collections::BTreeSet;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use bucket::{Bucket, Running};
@@ -62,6 +63,12 @@ impl<'a> Role<'a> {
     fn change(&self, place: &str, number: usize) {
         self.write(place, number);
         self.bucket.take_only(place, &[of(place, number)]);
+    }
+
+    fn change_all(&self, number: usize) {
+        for (_, place) in PLACES {
+            self.change(place, number);
+        }
     }
 
     fn server(&self, data: &str) -> Command {
@@ -122,9 +129,7 @@ async fn assert_restored(disks: &Disks, checkpoint: &str, there: &[&str], not: &
 async fn v12d_01_02_05_keys_in_files_can_change_at_any_time() {
     let disks = Disks::new();
     let role = Role::new(&disks);
-    for (_, place) in PLACES {
-        role.change(place, 0);
-    }
+    role.change_all(0);
     let server = Server::spawn(role.server("data"));
     let tenant = new_tenant(&disks);
     disks.until("data", |state| is_stored(state) && state["newest_checkpoint"].is_string()).await;
@@ -197,31 +202,54 @@ async fn v12d_01_02_05_keys_in_files_can_change_at_any_time() {
     role.change("mark", KEY_CHANGES + 1);
     let state = disks.until("data", is_stored).await;
     assert_eq!(state["failures"]["ledger"], Value::Null);
+
+    // A key as a number, which a parser would name, and as the name of something else.
+    let wrong = r#"{"AccessKeyId": 7351946, "SecretAccessKey": "a", "q8Zr2Hf4": []}"#;
+    fs::write(role.file("ledger"), wrong).unwrap();
+    grant(&disks, &tenant, KEY_CHANGES + 1);
+    let state = disks.until("data", is_stored).await;
+    let told = state.to_string() + &disks.log();
+    assert!(told.contains("the last keys are used on"), "{told}");
+    assert!(!told.contains("7351946") && !told.contains("q8Zr2Hf4"), "{told}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn v12d_03_a_server_starts_before_its_keys_are_there() {
-    let disks = Disks::new();
-    let role = Role::new(&disks);
-    let server = Server::spawn(role.server("data"));
-    let tenant = new_tenant(&disks);
-    for broken in ["", "{\"AccessKeyId\":", "[7]", "{}"] {
-        for (_, place) in PLACES {
-            fs::write(role.file(place), broken).unwrap();
+    let usable = json!({ "AccessKeyId": "a", "SecretAccessKey": 7 }).to_string();
+    for broken in [None, Some(""), Some("{\"AccessKeyId\":"), Some("[7]"), Some(&*usable)] {
+        let disks = Disks::new();
+        let role = Role::new(&disks);
+        let set = |text: &str| {
+            for (_, place) in PLACES {
+                fs::write(role.file(place), text).unwrap();
+            }
+        };
+        if let Some(text) = broken {
+            set(text);
         }
-        assert!(disks.state("data")["pending"]["changes"].as_u64().unwrap() > 0);
+        let server = Server::spawn(role.server("data"));
+        let tenant = new_tenant(&disks);
+        let why = |state: &Value| state["failures"]["ledger"]["why"].as_str().map(str::to_owned);
+        let state = disks.until("data", |state| why(state).is_some()).await;
+        assert!(why(&state).unwrap().contains("keys"), "{state}");
+        assert!(state["pending"]["changes"].as_u64().unwrap() > 0);
+        role.change_all(1);
+        disks.until("data", is_stored).await;
+
+        // The last good ones go on until others are there, which then count.
+        match broken {
+            Some(text) => set(text),
+            None => PLACES.iter().for_each(|(_, place)| fs::remove_file(role.file(place)).unwrap()),
+        }
+        grant(&disks, &tenant, 1);
+        disks.until("data", is_stored).await;
+        assert!(disks.log().contains("the last keys are used on"));
+        role.change_all(2);
+        grant(&disks, &tenant, 2);
+        disks.until("data", is_stored).await;
+        assert!(role.bucket.asked().contains(&("ledger-id-2".to_owned(), "ledger".to_owned())));
+        assert_eq!(store(&server, "1").await.len(), 36);
     }
-    for (_, place) in PLACES {
-        role.change(place, 1);
-    }
-    disks.until("data", is_stored).await;
-    // The last good ones go on until others are there.
-    fs::remove_file(role.file("mark")).unwrap();
-    fs::write(role.file("ledger"), "{").unwrap();
-    grant(&disks, &tenant, 1);
-    disks.until("data", is_stored).await;
-    assert!(disks.log().contains("the last keys are used on"));
-    assert_eq!(store(&server, "1").await.len(), 36);
 }
 
 #[test]
@@ -251,31 +279,63 @@ fn v12d_04_keys_in_two_places_are_refused() {
 async fn v12d_06_07_a_checkpoint_has_all_from_before_the_command() {
     let disks = Disks::new();
     let (server, first) = disks.with_checkpoint().await;
+    let tenant = new_tenant(&disks);
+    disks.until("data", is_stored).await;
+    let under_way = |state: &Value| state["checkpoint_under_way_since"].is_string();
+    let ask = || disks.tool("backup", "data").spawn().unwrap();
+    // A checkpoint waits for the ledger before it copies anything, so this one stays under way.
+    disks.take_away("ledger");
+    grant(&disks, &tenant, 1);
+    let alone = ask();
+    disks.until("data", under_way).await;
+    // The server goes on, and others ask, each with an event of its own from before.
     let mut events = vec![first];
-    let mut named = Vec::new();
-    for round in 0..3 {
-        // Each has its own event from before it, and all run at once.
-        let mut waiting: Vec<(usize, Child)> = Vec::new();
-        for number in 0..4 {
-            events.push(store(&server, &format!("{round}-{number}")).await);
-            waiting.push((events.len(), disks.tool("backup", "data").spawn().unwrap()));
-        }
-        for (before, command) in waiting {
-            named.push((before, made(&command.wait_with_output().unwrap())));
-        }
+    let mut waiting = Vec::new();
+    for number in 0..4 {
+        events.push(store(&server, &format!("meanwhile-{number}")).await);
+        waiting.push(ask());
     }
+    sleep(Duration::from_secs(2)).await;
+    assert!(under_way(&disks.state("data")));
+    assert!(waiting.iter_mut().all(|command| command.try_wait().unwrap().is_none()));
+    disks.bring_back("ledger");
+    let alone = made(&alone.wait_with_output().unwrap());
+    let ids: BTreeSet<_> =
+        waiting.into_iter().map(|command| made(&command.wait_with_output().unwrap())).collect();
+    assert!(ids.len() == 1 && !ids.contains(&alone), "{alone} {ids:?}");
     let after = store(&server, "after").await;
-    let ids: BTreeSet<_> = named.iter().map(|(_, id)| id.clone()).collect();
-    assert!(ids.len() < named.len(), "those that wait together share one");
-    // The old server is gone when the first of them is restored.
+
     drop(server);
-    for id in &ids {
-        let before = named.iter().filter(|(_, named)| named == id).map(|(before, _)| *before);
-        let there: Vec<_> = events[..before.max().unwrap()].iter().map(String::as_str).collect();
-        if disks.checkpoints().contains(id) {
-            assert_restored(&disks, id, &there, &[&after]).await;
-        }
-    }
+    fs::remove_dir_all(disks.at("data")).unwrap();
+    let there: Vec<_> = events.iter().map(String::as_str).collect();
+    assert_restored(&disks, ids.first().unwrap(), &there, &[&after]).await;
+}
+
+/// Keys that may write and not delete must not keep a service from making one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checkpoint_counts_although_older_ones_stay() {
+    let disks = Disks::new();
+    let mut command = disks.server("data");
+    command.env("ANVAY_BACKUP_KEEP", "1");
+    let _server = Server::spawn(command);
+    let state = disks.until("data", |state| state["newest_checkpoint"].is_string()).await;
+    let old = disks.checkpoints().first().unwrap().clone();
+    let old = files(&disks.place("checkpoints"))
+        .into_iter()
+        .find(|file| file.ends_with("manifest.json") && file.to_str().unwrap().contains(&old));
+    let folder = old.unwrap().parent().unwrap().to_owned();
+    let set = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    set(0o500);
+    let output = disks.tool("backup", "data").output().unwrap();
+    let new = disks.state("data");
+    set(0o700);
+    made(&output);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("could not be deleted"));
+    assert!(new["failures"]["deletion"].is_object() && new["failures"]["checkpoint"].is_null());
+    assert_ne!(new["newest_checkpoint"], state["newest_checkpoint"]);
+    made(&disks.tool("backup", "data").output().unwrap());
+    assert_eq!(disks.state("data")["failures"]["deletion"], Value::Null);
+    assert_eq!(disks.checkpoints().len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -283,7 +343,10 @@ async fn v12d_08_09_a_failure_is_told_and_the_next_command_does_not_wait() {
     let disks = Disks::new();
     let (server, _) = disks.with_checkpoint().await;
     let state = disks.state("data");
-    assert_eq!(state["failures"], json!({ "checkpoint": null, "ledger": null, "mark": null }));
+    assert_eq!(
+        state["failures"],
+        json!({ "checkpoint": null, "deletion": null, "ledger": null, "mark": null })
+    );
     assert_eq!((&state["waits_for_mark"], is_stored(&state)), (&json!(false), true));
     assert!(state["newest_checkpoint_age_seconds"].as_u64().unwrap() < 60, "{state}");
     assert!(state["last_confirmed"].is_string() && state["pending"]["since"].is_null(), "{state}");
@@ -343,4 +406,11 @@ async fn v12d_09_the_state_says_what_is_missing() {
     assert_eq!(state["newest_checkpoint"], Value::Null);
     assert_eq!(state["newest_checkpoint_age_seconds"], Value::Null);
     drop(server);
+
+    // With a place for them, and none there yet.
+    disks.take_away("checkpoints");
+    let _server = Server::spawn(disks.server("data"));
+    let state = disks.until("data", |state| state["failures"]["checkpoint"].is_object()).await;
+    assert_eq!(state["makes_checkpoints"], true);
+    assert_eq!(state["newest_checkpoint"], Value::Null);
 }

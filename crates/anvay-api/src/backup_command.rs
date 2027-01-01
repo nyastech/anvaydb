@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anvay_api::{Asked, BackupCommand, Request, ask_server, try_back_up};
+use anvay_backup::Kept;
 use clap::Args;
 use serde::de::DeserializeOwned;
 use tokio::task::spawn_blocking;
@@ -52,18 +53,24 @@ async fn until_made(data_dir: &Path, request: Request) -> Result<String, Failure
     loop {
         let asked = ask(data_dir, BackupCommand::Look(request)).await?;
         match asked.ok_or("the server ended before the checkpoint was made")? {
-            Asked::Made { id, bytes } => return Ok(made(id, bytes)),
+            Asked::Made { id, bytes, not_deleted } => {
+                return Ok(made(&Kept { id, bytes, not_deleted }));
+            }
             Asked::Failed(why) => return Err(why.into()),
             Asked::Waiting => sleep(PAUSE).await,
         }
     }
 }
 
-fn made(id: impl std::fmt::Display, bytes: u64) -> String {
+fn made(Kept { id, bytes, not_deleted }: &Kept) -> String {
+    if let Some(error) = not_deleted {
+        tracing::error!(error, "older checkpoints could not be deleted");
+    }
     format!("made checkpoint {id} with {bytes} bytes")
 }
 
 impl BackupOptions {
+    /// Prints the ID of the checkpoint once it counts.
     pub async fn run(self) -> Result<(), Box<dyn Error>> {
         let Self { data_dir, places, keep } = self;
         let asked = ask(&data_dir, BackupCommand::BackUp).await;
@@ -75,7 +82,7 @@ impl BackupOptions {
             let open = move || open_existing(&data_dir).map_err(explain);
             let store = Arc::new(spawn_blocking(open).await?.map_err(local)?);
             let kept = try_back_up(&store, &places, keep.backup_keep.into()).await?;
-            made(kept.id, kept.bytes)
+            made(&kept)
         };
         Ok(writeln!(std::io::stdout(), "{said}")?)
     }

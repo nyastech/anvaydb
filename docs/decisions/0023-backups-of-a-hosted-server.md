@@ -23,6 +23,8 @@ changes something, has to see whether backups work, and may start a machine with
 - **It has all that was confirmed before the command.** If one is being made already, another one follows. Commands that wait at the same
   time share it.
 - If it fails, the command says why. The next command does not wait for the 5 minutes that the server leaves by itself.
+- If only older ones cannot be deleted, the checkpoint counts and the command succeeds, with an error in its log. The state has
+  it under `deletion`. Keys that may not delete must not keep a service from making one.
 - It goes on if the command is stopped. It counts among the newest 7, and the next one is due an interval later.
 
 ## The state
@@ -34,7 +36,7 @@ changes something, has to see whether backups work, and may start a machine with
 | `checkpoint_under_way_since` | Since when one is being made |
 | `pending` | How many changes are not stored outside, and since when |
 | `last_confirmed` | When it was last certain that no other copy of the store has taken over. It looks every 30 seconds |
-| `failures` | For `checkpoint`, `ledger` and `mark`, the last failure, until that works again |
+| `failures` | For `checkpoint`, `deletion` of older ones, `ledger` and `mark`, the last failure, until that works again |
 | `waits_for_mark` | Whether it waits before it serves, as below |
 | `makes_checkpoints` | Whether it has a place for them |
 
@@ -46,6 +48,7 @@ changes something, has to see whether backups work, and may start a machine with
 - It does not end, since keys and the network can come later. It ends if another copy has taken over, or if it is told to stop.
 - Meanwhile no client can connect, and no access can be changed. `backup-state` answers and has the reason.
 - It is only about the start. A server that runs goes on through an outage, as before.
+- The address is taken all the time, also from another server that waits.
 - **No server lets clients connect any more before it can answer.** They waited before, without knowing for what.
 
 ## Not changed

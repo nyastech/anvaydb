@@ -78,7 +78,7 @@ impl Backups {
     async fn until_known(&mut self) -> Result<(), BackupError> {
         let mut wait = AFTER_FAILURE;
         loop {
-            match patiently(check(&mut self.publisher), ANSWER).await {
+            match patiently(check(&mut self.publisher), ANSWER, &self.progress).await {
                 Ok(()) => {
                     self.progress.works(Part::Mark);
                     return Ok(());

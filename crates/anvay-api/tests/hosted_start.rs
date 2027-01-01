@@ -14,17 +14,17 @@ use std::time::{Duration, Instant};
 
 use disks::*;
 use serde_json::{Value, json};
-use support::{TOKEN, lookup};
+use support::{Server, TOKEN, lookup};
 use tokio::time::sleep;
 
 fn free_address() -> String {
     TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().to_string()
 }
 
-/// A server that waits for the mark, at this address. It says nothing on stdout until it serves.
-fn waiting(disks: &Disks, data: &str, address: &str) -> Child {
+/// A server at this address. It says nothing on stdout until it serves.
+fn start(disks: &Disks, data: &str, address: &str, wait: &str) -> Child {
     let mut command = disks.server(data);
-    command.env("ANVAY_LISTEN", address).env("ANVAY_WAIT_FOR_MARK", "true");
+    command.env("ANVAY_LISTEN", address).env("ANVAY_WAIT_FOR_MARK", wait);
     // The address in the arguments would count more.
     let args: Vec<_> = command.get_args().map(ToOwned::to_owned).collect();
     let mut plain = Command::new(env!("CARGO_BIN_EXE_anvaydb"));
@@ -33,6 +33,10 @@ fn waiting(disks: &Disks, data: &str, address: &str) -> Child {
     plain.envs(command.get_envs().filter_map(|(name, value)| Some((name, value?))));
     plain.stdout(Stdio::piped()).stderr(fs::File::create(disks.at("log")).unwrap());
     plain.spawn().unwrap()
+}
+
+fn waiting(disks: &Disks, data: &str, address: &str) -> Child {
+    start(disks, data, address, "true")
 }
 
 async fn until_it_waits(disks: &Disks, data: &str) -> Value {
@@ -121,20 +125,52 @@ async fn v12d_11_an_old_copy_never_serves() {
     assert_eq!(said, "");
 }
 
-#[test]
-fn v12d_13_an_address_that_is_taken_changes_nothing() {
-    let disks = Disks::new();
+#[tokio::test(flavor = "multi_thread")]
+async fn v12d_13_an_address_that_is_taken_changes_nothing() {
+    let (disks, holder) = (Disks::new(), Disks::new());
+    let refuse_all = |address: &str| {
+        for wait in ["false", "true"] {
+            let mut command = disks.server("data");
+            command.args(["--metrics-listen", address]).env("ANVAY_WAIT_FOR_MARK", wait);
+            assert!(refused(&command.stderr(Stdio::piped()).output().unwrap()).contains("in use"));
+            let status = start(&disks, "data", address, wait).wait().unwrap();
+            assert!(!status.success() && disks.log().contains("in use"));
+        }
+        assert!(!disks.at("data").exists());
+    };
     let taken = TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = taken.local_addr().unwrap().to_string();
-    for wait in ["false", "true"] {
-        let mut command = disks.server("data");
-        let args = ["--metrics-listen", address.as_str()];
-        command.args(args).env("ANVAY_WAIT_FOR_MARK", wait).stderr(Stdio::piped());
-        assert!(refused(&command.output().unwrap()).contains("in use"));
-        let status = waiting(&disks, "data", &address).wait().unwrap();
-        assert!(!status.success() && disks.log().contains("in use"));
+    refuse_all(&taken.local_addr().unwrap().to_string());
+    // Also by a server that does not listen yet, which then still gets it.
+    holder.take_away("mark");
+    let address = free_address();
+    let mut waits = waiting(&holder, "data", &address);
+    until_it_waits(&holder, "data").await;
+    refuse_all(&address);
+    holder.bring_back("mark");
+    let end = Instant::now() + SOON;
+    while TcpStream::connect(&address).is_err() {
+        assert!(Instant::now() < end, "{}", holder.log());
+        sleep(PAUSE).await;
     }
+    waits.kill().unwrap();
+    waits.wait().unwrap();
+}
+
+#[test]
+fn only_a_server_that_waits_for_the_mark_needs_one() {
+    let disks = Disks::new();
+    let without = |wait| {
+        let mut command = disks.server("data");
+        for (name, _) in PLACES {
+            command.env_remove(format!("ANVAY_{name}_URL"));
+        }
+        command.env("ANVAY_WAIT_FOR_MARK", wait);
+        command
+    };
+    let said = refused(&without("true").stderr(Stdio::piped()).output().unwrap());
+    assert!(said.contains("--mark-url"), "{said}");
     assert!(!disks.at("data").exists());
+    drop(Server::spawn(without("false")));
 }
 
 #[tokio::test(flavor = "multi_thread")]

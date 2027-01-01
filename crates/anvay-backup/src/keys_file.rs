@@ -130,7 +130,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn v12d_03_a_file_that_breaks_leaves_the_last_keys_in_use() {
+    async fn a_file_that_breaks_leaves_the_last_keys_in_use() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("keys.json");
         let keys = KeysFile::new("ledger", path.clone());

@@ -39,7 +39,7 @@ pub struct Request {
 #[serde(rename_all = "snake_case")]
 pub enum Asked {
     Waiting,
-    Made { id: Uuid, bytes: u64 },
+    Made { id: Uuid, bytes: u64, not_deleted: Option<String> },
     Failed(String),
 }
 
@@ -54,6 +54,7 @@ struct Failure {
 #[derive(Default)]
 struct Failures {
     checkpoint: Option<Failure>,
+    deletion: Option<Failure>,
     ledger: Option<Failure>,
     mark: Option<Failure>,
 }
@@ -62,6 +63,7 @@ impl Failures {
     const fn of(&mut self, part: Part) -> &mut Option<Failure> {
         match part {
             Part::Checkpoint => &mut self.checkpoint,
+            Part::Deletion => &mut self.deletion,
             Part::Ledger => &mut self.ledger,
             Part::Mark => &mut self.mark,
         }
@@ -72,6 +74,8 @@ impl Failures {
 #[derive(Clone, Copy)]
 pub enum Part {
     Checkpoint,
+    /// Deleting checkpoints that are older than those to keep.
+    Deletion,
     Ledger,
     Mark,
 }
@@ -111,6 +115,7 @@ fn age(at: Timestamp) -> i64 {
 }
 
 impl Progress {
+    /// For a server that starts now. Requests of another one are not known to it.
     pub fn new(has_checkpoints: bool) -> Self {
         Self(Arc::new(Shared {
             server: Uuid::now_v7(),
@@ -125,22 +130,27 @@ impl Progress {
         self.0.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// When the newest checkpoint was made, if there is one.
     pub fn newest(&self) -> Option<Timestamp> {
         self.known().newest
     }
 
+    /// Tells when the newest one was made that is there.
     pub fn set_newest(&self, at: Option<Timestamp>) {
         self.known().newest = at;
     }
 
+    /// Tells whether this server may not serve yet.
     pub fn set_waits(&self, waits: bool) {
         self.known().waits = waits;
     }
 
+    /// Whether this server may not serve yet.
     pub fn waits(&self) -> bool {
         self.known().waits
     }
 
+    /// Ends the last failure of this part.
     pub fn works(&self, part: Part) {
         let mut known = self.known();
         if matches!(part, Part::Mark) {
@@ -149,6 +159,7 @@ impl Progress {
         *known.failures.of(part) = None;
     }
 
+    /// Tells why this part does not work.
     pub fn fails(&self, part: Part, why: String) {
         *self.known().failures.of(part) = Some(Failure { at: told(Some(now())), why });
     }
@@ -167,19 +178,26 @@ impl Progress {
         let _ = self.0.asked.subscribe().wait_for(|asked| *asked > ended).await;
     }
 
+    /// A checkpoint is made from now on, for all requests until now.
     pub fn begins(&self, at: Timestamp) {
         self.take();
         self.known().under_way = Some(at);
     }
 
+    /// The one under way counts.
     pub fn made(&self, at: Timestamp, kept: Kept) {
         self.works(Part::Checkpoint);
+        match &kept.not_deleted {
+            Some(why) => self.fails(Part::Deletion, why.clone()),
+            None => self.works(Part::Deletion),
+        }
         let mut known = self.known();
         known.under_way = None;
         known.newest = Some(at);
         known.made = Some((known.taken, kept));
     }
 
+    /// The one under way, or what comes before it, has failed.
     pub fn failed(&self, why: String) {
         self.fails(Part::Checkpoint, why.clone());
         let mut known = self.known();
@@ -195,8 +213,9 @@ impl Progress {
         let known = self.known();
         // A later one has all that this one was to have.
         Ok(match (&known.made, &known.failed) {
-            (Some((made, Kept { id, bytes })), _) if *made >= number => {
-                Asked::Made { id: *id, bytes: *bytes }
+            (Some((made, kept)), _) if *made >= number => {
+                let Kept { id, bytes, not_deleted } = kept.clone();
+                Asked::Made { id, bytes, not_deleted }
             }
             (_, Some((failed, why))) if *failed >= number => Asked::Failed(why.clone()),
             _ => Asked::Waiting,
@@ -235,13 +254,18 @@ impl Progress {
             "pending": pending,
             "last_confirmed": told(known.confirmed),
             "failures": {
-                "checkpoint": failures.checkpoint, "ledger": failures.ledger, "mark": failures.mark,
+                "checkpoint": failures.checkpoint, "deletion": failures.deletion,
+                "ledger": failures.ledger, "mark": failures.mark,
             },
         });
         drop(known);
         state
     }
 
+    /// Does what a command asks for. It blocks.
+    ///
+    /// # Errors
+    /// Fails with the reason, for whoever sent it.
     pub fn run(&self, store: &Store, command: BackupCommand) -> Result<Value, String> {
         match command {
             BackupCommand::BackUp => self.back_up(),
@@ -268,12 +292,12 @@ mod tests {
     fn a_request_is_only_ended_by_a_checkpoint_that_began_after_it() {
         let progress = Progress::new(true);
         let ask = || serde_json::from_value(progress.back_up().unwrap()).unwrap();
-        let kept = Kept { id: Uuid::now_v7(), bytes: 7 };
-        let made = Ok(Asked::Made { id: kept.id, bytes: 7 });
+        let kept = Kept { id: Uuid::now_v7(), bytes: 7, not_deleted: None };
+        let made = Ok(Asked::Made { id: kept.id, bytes: 7, not_deleted: None });
         let first = ask();
         progress.begins(now());
         let second = ask();
-        progress.made(now(), kept);
+        progress.made(now(), kept.clone());
         assert_eq!(progress.look(first), made);
         assert_eq!(progress.look(second), Ok(Asked::Waiting));
         // The next one is for all that wait.
