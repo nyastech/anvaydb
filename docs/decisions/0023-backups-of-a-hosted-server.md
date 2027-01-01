@@ -65,3 +65,4 @@ Without any place outside, or without a server, the command fails and says so in
 - Keys that end during a request fail that request. A checkpoint fails with it, and is tried again.
 - A checkpoint cannot be stopped, except with the server.
 - The stand-in looks at keys but checks no signature.
+- Earlier releases ignore `ANVAY_WAIT_FOR_MARK` without an error, and do not start if a bucket has its keys only in a file.
